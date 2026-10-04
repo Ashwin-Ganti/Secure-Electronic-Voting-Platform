@@ -1,0 +1,1 @@
+"""Small baseline voting operations."""
