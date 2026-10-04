@@ -1,0 +1,5 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="alert alert-success"><h1 class="h3">Vote recorded</h1><p class="mb-0">Your vote in {{ election.title }} has been recorded. Thank you.</p></div>
+<a class="btn btn-primary" href="{{ url_for('voter.dashboard') }}">Return to voter dashboard</a>
+{% endblock %}

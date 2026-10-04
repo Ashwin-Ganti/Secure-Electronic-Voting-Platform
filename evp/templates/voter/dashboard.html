@@ -1,0 +1,13 @@
+{% extends 'base.html' %}
+{% block content %}
+<h1>Voter dashboard</h1><h2 class="h4 mb-3">Open elections</h2>
+<div class="row g-3">
+{% for election in elections %}
+<div class="col-md-6"><div class="card h-100"><div class="card-body">
+<h3 class="h5">{{ election.title }}</h3><p>{{ election.description }}</p>
+{% if election.id in voted_ids %}<p class="text-success">You have voted.</p>{% endif %}
+<a class="btn btn-primary" href="{{ url_for('voter.election_detail', election_id=election.id) }}">View election</a>
+</div></div></div>
+{% else %}<p>No elections are currently open.</p>{% endfor %}
+</div>
+{% endblock %}

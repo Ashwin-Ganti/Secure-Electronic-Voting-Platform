@@ -1,0 +1,11 @@
+{% extends 'base.html' %}
+{% block content %}
+<h1>Election results</h1><h2 class="h4">{{ election.title }}</h2>
+<p>Status: <strong>{{ election.status }}</strong></p>
+<p>Total votes recorded: <strong>{{ total }}</strong></p>
+<table class="table"><thead><tr><th>Candidate / option</th><th>Vote count</th></tr></thead><tbody>
+{% for candidate, count in rows %}<tr><td>{{ candidate.name }}</td><td>{{ count }}</td></tr>
+{% else %}<tr><td colspan="2">No candidates.</td></tr>{% endfor %}
+</tbody></table>
+<a href="{{ url_for('admin.manage_election', election_id=election.id) }}">Back to election</a>
+{% endblock %}

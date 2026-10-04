@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+<h1>Admin dashboard</h1><a class="btn btn-primary" href="{{ url_for('admin.create_election') }}">Create election</a>
+</div>
+<div class="table-responsive"><table class="table">
+<thead><tr><th>Election</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+{% for election in elections %}
+<tr><td>{{ election.title }}</td><td>{{ election.status }}</td><td>
+<a href="{{ url_for('admin.manage_election', election_id=election.id) }}">Manage</a> ·
+<a href="{{ url_for('admin.results', election_id=election.id) }}">Results</a></td></tr>
+{% else %}<tr><td colspan="3">No elections yet. Create your first election.</td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}
