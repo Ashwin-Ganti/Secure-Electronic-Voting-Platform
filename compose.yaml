@@ -1,0 +1,23 @@
+services:
+  web:
+    build:
+      context: .
+      target: development
+    ports:
+      - "5056:5056"
+    environment:
+      SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in a local .env file; see README.md}"
+      # Keep SQLite in the named volume, independent of any host DATABASE_URL.
+      DATABASE_URL: sqlite:///evp.sqlite
+    volumes:
+      - evp_instance_data:/app/instance
+    command:
+      - sh
+      - -c
+      - >-
+        python -m flask --app evp init-db &&
+        python -m flask --app evp seed-demo &&
+        exec python -m flask --app evp run --host=0.0.0.0 --port=5056
+
+volumes:
+  evp_instance_data:

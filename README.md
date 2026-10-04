@@ -25,8 +25,8 @@ via CDN, and pytest. There is no Node.js build step or separate API service.
 Passwords use Werkzeug's password hashing helpers; application secrets come from
 local environment configuration. Forms use ordinary Flask request handling.
 
-Verified with Python 3.14.5. Use Python 3.11 or newer; other versions have not
-been exercised in this baseline. Runtime dependencies are pinned in
+Verified locally with Python 3.14.5 and in Docker with Python 3.14.8. Use
+Python 3.11 or newer; other versions have not been exercised in this baseline. Runtime dependencies are pinned in
 `requirements.txt`; `requirements-dev.txt` includes those dependencies and pytest.
 Bootstrap 5.3.3 CSS is loaded from jsDelivr, so styling requires internet access.
 No Bootstrap JavaScript is needed.
@@ -39,6 +39,9 @@ No Bootstrap JavaScript is needed.
 ├── README.md
 ├── .gitignore
 ├── .env.example               # Configuration example; no secret included
+├── Dockerfile                 # Python runtime and development test target
+├── compose.yaml               # One web service + persistent SQLite volume
+├── .dockerignore
 ├── requirements.txt
 ├── requirements-dev.txt
 ├── evp/
@@ -57,33 +60,199 @@ No Bootstrap JavaScript is needed.
 └── instance/                 # Generated local SQLite data; Git-ignored
 ```
 
-## Local setup
+Choose **OPTION A — Docker** or **OPTION B — local Python environment**.
+You do not need both.
 
-Run all commands from the repository root. If `.venv` already exists, activate
-it and skip the creation command. Do not add virtual environments to Git.
+## Quick Start with Docker
+
+**OPTION A.** Prerequisites: Git and Docker Desktop, which includes Docker
+Compose. Start Docker Desktop before running commands. On Windows, use Linux
+containers. **Python does not need to be installed on your computer.**
+
+1. Clone the group repository and change into `SSS-A3-G24-EVP`.
+   Until this baseline is merged, use the maintainer's baseline branch when
+   cloning: `git clone --branch foundation/baseline-prototype <repository-url>`.
+   Replace `<repository-url>` with the group's repository URL.
+2. Create `.env` from `.env.example` **only if `.env` does not already exist**:
+
+   macOS/Linux:
+
+   ```bash
+   test -f .env || cp .env.example .env
+   ```
+
+   Windows PowerShell:
+
+   ```powershell
+   if (!(Test-Path .env)) { Copy-Item .env.example .env }
+   ```
+
+   Windows Command Prompt:
+
+   ```bat
+   if not exist .env copy .env.example .env
+   ```
+
+3. For a new `.env`, generate a local secret using Docker (works in all three
+   shells), then paste the printed value after `SECRET_KEY=` in `.env` using
+   your editor. Keep an existing configured secret unchanged.
+
+   ```bash
+   docker run --rm python:3.14-slim python -c "import secrets; print(secrets.token_hex(32))"
+   ```
+
+4. Start the application:
+
+   ```bash
+   docker compose up --build
+   ```
+
+5. Open <http://localhost:5056> after the startup log shows Flask is running.
+
+The first startup creates the SQLite tables and seeds the existing demo data.
+Use these **DEMO-ONLY** accounts:
+
+| Role | Username | Password |
+| --- | --- | --- |
+| Administrator | `demo-admin` | `DEMO-ONLY-admin` |
+| Voter | `demo-voter1` | `DEMO-ONLY-voter1` |
+| Voter | `demo-voter2` | `DEMO-ONLY-voter2` |
+
+The example election has Alex Example, Blair Example, and Casey Example.
+
+### How the Docker option works
+
+One service, `web`, uses the official `python:3.14-slim` image, matching the
+baseline's tested Python minor version. Runtime dependencies are installed from
+`requirements.txt`. Compose builds the Dockerfile's `development` target, which
+also installs `requirements-dev.txt` and copies the existing tests. There are no
+extra OS packages, database servers, or production web servers.
+
+Startup runs the existing `init-db` and `seed-demo` commands, followed by Flask
+bound to `0.0.0.0:5056`, with debug mode off. Repeated startup preserves existing
+demo records and votes. Compose reads `SECRET_KEY` from the local `.env` (or shell
+environment); the file itself is not copied into the image. A blank or missing
+secret produces a clear Compose configuration error.
+
+Compose sets `DATABASE_URL=sqlite:///evp.sqlite` to keep SQLite at
+`/app/instance/evp.sqlite`, using Flask's existing path behavior. The named volume
+`evp_instance_data` persists that directory. Docker prefixes its actual volume
+name with the Compose project name. Docker data is separate from any host
+`instance/evp.sqlite`; switching between Docker and local Python does not copy
+votes between them. Keep the same checkout/project name to reuse the same volume.
+
+Source code is copied during build, with **no source bind mounts**. Changes made
+in VS Code require `docker compose up --build` (stop the foreground server first,
+or run the command from another terminal). Dependency changes use the same
+command. This avoids Windows/macOS path and virtual-environment differences.
+The build context excludes `.env`, host environments, local databases, caches,
+and editor files. Docker uses port 5056 to avoid the macOS AirPlay Receiver
+conflict on port 5000. Port 5056 must be free. Local Python retains Flask's
+default port 5000; no operating-system setting changes are needed for Docker.
+
+### Stop the application
+
+From another terminal in the repository directory (or after Ctrl+C):
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+docker compose down
+```
+
+Containers are removed; the database volume is preserved.
+
+### Start again
+
+```bash
+docker compose up
+```
+
+Existing elections, statuses, candidates, and votes remain available.
+
+### Rebuild after dependency changes
+
+Use this after application source changes too:
+
+```bash
+docker compose up --build
+```
+
+### Reset Docker database/demo data
+
+**This intentionally deletes all data in this project's Docker volume.**
+It does not delete your host Python database or `.env`.
+
+```bash
+docker compose down -v
+docker compose up --build
+```
+
+The next startup creates a fresh database and seeds the demo records.
+
+### Run tests using Docker
+
+After building the image, run from another terminal or with the server stopped:
+
+```bash
+docker compose run --rm web python -m pytest -q
+```
+
+This overrides the normal startup command, so it does not run initialization or
+seeding against the persistent database. The existing tests use isolated temporary
+SQLite databases. No host port is published for this one-off test container.
+
+## Local Python Setup
+
+**OPTION B.** Python must be installed locally. Run all commands from the
+repository root. If `SSSA3` already exists, activate it and skip creation. Do not
+modify an existing environment unnecessarily or add virtual environments to Git.
+
+macOS/Linux:
+
+```bash
+python3 -m venv SSSA3
+source SSSA3/bin/activate
+```
+
+Windows PowerShell:
+
+```powershell
+python -m venv SSSA3
+.\SSSA3\Scripts\Activate.ps1
+```
+
+Windows Command Prompt:
+
+```bat
+python -m venv SSSA3
+SSSA3\Scripts\activate.bat
+```
+
+If PowerShell blocks activation under your local execution policy, use Command
+Prompt activation or call `SSSA3\Scripts\python.exe` directly for the commands
+below. No system-wide policy change is required.
+
+With the environment active, all platforms use:
+
+```bash
 python -m pip install -r requirements-dev.txt
 ```
 
-Create a local configuration file with a newly generated secret:
+Create `.env` using the platform-specific copy command in the Docker section.
+For a newly created `.env` only, generate and write its secret with local Python:
 
 ```bash
-cp .env.example .env
-python -c 'import secrets; from pathlib import Path; p = Path(".env"); p.write_text(p.read_text().replace("SECRET_KEY=", "SECRET_KEY=" + secrets.token_hex(32), 1))'
+python -c "import secrets; from dotenv import set_key; set_key('.env', 'SECRET_KEY', secrets.token_hex(32))"
 ```
 
-These configuration commands are for first setup; do not overwrite an existing
-`.env` unnecessarily. `.env` is ignored by Git. The Flask CLI automatically loads
-it through python-dotenv. You can alternatively export `SECRET_KEY` in your shell.
+Skip secret generation if an existing `.env` already has `SECRET_KEY` configured.
+`.env` is ignored by Git. The Flask CLI automatically loads it through
+python-dotenv. You can alternatively set `SECRET_KEY` in your shell environment.
 The app reports a setup error if it has no secret. Direct Python calls to
 `create_app()` must supply environment configuration or a configuration mapping.
 
 The default database is `instance/evp.sqlite`. Optional `DATABASE_URL` overrides
-the SQLAlchemy database URI. Relative SQLite paths are relative to Flask's
-instance directory. No database server is required.
+the SQLAlchemy database URI for local Python. Relative SQLite paths are relative
+to Flask's instance directory. No database server is required.
 
 Initialize and seed:
 
@@ -127,7 +296,7 @@ Public password strings in the seeding code are intentionally demo-only.
 
 ## Run the application
 
-With `.venv` active:
+For local Python, with `SSSA3` active:
 
 ```bash
 python -m flask --app evp run --debug

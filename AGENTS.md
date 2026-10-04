@@ -48,8 +48,25 @@ Git operations are controlled manually by the project maintainer.
 ## Local checks
 
 See README.md for configuration, initialization, demo credentials and workflows.
-Use the existing .venv if available. With dependencies installed:
+Use the existing SSSA3 virtual environment if available. With dependencies installed:
 
 ```bash
 python -m pytest -q
 ```
+
+## Docker development option
+
+Docker Compose runs the existing baseline on localhost:5056 with a named volume
+at /app/instance. Local Python keeps Flask's default port 5000.
+See README.md for the local .env setup. Source files are copied during build;
+rebuild after source or dependency changes. No host virtual environment is mounted.
+
+```bash
+docker compose up --build
+docker compose down
+docker compose run --rm web python -m pytest -q
+```
+
+Normal `down` preserves database data. `docker compose down -v` intentionally
+removes the Docker database volume; use it only for a requested local data reset.
+Keep Docker changes scoped to local development, not production or SEC-XX work.
