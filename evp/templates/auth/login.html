@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block title %}Login · EVP{% endblock %}
+{% block content %}
+<div class="card form-card"><div class="card-body">
+<h1 class="h3">Log in</h1>
+<p>Use a local demo voter or administrator account.</p>
+<form method="post">
+  <div class="mb-3"><label class="form-label" for="username">Username</label>
+    <input class="form-control" id="username" name="username" autocomplete="username" required value="{{ request.form.get('username', '') }}"></div>
+  <div class="mb-3"><label class="form-label" for="password">Password</label>
+    <input class="form-control" id="password" name="password" type="password" autocomplete="current-password" required></div>
+  <button class="btn btn-primary">Log in</button>
+</form>
+</div></div>
+{% endblock %}

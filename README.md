@@ -1,2 +1,407 @@
 # SSS-A3-G24-EVP
+
 Secure software systems_Secure Electronic Voting Platform - Assignment 3 Group 24
+
+**Electronic Voting Platform — Assignment 3 — Group 24**
+
+A small local Flask application providing the common functional foundation for
+future security work. Voters can participate in open elections; administrators
+can create elections, add options, change status, and view vote counts.
+
+## BASELINE STATUS
+
+This repository currently contains the initial functional prototype of the
+Electronic Voting Platform. It is intentionally not the final secure
+implementation. Security requirements will be selected, prioritised, implemented
+and tested separately through future SEC-XX GitHub issues and feature branches.
+
+The login implementation is provisional. This baseline must not be described as
+a secure voting system.
+
+## Technology stack
+
+Python, Flask, Flask-SQLAlchemy / SQLAlchemy, SQLite, Jinja templates, Bootstrap
+via CDN, and pytest. There is no Node.js build step or separate API service.
+Passwords use Werkzeug's password hashing helpers; application secrets come from
+local environment configuration. Forms use ordinary Flask request handling.
+
+Verified locally with Python 3.14.5 and in Docker with Python 3.14.8. Use
+Python 3.11 or newer; other versions have not been exercised in this baseline. Runtime dependencies are pinned in
+`requirements.txt`; `requirements-dev.txt` includes those dependencies and pytest.
+Bootstrap 5.3.3 CSS is loaded from jsDelivr, so styling requires internet access.
+No Bootstrap JavaScript is needed.
+
+## Directory structure
+
+```text
+.
+├── AGENTS.md                  # Instructions for future Codex work
+├── README.md
+├── .gitignore
+├── .env.example               # Configuration example; no secret included
+├── Dockerfile                 # Python runtime and development test target
+├── compose.yaml               # One web service + persistent SQLite volume
+├── .dockerignore
+├── requirements.txt
+├── requirements-dev.txt
+├── evp/
+│   ├── __init__.py            # Flask create_app factory
+│   ├── config.py
+│   ├── extensions.py          # Shared SQLAlchemy instance
+│   ├── models.py              # User, Election, Candidate, Vote
+│   ├── cli.py                 # init-db and seed-demo
+│   ├── auth/                 # Login, logout, basic role navigation
+│   ├── admin/                # Election management and results
+│   ├── voter/                # Dashboard, selection, confirmation
+│   ├── services/voting.py     # Small vote submission operation
+│   ├── templates/            # Base, errors, auth/, admin/, voter/
+│   └── static/css/style.css
+├── tests/                    # Isolated SQLite functional tests
+└── instance/                 # Generated local SQLite data; Git-ignored
+```
+
+Choose **OPTION A — Docker** or **OPTION B — local Python environment**.
+You do not need both.
+
+## Quick Start with Docker
+
+**OPTION A.** Prerequisites: Git and Docker Desktop, which includes Docker
+Compose. Start Docker Desktop before running commands. On Windows, use Linux
+containers. **Python does not need to be installed on your computer.**
+
+1. Clone the group repository and change into `SSS-A3-G24-EVP`.
+   Until this baseline is merged, use the maintainer's baseline branch when
+   cloning: `git clone --branch foundation/baseline-prototype <repository-url>`.
+   Replace `<repository-url>` with the group's repository URL.
+2. Create `.env` from `.env.example` **only if `.env` does not already exist**:
+
+   macOS/Linux:
+
+   ```bash
+   test -f .env || cp .env.example .env
+   ```
+
+   Windows PowerShell:
+
+   ```powershell
+   if (!(Test-Path .env)) { Copy-Item .env.example .env }
+   ```
+
+   Windows Command Prompt:
+
+   ```bat
+   if not exist .env copy .env.example .env
+   ```
+
+3. For a new `.env`, generate a local secret using Docker (works in all three
+   shells), then paste the printed value after `SECRET_KEY=` in `.env` using
+   your editor. Keep an existing configured secret unchanged.
+
+   ```bash
+   docker run --rm python:3.14-slim python -c "import secrets; print(secrets.token_hex(32))"
+   ```
+
+4. Start the application:
+
+   ```bash
+   docker compose up --build
+   ```
+
+5. Open <http://localhost:5056> after the startup log shows Flask is running.
+
+The first startup creates the SQLite tables and seeds the existing demo data.
+Use these **DEMO-ONLY** accounts:
+
+| Role | Username | Password |
+| --- | --- | --- |
+| Administrator | `demo-admin` | `DEMO-ONLY-admin` |
+| Voter | `demo-voter1` | `DEMO-ONLY-voter1` |
+| Voter | `demo-voter2` | `DEMO-ONLY-voter2` |
+
+The example election has Alex Example, Blair Example, and Casey Example.
+
+### How the Docker option works
+
+One service, `web`, uses the official `python:3.14-slim` image, matching the
+baseline's tested Python minor version. Runtime dependencies are installed from
+`requirements.txt`. Compose builds the Dockerfile's `development` target, which
+also installs `requirements-dev.txt` and copies the existing tests. There are no
+extra OS packages, database servers, or production web servers.
+
+Startup runs the existing `init-db` and `seed-demo` commands, followed by Flask
+bound to `0.0.0.0:5056`, with debug mode off. Repeated startup preserves existing
+demo records and votes. Compose reads `SECRET_KEY` from the local `.env` (or shell
+environment); the file itself is not copied into the image. A blank or missing
+secret produces a clear Compose configuration error.
+
+Compose sets `DATABASE_URL=sqlite:///evp.sqlite` to keep SQLite at
+`/app/instance/evp.sqlite`, using Flask's existing path behavior. The named volume
+`evp_instance_data` persists that directory. Docker prefixes its actual volume
+name with the Compose project name. Docker data is separate from any host
+`instance/evp.sqlite`; switching between Docker and local Python does not copy
+votes between them. Keep the same checkout/project name to reuse the same volume.
+
+Source code is copied during build, with **no source bind mounts**. Changes made
+in VS Code require `docker compose up --build` (stop the foreground server first,
+or run the command from another terminal). Dependency changes use the same
+command. This avoids Windows/macOS path and virtual-environment differences.
+The build context excludes `.env`, host environments, local databases, caches,
+and editor files. Docker uses port 5056 to avoid the macOS AirPlay Receiver
+conflict on port 5000. Port 5056 must be free. Local Python retains Flask's
+default port 5000; no operating-system setting changes are needed for Docker.
+
+### Stop the application
+
+From another terminal in the repository directory (or after Ctrl+C):
+
+```bash
+docker compose down
+```
+
+Containers are removed; the database volume is preserved.
+
+### Start again
+
+```bash
+docker compose up
+```
+
+Existing elections, statuses, candidates, and votes remain available.
+
+### Rebuild after dependency changes
+
+Use this after application source changes too:
+
+```bash
+docker compose up --build
+```
+
+### Reset Docker database/demo data
+
+**This intentionally deletes all data in this project's Docker volume.**
+It does not delete your host Python database or `.env`.
+
+```bash
+docker compose down -v
+docker compose up --build
+```
+
+The next startup creates a fresh database and seeds the demo records.
+
+### Run tests using Docker
+
+After building the image, run from another terminal or with the server stopped:
+
+```bash
+docker compose run --rm web python -m pytest -q
+```
+
+This overrides the normal startup command, so it does not run initialization or
+seeding against the persistent database. The existing tests use isolated temporary
+SQLite databases. No host port is published for this one-off test container.
+
+## Local Python Setup
+
+**OPTION B.** Python must be installed locally. Run all commands from the
+repository root. If `SSSA3` already exists, activate it and skip creation. Do not
+modify an existing environment unnecessarily or add virtual environments to Git.
+
+macOS/Linux:
+
+```bash
+python3 -m venv SSSA3
+source SSSA3/bin/activate
+```
+
+Windows PowerShell:
+
+```powershell
+python -m venv SSSA3
+.\SSSA3\Scripts\Activate.ps1
+```
+
+Windows Command Prompt:
+
+```bat
+python -m venv SSSA3
+SSSA3\Scripts\activate.bat
+```
+
+If PowerShell blocks activation under your local execution policy, use Command
+Prompt activation or call `SSSA3\Scripts\python.exe` directly for the commands
+below. No system-wide policy change is required.
+
+With the environment active, all platforms use:
+
+```bash
+python -m pip install -r requirements-dev.txt
+```
+
+Create `.env` using the platform-specific copy command in the Docker section.
+For a newly created `.env` only, generate and write its secret with local Python:
+
+```bash
+python -c "import secrets; from dotenv import set_key; set_key('.env', 'SECRET_KEY', secrets.token_hex(32))"
+```
+
+Skip secret generation if an existing `.env` already has `SECRET_KEY` configured.
+`.env` is ignored by Git. The Flask CLI automatically loads it through
+python-dotenv. You can alternatively set `SECRET_KEY` in your shell environment.
+The app reports a setup error if it has no secret. Direct Python calls to
+`create_app()` must supply environment configuration or a configuration mapping.
+
+The default database is `instance/evp.sqlite`. Optional `DATABASE_URL` overrides
+the SQLAlchemy database URI for local Python. Relative SQLite paths are relative
+to Flask's instance directory. No database server is required.
+
+Initialize and seed:
+
+```bash
+python -m flask --app evp init-db
+python -m flask --app evp seed-demo
+```
+
+`init-db` creates missing tables and preserves existing data. For an intentional
+local reset, use the following command and answer its deletion prompt:
+
+```bash
+python -m flask --app evp init-db --reset
+python -m flask --app evp seed-demo
+```
+
+Resetting deletes all local accounts, elections, candidates, and votes.
+`create_all()` does not migrate an existing schema. Future model changes will
+need a deliberate migration approach or a reset of disposable demo data.
+
+## DEMO-ONLY credentials
+
+**These are public, fake development credentials for local demonstration only.**
+Never use them for real accounts or a deployed application.
+
+| Role | Username | Password |
+| --- | --- | --- |
+| Administrator | `demo-admin` | `DEMO-ONLY-admin` |
+| Voter | `demo-voter1` | `DEMO-ONLY-voter1` |
+| Voter | `demo-voter2` | `DEMO-ONLY-voter2` |
+
+`seed-demo` creates an open election called **Demo: Student Representative**, with
+three fictional candidates: Alex Example, Blair Example, and Casey Example.
+It initially has zero votes.
+
+Repeating the seed command preserves existing demo accounts, election status,
+candidates, and votes. It does not reset passwords or restore edited demo data.
+It identifies the demo election by its title and creator; use a database reset
+if you need a pristine demo. Demo passwords are stored as hashes, not plaintext.
+Public password strings in the seeding code are intentionally demo-only.
+
+## Run the application
+
+For local Python, with `SSSA3` active:
+
+```bash
+python -m flask --app evp run --debug
+```
+
+Open <http://127.0.0.1:5000>. Debug mode and Flask's development server are for
+local demonstration only.
+
+## Voter workflow
+
+1. Log in as either demo voter.
+2. View the voter dashboard listing currently open elections.
+3. Open an election and read its candidate descriptions.
+4. Select one candidate and submit the vote.
+5. Receive the confirmation page and return to the dashboard.
+
+The dashboard marks elections already voted in. A simple application-level
+check rejects a second sequential submission. This is ordinary baseline
+business logic, not a concurrency-safe duplicate-voting security control.
+
+## Administrator workflow
+
+1. Log in as `demo-admin`.
+2. View all elections from the admin dashboard.
+3. Create an election, initially in draft status.
+4. Add candidates/options and descriptions.
+5. Change its status to open when it has at least one candidate.
+6. Log out, demonstrate voting as a voter, then log back in as the admin.
+7. View results showing each candidate's vote count, total votes, and status.
+8. Change the status to closed to remove it from the open-election listing.
+
+The baseline allows all changes between draft, open, and closed, including
+reopening. Candidate additions are allowed in any status. Status changes do not
+clear existing votes. There are no scheduled opening times, candidate editing or
+deleting, election deletion, public registration, or account-management screens.
+
+## Models and ordinary business rules
+
+| Model | Fields / relationships |
+| --- | --- |
+| User | ID, unique username, password hash, voter/admin role, creation time; created elections and votes |
+| Election | ID, title, description, draft/open/closed status, creator, creation time; candidates and votes |
+| Candidate | ID, election, name, description, display order; recorded votes |
+| Vote | ID, voter, election, selected candidate, creation time |
+
+All voters can participate in all open elections. Each ballot selects one
+candidate. The voting service checks that the candidate belongs to the election
+and the election is open. Results aggregate stored votes and include candidates
+with zero votes. Admin results are available in every election status.
+
+Vote records directly link voter identities to their selections. This is
+intentional for the baseline and must be revisited if ballot secrecy is selected
+as a future requirement. There is no database unique constraint on voter/election
+pairs and no concurrency or replay protection for the simple duplicate check.
+
+## Routes
+
+| Methods | Path | Purpose |
+| --- | --- | --- |
+| GET | `/` | Redirect to login or the user's dashboard |
+| GET, POST | `/login` | Provisional login |
+| POST | `/logout` | Logout |
+| GET | `/admin/` | Admin dashboard |
+| GET, POST | `/admin/elections/new` | Create election |
+| GET | `/admin/elections/<id>` | Manage election |
+| GET, POST | `/admin/elections/<id>/candidates/new` | Add candidate |
+| POST | `/admin/elections/<id>/status` | Change status |
+| GET | `/admin/elections/<id>/results` | Results |
+| GET | `/voter/` | Open elections dashboard |
+| GET, POST | `/voter/elections/<id>` | Candidate display and vote submission |
+| GET | `/voter/elections/<id>/confirmation` | Confirm recorded vote |
+
+Role-specific routes perform simple login/role checks. Missing resources return
+404; the wrong role returns 403. These support baseline navigation, not an
+advanced authorization framework.
+
+## Run tests
+
+```bash
+python -m pytest -q
+```
+
+Tests use temporary SQLite files independent of `instance/evp.sqlite`. Coverage
+includes app creation, demo login, invalid credentials, dashboard navigation,
+election creation, candidate addition, status changes, voting, confirmation,
+results including zero counts, relationships, SQLite persistence across app
+instances, repeatable seeding, and explicit database reset. These are functional
+tests; they do not establish completion of future SEC-XX security requirements.
+
+## KNOWN BASELINE LIMITATIONS
+
+- Authentication is deliberately basic and uses local demo accounts.
+- Ballot selections are linked directly to voter identities.
+- Advanced security controls have not yet been implemented.
+- The application is for local development/demonstration only.
+- It must not be treated as a production voting system.
+- The duplicate submission check does not prevent concurrent submissions.
+- Forms do not have CSRF protection at this stage.
+- Election status and candidate management are deliberately permissive.
+- There are no schema migrations yet.
+
+Intentionally deferred controls include MFA, password policies and recovery,
+lockout, rate limiting, advanced session management and RBAC, CSRF protection,
+security headers, audit logging and monitoring, ballot secrecy/anonymity,
+encrypted ballots or storage, vote signatures, cryptographic integrity,
+tamper-evident records, anti-replay mechanisms, secure token architecture, and
+other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,
+including template escaping; they have not been deliberately disabled.

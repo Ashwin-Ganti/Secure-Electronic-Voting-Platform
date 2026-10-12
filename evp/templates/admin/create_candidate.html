@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block content %}
+<h1>Add candidate / option</h1><p>Election: {{ election.title }}</p>
+<form method="post" class="form-card">
+<div class="mb-3"><label for="name" class="form-label">Name</label>
+<input id="name" name="name" class="form-control" maxlength="200" required value="{{ request.form.get('name', '') }}"></div>
+<div class="mb-3"><label for="description" class="form-label">Description</label>
+<textarea id="description" name="description" class="form-control" rows="3">{{ request.form.get('description', '') }}</textarea></div>
+<button class="btn btn-primary">Add candidate</button>
+<a class="btn btn-link" href="{{ url_for('admin.manage_election', election_id=election.id) }}">Cancel</a>
+</form>
+{% endblock %}

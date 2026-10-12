@@ -1,0 +1,85 @@
+from flask import Blueprint, flash, g, redirect, render_template, request, url_for
+
+from ..auth.routes import role_required
+from ..extensions import db
+from ..models import Candidate, Election, Vote
+
+bp = Blueprint("admin", __name__, url_prefix="/admin")
+
+
+@bp.get("/")
+@role_required("admin")
+def dashboard():
+    elections = db.session.scalars(db.select(Election).order_by(Election.id.desc())).all()
+    return render_template("admin/dashboard.html", elections=elections)
+
+
+@bp.route("/elections/new", methods=["GET", "POST"])
+@role_required("admin")
+def create_election():
+    if request.method == "POST":
+        title = request.form.get("title", "").strip()
+        if not title or len(title) > 200:
+            flash("Enter an election title of 1–200 characters.", "danger")
+        else:
+            election = Election(title=title, description=request.form.get("description", "").strip(), creator=g.user)
+            db.session.add(election)
+            db.session.commit()
+            flash("Election created.", "success")
+            return redirect(url_for("admin.manage_election", election_id=election.id))
+    return render_template("admin/create_election.html")
+
+
+@bp.get("/elections/<int:election_id>")
+@role_required("admin")
+def manage_election(election_id):
+    return render_template("admin/manage_election.html", election=db.get_or_404(Election, election_id))
+
+
+@bp.route("/elections/<int:election_id>/candidates/new", methods=["GET", "POST"])
+@role_required("admin")
+def create_candidate(election_id):
+    election = db.get_or_404(Election, election_id)
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        if not name or len(name) > 200:
+            flash("Enter a candidate name of 1–200 characters.", "danger")
+        else:
+            candidate = Candidate(election=election, name=name,
+                                  description=request.form.get("description", "").strip(),
+                                  display_order=len(election.candidates) + 1)
+            db.session.add(candidate)
+            db.session.commit()
+            flash("Candidate added.", "success")
+            return redirect(url_for("admin.manage_election", election_id=election.id))
+    return render_template("admin/create_candidate.html", election=election)
+
+
+@bp.post("/elections/<int:election_id>/status")
+@role_required("admin")
+def change_status(election_id):
+    election = db.get_or_404(Election, election_id)
+    status = request.form.get("status", "")
+    if status not in ("draft", "open", "closed"):
+        flash("Choose a valid election status.", "danger")
+    elif status == "open" and not election.candidates:
+        flash("Add at least one candidate before opening the election.", "danger")
+    else:
+        election.status = status
+        db.session.commit()
+        flash(f"Election status changed to {status}.", "success")
+    return redirect(url_for("admin.manage_election", election_id=election.id))
+
+
+@bp.get("/elections/<int:election_id>/results")
+@role_required("admin")
+def results(election_id):
+    election = db.get_or_404(Election, election_id)
+    rows = db.session.execute(
+        db.select(Candidate, db.func.count(Vote.id))
+        .outerjoin(Vote, Vote.candidate_id == Candidate.id)
+        .where(Candidate.election_id == election.id)
+        .group_by(Candidate.id).order_by(Candidate.display_order, Candidate.id)
+    ).all()
+    return render_template("admin/results.html", election=election, rows=rows,
+                           total=sum(count for _, count in rows))
