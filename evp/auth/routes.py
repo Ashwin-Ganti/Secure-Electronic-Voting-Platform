@@ -1,6 +1,7 @@
 from functools import wraps
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, session, url_for
+from sqlalchemy.exc import IntegrityError
 
 from ..extensions import db
 from ..models import User
@@ -33,6 +34,38 @@ def login():
             return redirect(url_for(f"{user.role}.dashboard"))
         flash("Invalid username or password.", "danger")
     return render_template("auth/login.html")
+
+
+@bp.route("/register", methods=["GET", "POST"])
+def register():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        confirm_password = request.form.get("confirm_password", "")
+        if not username or len(username) > 80:
+            flash("Enter a username of 1–80 characters.", "danger")
+        elif not password:
+            flash("Enter a password.", "danger")
+        elif password != confirm_password:
+            flash("Passwords do not match.", "danger")
+        elif db.session.scalar(db.select(User).where(User.username == username)) is not None:
+            flash("That username is already in use.", "danger")
+        else:
+            user = User(username=username, role="voter")
+            user.set_password(password)
+            db.session.add(user)
+            try:
+                db.session.commit()
+            except IntegrityError:
+                db.session.rollback()
+                # Another registration may have claimed the username meanwhile.
+                if db.session.scalar(db.select(User).where(User.username == username)) is None:
+                    raise
+                flash("That username is already in use.", "danger")
+            else:
+                flash("Voter account created. Please log in.", "success")
+                return redirect(url_for("auth.login"))
+    return render_template("auth/register.html")
 
 
 @bp.post("/logout")

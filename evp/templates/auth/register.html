@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% block title %}Register as Voter · EVP{% endblock %}
+{% block content %}
+<div class="card form-card"><div class="card-body">
+<h1 class="h3">Register as Voter</h1>
+<p>Self-registration creates a demonstration voter account only. It does not perform real-world identity or voter-eligibility verification.</p>
+<form method="post">
+  <div class="mb-3"><label class="form-label" for="username">Username</label>
+    <input class="form-control" id="username" name="username" autocomplete="username" maxlength="80" required value="{{ request.form.get('username', '') }}"></div>
+  <div class="mb-3"><label class="form-label" for="password">Password</label>
+    <input class="form-control" id="password" name="password" type="password" autocomplete="new-password" required></div>
+  <div class="mb-3"><label class="form-label" for="confirm_password">Confirm password</label>
+    <input class="form-control" id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required></div>
+  <button class="btn btn-primary">Create voter account</button>
+</form>
+<p class="mt-3 mb-0"><a href="{{ url_for('auth.login') }}">Back to login</a></p>
+</div></div>
+{% endblock %}

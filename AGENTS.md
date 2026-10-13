@@ -9,7 +9,7 @@ Stack: Python / Flask / SQLAlchemy / SQLite / Jinja / Bootstrap / pytest
 ## Architecture
 
 - Flask application factory in evp/__init__.py.
-- auth blueprint for provisional login/logout and simple role checks.
+- auth blueprint for voter self-registration at /register, provisional login/logout and simple role checks.
 - voter blueprint for dashboard, election selection, voting and confirmation.
 - admin blueprint for election/candidate management, status and results.
 - Database models in evp/models.py; shared SQLAlchemy in evp/extensions.py.
