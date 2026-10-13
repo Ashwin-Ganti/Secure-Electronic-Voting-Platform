@@ -50,7 +50,7 @@ No Bootstrap JavaScript is needed.
 │   ├── extensions.py          # Shared SQLAlchemy instance
 │   ├── models.py              # User, Election, Candidate, Vote
 │   ├── cli.py                 # init-db and seed-demo
-│   ├── auth/                 # Login, logout, basic role navigation
+│   ├── auth/                 # Voter registration, login, logout, basic role navigation
 │   ├── admin/                # Election management and results
 │   ├── voter/                # Dashboard, selection, confirmation
 │   ├── services/voting.py     # Small vote submission operation
@@ -307,11 +307,20 @@ local demonstration only.
 
 ## Voter workflow
 
-1. Log in as either demo voter.
-2. View the voter dashboard listing currently open elections.
-3. Open an election and read its candidate descriptions.
-4. Select one candidate and submit the vote.
-5. Receive the confirmation page and return to the dashboard.
+Register → Login → Voter Dashboard → Vote
+
+Self-registration creates a demonstration voter account only. It does
+not perform real-world identity or voter-eligibility verification.
+
+1. From the login page, select **Register as Voter** and enter a unique username
+   (1–80 characters), password, and matching password confirmation. All
+   self-registered accounts receive the voter role.
+2. After successful registration, log in with the new credentials. Alternatively,
+   log in as either existing demo voter.
+3. View the voter dashboard listing currently open elections.
+4. Open an election and read its candidate descriptions.
+5. Select one candidate and submit the vote.
+6. Receive the confirmation page and return to the dashboard.
 
 The dashboard marks elections already voted in. A simple application-level
 check rejects a second sequential submission. This is ordinary baseline
@@ -331,7 +340,7 @@ business logic, not a concurrency-safe duplicate-voting security control.
 The baseline allows all changes between draft, open, and closed, including
 reopening. Candidate additions are allowed in any status. Status changes do not
 clear existing votes. There are no scheduled opening times, candidate editing or
-deleting, election deletion, public registration, or account-management screens.
+deleting, election deletion, or account-management screens.
 
 ## Models and ordinary business rules
 
@@ -358,6 +367,7 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | --- | --- | --- |
 | GET | `/` | Redirect to login or the user's dashboard |
 | GET, POST | `/login` | Provisional login |
+| GET, POST | `/register` | Create a demonstration voter account |
 | POST | `/logout` | Logout |
 | GET | `/admin/` | Admin dashboard |
 | GET, POST | `/admin/elections/new` | Create election |
@@ -380,7 +390,8 @@ python -m pytest -q
 ```
 
 Tests use temporary SQLite files independent of `instance/evp.sqlite`. Coverage
-includes app creation, demo login, invalid credentials, dashboard navigation,
+includes app creation, voter registration and validation, demo and registered-voter
+login, invalid credentials, dashboard navigation,
 election creation, candidate addition, status changes, voting, confirmation,
 results including zero counts, relationships, SQLite persistence across app
 instances, repeatable seeding, and explicit database reset. These are functional
