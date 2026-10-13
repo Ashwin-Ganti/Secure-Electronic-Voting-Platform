@@ -40,7 +40,7 @@ No Bootstrap JavaScript is needed.
 ├── .gitignore
 ├── .env.example               # Configuration example; no secret included
 ├── Dockerfile                 # Python runtime and development test target
-├── compose.yaml               # One web service + persistent SQLite volume
+├── compose.yaml               # One web service + host-visible SQLite data
 ├── .dockerignore
 ├── requirements.txt
 ├── requirements-dev.txt
@@ -135,11 +135,33 @@ environment); the file itself is not copied into the image. A blank or missing
 secret produces a clear Compose configuration error.
 
 Compose sets `DATABASE_URL=sqlite:///evp.sqlite` to keep SQLite at
-`/app/instance/evp.sqlite`, using Flask's existing path behavior. The named volume
-`evp_instance_data` persists that directory. Docker prefixes its actual volume
-name with the Compose project name. Docker data is separate from any host
-`instance/evp.sqlite`; switching between Docker and local Python does not copy
-votes between them. Keep the same checkout/project name to reuse the same volume.
+`/app/instance/evp.sqlite`, using Flask's existing path behavior. The host folder
+`./instance/docker` is bind-mounted at `/app/instance`, so the same database is
+visible in VS Code at **`instance/docker/evp.sqlite`**. Docker creates the host
+folder on first startup if it does not exist. The folder remains Git-ignored and
+excluded from image builds.
+
+Local Python still uses `instance/evp.sqlite`; Docker uses the separate
+`instance/docker/evp.sqlite`. They are independent databases.
+
+### View the Docker database in VS Code
+
+1. Run `docker compose up --build` and open <http://localhost:5056>.
+2. In VS Code Explorer, open `instance/docker/evp.sqlite` with your SQLite viewer.
+3. Select the `user` table to see registered voters. Elections, candidates and
+   votes are stored in the `election`, `candidate`, and `vote` tables.
+4. Refresh/reopen the viewer after registration or another form submission;
+   viewers may cache results instead of automatically updating.
+
+The correct filename is `evp.sqlite`. The older `instance/evp.sqlite` is the
+local Python database and will not show Docker registrations. The app and viewer
+now access the same host file; no manual database export is required.
+
+Existing installations previously used the named volume `evp_instance_data`.
+Switching mounts does not automatically copy that volume's data. Back up and
+copy the old database into `instance/docker/evp.sqlite` before switching if you
+need to retain it. The current maintainer's Docker data was migrated when this
+configuration was introduced; the original volume was retained as a fallback.
 
 Source code is copied during build, with **no source bind mounts**. Changes made
 in VS Code require `docker compose up --build` (stop the foreground server first,
@@ -158,7 +180,7 @@ From another terminal in the repository directory (or after Ctrl+C):
 docker compose down
 ```
 
-Containers are removed; the database volume is preserved.
+Containers are removed; the host database at `instance/docker/evp.sqlite` is preserved.
 
 ### Start again
 
@@ -178,15 +200,18 @@ docker compose up --build
 
 ### Reset Docker database/demo data
 
-**This intentionally deletes all data in this project's Docker volume.**
-It does not delete your host Python database or `.env`.
+The database now lives in a host bind mount. **`docker compose down -v` no
+longer clears it.** To intentionally reset Docker accounts, elections, candidates,
+and votes, stop the app and use the existing CLI reset command:
 
 ```bash
-docker compose down -v
+docker compose down
+docker compose run --rm web python -m flask --app evp init-db --reset
 docker compose up --build
 ```
 
-The next startup creates a fresh database and seeds the demo records.
+Confirm the deletion prompt only when you want to delete the Docker data. Startup
+then seeds fresh demo records. This does not reset `instance/evp.sqlite` or `.env`.
 
 ### Run tests using Docker
 

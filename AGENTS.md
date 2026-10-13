@@ -56,8 +56,10 @@ python -m pytest -q
 
 ## Docker development option
 
-Docker Compose runs the existing baseline on localhost:5056 with a named volume
-at /app/instance. Local Python keeps Flask's default port 5000.
+Docker Compose runs the existing baseline on localhost:5056 with the host folder
+instance/docker mounted at /app/instance. Open instance/docker/evp.sqlite in a
+VS Code SQLite viewer to inspect Docker data. Local Python uses instance/evp.sqlite
+and keeps Flask's default port 5000.
 See README.md for the local .env setup. Source files are copied during build;
 rebuild after source or dependency changes. No host virtual environment is mounted.
 
@@ -67,6 +69,7 @@ docker compose down
 docker compose run --rm web python -m pytest -q
 ```
 
-Normal `down` preserves database data. `docker compose down -v` intentionally
-removes the Docker database volume; use it only for a requested local data reset.
+Normal `down` and `down -v` preserve the host database. For an explicitly requested
+Docker data reset, stop the app, run `docker compose run --rm web python -m flask
+--app evp init-db --reset`, confirm the prompt, and restart to seed demo data.
 Keep Docker changes scoped to local development, not production or SEC-XX work.
