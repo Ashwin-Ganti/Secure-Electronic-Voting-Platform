@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 
+from sqlalchemy import DDL, event
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .extensions import db
@@ -62,3 +63,45 @@ class Vote(db.Model):
     user = db.relationship("User", back_populates="votes")
     election = db.relationship("Election", back_populates="votes")
     candidate = db.relationship("Candidate", back_populates="votes")
+
+
+
+# SEC12: audit log. Each entry stores an HMAC of its own data plus the previous entry's
+# hash, so editing or deleting any entry breaks the chain (see services/audit.py).
+class AuditLog(db.Model):
+    __tablename__ = "audit_log"
+    id = db.Column(db.Integer, primary_key=True)
+    sequence = db.Column(db.Integer, nullable=False, unique=True)
+    # Kept as text so the exact value used in the hash is stored.
+    created_at = db.Column(db.String(32), nullable=False)
+    # Actor details are copied (not a foreign key) so entries stay valid if a user is removed.
+    actor_id = db.Column(db.Integer, nullable=True)
+    actor_username = db.Column(db.String(80), nullable=True)
+    actor_role = db.Column(db.String(10), nullable=True)
+    action = db.Column(db.String(64), nullable=False)
+    outcome = db.Column(db.String(10), nullable=False)
+    target_type = db.Column(db.String(32), nullable=True)
+    target_id = db.Column(db.Integer, nullable=True)
+    details = db.Column(db.Text, nullable=False, default="{}")
+    source_ip = db.Column(db.String(45), nullable=True)
+    prev_hash = db.Column(db.String(64), nullable=False)
+    entry_hash = db.Column(db.String(64), nullable=False, unique=True)
+    __table_args__ = (db.CheckConstraint("outcome IN ('success', 'failure', 'denied')"),)
+
+
+# SEC12: single row (id=1) that remembers the latest entry. Without it, deleting the
+# newest entries would not be noticed because the remaining chain would still be valid.
+class AuditChainHead(db.Model):
+    __tablename__ = "audit_chain_head"
+    id = db.Column(db.Integer, primary_key=True)
+    sequence = db.Column(db.Integer, nullable=False)
+    entry_hash = db.Column(db.String(64), nullable=False)
+    head_mac = db.Column(db.String(64), nullable=False)
+
+
+# SEC12: the database itself refuses UPDATE and DELETE on audit_log rows.
+for trigger_name, operation in (("audit_log_no_update", "UPDATE"), ("audit_log_no_delete", "DELETE")):
+    event.listen(AuditLog.__table__, "after_create", DDL(
+        f"CREATE TRIGGER IF NOT EXISTS {trigger_name} BEFORE {operation} ON audit_log "
+        "BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END"
+    ).execute_if(dialect="sqlite"))
