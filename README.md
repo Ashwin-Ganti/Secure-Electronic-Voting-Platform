@@ -48,12 +48,13 @@ No Bootstrap JavaScript is needed.
 │   ├── __init__.py            # Flask create_app factory
 │   ├── config.py
 │   ├── extensions.py          # Shared SQLAlchemy instance
-│   ├── models.py              # User, Election, Candidate, Vote
-│   ├── cli.py                 # init-db and seed-demo
+│   ├── models.py              # User, Election, Candidate, Vote, AuditLog, AuditChainHead
+│   ├── cli.py                 # init-db, seed-demo and audit-verify
 │   ├── auth/                 # Voter registration, login, logout, basic role navigation
 │   ├── admin/                # Election management and results
 │   ├── voter/                # Dashboard, selection, confirmation
 │   ├── services/voting.py     # Small vote submission operation
+│   ├── services/audit.py      # SEC12 tamper-evident audit log
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
 ├── tests/                    # Isolated SQLite functional tests
@@ -375,6 +376,8 @@ deleting, election deletion, or account-management screens.
 | Election | ID, title, description, draft/open/closed status, creator, creation time; candidates and votes |
 | Candidate | ID, election, name, description, display order; recorded votes |
 | Vote | ID, voter, election, selected candidate, creation time |
+| AuditLog | SEC12: sequence, time, actor, action, outcome, target, details, source IP, previous hash, entry hash |
+| AuditChainHead | SEC12: single row with the latest sequence, latest hash and its MAC |
 
 All voters can participate in all open elections. Each ballot selects one
 candidate. The voting service checks that the candidate belongs to the election
@@ -400,6 +403,7 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | GET, POST | `/admin/elections/<id>/candidates/new` | Add candidate |
 | POST | `/admin/elections/<id>/status` | Change status |
 | GET | `/admin/elections/<id>/results` | Results |
+| GET | `/admin/audit` | SEC12 audit log and integrity check |
 | GET | `/voter/` | Open elections dashboard |
 | GET, POST | `/voter/elections/<id>` | Candidate display and vote submission |
 | GET | `/voter/elections/<id>/confirmation` | Confirm recorded vote |
@@ -422,6 +426,100 @@ results including zero counts, relationships, SQLite persistence across app
 instances, repeatable seeding, and explicit database reset. These are functional
 tests; they do not establish completion of future SEC-XX security requirements.
 
+SEC12 security tests are in `tests/test_audit_chain.py` (hash chain and tamper
+detection), `tests/test_audit_events.py` (events written by the app) and
+`tests/test_audit_page.py` (admin page and `audit-verify`).
+
+## SEC12 Tamper-Evident Audit Logging
+
+Issue #19. Privileged and security-relevant actions create audit entries that
+record who did what, when, and whether it worked. Changing or deleting a stored
+entry can be detected.
+
+### What is logged
+
+| Action | When |
+| --- | --- |
+| `auth.login` | Every login attempt. Failures store the username tried, never the password. |
+| `auth.logout`, `auth.register` | Logout and new voter accounts |
+| `access.denied` | A user opens or posts to a page outside their role |
+| `election.create`, `candidate.create` | Admin creates an election or candidate |
+| `election.status_change` | Admin changes status (from and to), including rejected changes |
+| `election.results_view` | Admin views results |
+| `audit.view` | Admin opens the audit log page |
+
+Each entry stores the actor (ID, username, role), action, UTC timestamp, outcome
+(`success`, `failure` or `denied`), target, small details and source IP.
+
+Votes are deliberately not logged. A "voter X voted at 10:42" entry could be
+matched against ballot records stored at the same time, which would break ballot
+secrecy. The audit service also refuses detail fields such as `candidate_id`,
+`vote`, `preferences`, `password` or `totp`.
+
+### How tampering is detected
+
+- Every entry has `entry_hash = HMAC-SHA256(key, entry fields + previous entry hash)`.
+  Editing any entry changes its hash and breaks the link to the next one.
+- The HMAC key is not stored in the database, so someone who edits the database
+  cannot recalculate valid hashes. A plain SHA-256 chain would not stop this.
+- Sequence numbers must be continuous, so deleting an entry leaves a visible gap.
+- `AuditChainHead` stores the newest sequence and hash with its own MAC, so
+  deleting the newest entries is also detected.
+- SQLite triggers reject `UPDATE` and `DELETE` on `audit_log`. The hash chain is
+  the second layer if someone with file access removes the triggers.
+- Each audit entry is committed in the same transaction as the admin change it
+  describes, so one is never saved without the other.
+- Appends lock the chain head row first, so concurrent requests cannot split the chain.
+
+### Configuration
+
+`AUDIT_HMAC_KEY` in `.env` sets a separate signing key (generate it like
+`SECRET_KEY`). If it is empty, a key is derived from `SECRET_KEY`. Do not change
+the key after entries exist, or those entries will fail verification.
+
+### Checking the log
+
+- Web: log in as an admin and open **Audit log** on the dashboard (`/admin/audit`).
+  The whole chain is checked each time the page loads.
+- Command line (exit code 1 if tampering is found):
+
+  ```bash
+  python -m flask --app evp audit-verify
+  docker compose run --rm web python -m flask --app evp audit-verify
+  ```
+
+### Demonstrating tamper detection
+
+1. Log in a few times (including one wrong password) and change an election status.
+2. Open **Audit log** and see **Chain verified**.
+3. Open the database (`instance/evp.sqlite` for local Python, or
+   `instance/docker/evp.sqlite` for Docker) in a SQLite viewer and run, as an
+   attacker with file access would:
+
+   ```sql
+   DROP TRIGGER audit_log_no_update;
+   UPDATE audit_log SET outcome = 'success' WHERE outcome = 'failure';
+   ```
+
+4. Reload **Audit log**. It shows **Integrity check failed** and names the changed
+   entry. Deleting a row (after `DROP TRIGGER audit_log_no_delete;`) is reported
+   as missing entries.
+
+This modifies demo data permanently. Reset the demo database afterwards
+(see the reset steps above).
+
+### Known limitations
+
+- Someone who has both database access and the HMAC key can forge entries. In
+  production the key would be kept in a secrets manager or HSM, separate from
+  the database.
+- Restoring an older copy of the whole database (entries and head together)
+  produces a valid shorter chain. Copying the head hash to external
+  write-once storage would detect this.
+- `init-db --reset` drops the audit tables along with all other demo data.
+- `source_ip` uses the direct client address; behind a reverse proxy the proxy
+  would need to be trusted explicitly.
+
 ## KNOWN BASELINE LIMITATIONS
 
 - Authentication is deliberately basic and uses local demo accounts.
@@ -436,7 +534,7 @@ tests; they do not establish completion of future SEC-XX security requirements.
 
 Intentionally deferred controls include MFA, password policies and recovery,
 lockout, rate limiting, advanced session management and RBAC, CSRF protection,
-security headers, audit logging and monitoring, ballot secrecy/anonymity,
+security headers, security monitoring, ballot secrecy/anonymity,
 encrypted ballots or storage, vote signatures, cryptographic integrity,
 tamper-evident records, anti-replay mechanisms, secure token architecture, and
 other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,

@@ -9,6 +9,8 @@ services:
       SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in a local .env file; see README.md}"
       # Keep SQLite in the VS Code-visible host folder, independent of any host DATABASE_URL.
       DATABASE_URL: sqlite:///evp.sqlite
+      # SEC12: optional audit log signing key from .env (empty means derived from SECRET_KEY).
+      AUDIT_HMAC_KEY: "${AUDIT_HMAC_KEY:-}"
     volumes:
       - ./instance/docker:/app/instance
     command:
