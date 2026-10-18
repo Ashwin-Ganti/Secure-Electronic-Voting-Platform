@@ -1,8 +1,10 @@
+import json
+
 from flask import Blueprint, flash, g, redirect, render_template, request, url_for
 
 from ..auth.routes import role_required
 from ..extensions import db
-from ..models import Candidate, Election, Vote
+from ..models import AuditLog, Candidate, Election, Vote
 from ..services import audit
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
@@ -101,3 +103,20 @@ def results(election_id):
                  details={"status": election.status}, commit=True)
     return render_template("admin/results.html", election=election, rows=rows,
                            total=sum(count for _, count in rows))
+
+
+AUDIT_PAGE_SIZE = 100
+
+
+@bp.get("/audit")
+@role_required("admin")
+def audit_log():
+    # SEC12: check the whole chain every time the page is opened.
+    result = audit.verify_chain()
+    entries = db.session.scalars(
+        db.select(AuditLog).order_by(AuditLog.sequence.desc()).limit(AUDIT_PAGE_SIZE)
+    ).all()
+    audit.record("audit.view", details={"chain_ok": result.ok, "entries_checked": result.checked},
+                 commit=True)
+    rows = [(entry, json.loads(entry.details)) for entry in entries]
+    return render_template("admin/audit.html", result=result, rows=rows, page_size=AUDIT_PAGE_SIZE)

@@ -2,6 +2,7 @@ import click
 
 from .extensions import db
 from .models import Candidate, Election, User
+from .services.audit import verify_chain
 
 # Clearly fake local demonstration credentials; never use for real accounts.
 DEMO_ACCOUNTS = (
@@ -55,3 +56,15 @@ def register_commands(app):
         for username, password, _ in DEMO_ACCOUNTS:
             click.echo(f"  {username} / {password}")
         click.echo("Existing demo records are preserved; see README.md.")
+
+    @app.cli.command("audit-verify")
+    def audit_verify():
+        """SEC12: check the audit log hash chain. Exits with code 1 if tampering is found."""
+        result = verify_chain()
+        if result.ok:
+            click.echo(f"Audit log OK: {result.checked} entries verified.")
+            return
+        click.echo(f"Audit log FAILED: {len(result.problems)} problem(s) found in {result.checked} entries.")
+        for problem in result.problems:
+            click.echo(f"  - {problem}")
+        raise SystemExit(1)
