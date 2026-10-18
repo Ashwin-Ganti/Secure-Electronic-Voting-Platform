@@ -3,6 +3,7 @@ from flask import Blueprint, flash, g, redirect, render_template, request, url_f
 from ..auth.routes import role_required
 from ..extensions import db
 from ..models import Candidate, Election, Vote
+from ..services import audit
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -24,6 +25,10 @@ def create_election():
         else:
             election = Election(title=title, description=request.form.get("description", "").strip(), creator=g.user)
             db.session.add(election)
+            db.session.flush()
+            # SEC12: the audit entry is committed together with the election.
+            audit.record("election.create", target_type="election", target_id=election.id,
+                         details={"title": title})
             db.session.commit()
             flash("Election created.", "success")
             return redirect(url_for("admin.manage_election", election_id=election.id))
@@ -49,6 +54,9 @@ def create_candidate(election_id):
                                   description=request.form.get("description", "").strip(),
                                   display_order=len(election.candidates) + 1)
             db.session.add(candidate)
+            db.session.flush()
+            audit.record("candidate.create", target_type="candidate", target_id=candidate.id,
+                         details={"election_id": election.id, "name": name})
             db.session.commit()
             flash("Candidate added.", "success")
             return redirect(url_for("admin.manage_election", election_id=election.id))
@@ -60,12 +68,19 @@ def create_candidate(election_id):
 def change_status(election_id):
     election = db.get_or_404(Election, election_id)
     status = request.form.get("status", "")
+    old_status = election.status
     if status not in ("draft", "open", "closed"):
+        audit.record("election.status_change", "failure", target_type="election", target_id=election.id,
+                     details={"from": old_status, "to": status[:20], "reason": "invalid status"}, commit=True)
         flash("Choose a valid election status.", "danger")
     elif status == "open" and not election.candidates:
+        audit.record("election.status_change", "failure", target_type="election", target_id=election.id,
+                     details={"from": old_status, "to": status, "reason": "no candidates"}, commit=True)
         flash("Add at least one candidate before opening the election.", "danger")
     else:
         election.status = status
+        audit.record("election.status_change", target_type="election", target_id=election.id,
+                     details={"from": old_status, "to": status})
         db.session.commit()
         flash(f"Election status changed to {status}.", "success")
     return redirect(url_for("admin.manage_election", election_id=election.id))
@@ -81,5 +96,8 @@ def results(election_id):
         .where(Candidate.election_id == election.id)
         .group_by(Candidate.id).order_by(Candidate.display_order, Candidate.id)
     ).all()
+    # SEC12: viewing results is logged because it matters while an election is still open.
+    audit.record("election.results_view", target_type="election", target_id=election.id,
+                 details={"status": election.status}, commit=True)
     return render_template("admin/results.html", election=election, rows=rows,
                            total=sum(count for _, count in rows))
