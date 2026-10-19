@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% block title %}Audit log · EVP{% endblock %}
+{% block content %}
+<h1>Audit log</h1>
+{% if result.ok %}
+<div class="alert alert-success">
+  <strong>Chain verified.</strong> All {{ result.checked }} entries match their hashes and no entries are missing.
+</div>
+{% else %}
+<div class="alert alert-danger">
+  <strong>Integrity check failed.</strong> The audit log has been changed outside the application.
+  <ul class="mb-0 mt-2">
+  {% for problem in result.problems %}<li>{{ problem }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+<p class="text-secondary small">Showing the newest {{ rows|length }} of {{ result.checked }} entries (up to {{ page_size }}).
+Each entry is signed with HMAC-SHA256 and linked to the previous entry. Ballot choices are never recorded here.</p>
+<div class="table-responsive"><table class="table table-sm audit-table">
+<thead><tr><th>#</th><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Outcome</th><th>Target</th><th>Details</th><th>IP</th><th>Hash</th></tr></thead>
+<tbody>
+{% for entry, details in rows %}
+<tr>
+  <td>{{ entry.sequence }}</td>
+  <td class="text-nowrap">{{ entry.created_at[:19]|replace('T', ' ') }}</td>
+  <td>{% if entry.actor_username %}{{ entry.actor_username }} ({{ entry.actor_role }}){% else %}<span class="text-secondary">anonymous</span>{% endif %}</td>
+  <td><code>{{ entry.action }}</code></td>
+  <td><span class="badge {% if entry.outcome == 'success' %}text-bg-success{% elif entry.outcome == 'denied' %}text-bg-warning{% else %}text-bg-danger{% endif %}">{{ entry.outcome }}</span></td>
+  <td>{% if entry.target_type %}{{ entry.target_type }} {{ entry.target_id }}{% endif %}</td>
+  <td class="small">{% for key, value in details.items() %}{{ key }}={{ value }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+  <td class="small">{{ entry.source_ip or '' }}</td>
+  <td><code class="small" title="{{ entry.entry_hash }}">{{ entry.entry_hash[:12] }}</code></td>
+</tr>
+{% else %}
+<tr><td colspan="9">No audit entries yet.</td></tr>
+{% endfor %}
+</tbody></table></div>
+<a href="{{ url_for('admin.dashboard') }}">Back to dashboard</a>
+{% endblock %}

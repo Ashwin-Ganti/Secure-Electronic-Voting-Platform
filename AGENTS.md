@@ -14,6 +14,7 @@ Stack: Python / Flask / SQLAlchemy / SQLite / Jinja / Bootstrap / pytest
 - admin blueprint for election/candidate management, status and results.
 - Database models in evp/models.py; shared SQLAlchemy in evp/extensions.py.
 - Small voting service in evp/services/voting.py where appropriate.
+- SEC12 audit logging in evp/services/audit.py; never write ballot choices to the audit log.
 - Feature-grouped Jinja templates; Bootstrap via CDN.
 - Functional tests under tests/ with isolated temporary SQLite databases.
 
