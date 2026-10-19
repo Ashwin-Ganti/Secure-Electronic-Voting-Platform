@@ -9,11 +9,12 @@ Stack: Python / Flask / SQLAlchemy / SQLite / Jinja / Bootstrap / pytest
 ## Architecture
 
 - Flask application factory in evp/__init__.py.
-- auth blueprint for provisional login/logout and simple role checks.
+- auth blueprint for voter self-registration at /register, provisional login/logout and simple role checks.
 - voter blueprint for dashboard, election selection, voting and confirmation.
 - admin blueprint for election/candidate management, status and results.
 - Database models in evp/models.py; shared SQLAlchemy in evp/extensions.py.
 - Small voting service in evp/services/voting.py where appropriate.
+- SEC12 audit logging in evp/services/audit.py; never write ballot choices to the audit log.
 - Feature-grouped Jinja templates; Bootstrap via CDN.
 - Functional tests under tests/ with isolated temporary SQLite databases.
 
@@ -56,8 +57,10 @@ python -m pytest -q
 
 ## Docker development option
 
-Docker Compose runs the existing baseline on localhost:5056 with a named volume
-at /app/instance. Local Python keeps Flask's default port 5000.
+Docker Compose runs the existing baseline on localhost:5056 with the host folder
+instance/docker mounted at /app/instance. Open instance/docker/evp.sqlite in a
+VS Code SQLite viewer to inspect Docker data. Local Python uses instance/evp.sqlite
+and keeps Flask's default port 5000.
 See README.md for the local .env setup. Source files are copied during build;
 rebuild after source or dependency changes. No host virtual environment is mounted.
 
@@ -67,6 +70,7 @@ docker compose down
 docker compose run --rm web python -m pytest -q
 ```
 
-Normal `down` preserves database data. `docker compose down -v` intentionally
-removes the Docker database volume; use it only for a requested local data reset.
+Normal `down` and `down -v` preserve the host database. For an explicitly requested
+Docker data reset, stop the app, run `docker compose run --rm web python -m flask
+--app evp init-db --reset`, confirm the prompt, and restart to seed demo data.
 Keep Docker changes scoped to local development, not production or SEC-XX work.

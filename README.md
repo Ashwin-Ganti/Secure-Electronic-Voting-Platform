@@ -40,7 +40,7 @@ No Bootstrap JavaScript is needed.
 ├── .gitignore
 ├── .env.example               # Configuration example; no secret included
 ├── Dockerfile                 # Python runtime and development test target
-├── compose.yaml               # One web service + persistent SQLite volume
+├── compose.yaml               # One web service + host-visible SQLite data
 ├── .dockerignore
 ├── requirements.txt
 ├── requirements-dev.txt
@@ -48,12 +48,13 @@ No Bootstrap JavaScript is needed.
 │   ├── __init__.py            # Flask create_app factory
 │   ├── config.py
 │   ├── extensions.py          # Shared SQLAlchemy instance
-│   ├── models.py              # User, Election, Candidate, Vote
-│   ├── cli.py                 # init-db and seed-demo
-│   ├── auth/                 # Login, logout, basic role navigation
+│   ├── models.py              # User, Election, Candidate, Vote, AuditLog, AuditChainHead
+│   ├── cli.py                 # init-db, seed-demo and audit-verify
+│   ├── auth/                 # Voter registration, login, logout, basic role navigation
 │   ├── admin/                # Election management and results
 │   ├── voter/                # Dashboard, selection, confirmation
 │   ├── services/voting.py     # Small vote submission operation
+│   ├── services/audit.py      # SEC12 tamper-evident audit log
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
 ├── tests/                    # Isolated SQLite functional tests
@@ -135,11 +136,33 @@ environment); the file itself is not copied into the image. A blank or missing
 secret produces a clear Compose configuration error.
 
 Compose sets `DATABASE_URL=sqlite:///evp.sqlite` to keep SQLite at
-`/app/instance/evp.sqlite`, using Flask's existing path behavior. The named volume
-`evp_instance_data` persists that directory. Docker prefixes its actual volume
-name with the Compose project name. Docker data is separate from any host
-`instance/evp.sqlite`; switching between Docker and local Python does not copy
-votes between them. Keep the same checkout/project name to reuse the same volume.
+`/app/instance/evp.sqlite`, using Flask's existing path behavior. The host folder
+`./instance/docker` is bind-mounted at `/app/instance`, so the same database is
+visible in VS Code at **`instance/docker/evp.sqlite`**. Docker creates the host
+folder on first startup if it does not exist. The folder remains Git-ignored and
+excluded from image builds.
+
+Local Python still uses `instance/evp.sqlite`; Docker uses the separate
+`instance/docker/evp.sqlite`. They are independent databases.
+
+### View the Docker database in VS Code
+
+1. Run `docker compose up --build` and open <http://localhost:5056>.
+2. In VS Code Explorer, open `instance/docker/evp.sqlite` with your SQLite viewer.
+3. Select the `user` table to see registered voters. Elections, candidates and
+   votes are stored in the `election`, `candidate`, and `vote` tables.
+4. Refresh/reopen the viewer after registration or another form submission;
+   viewers may cache results instead of automatically updating.
+
+The correct filename is `evp.sqlite`. The older `instance/evp.sqlite` is the
+local Python database and will not show Docker registrations. The app and viewer
+now access the same host file; no manual database export is required.
+
+Existing installations previously used the named volume `evp_instance_data`.
+Switching mounts does not automatically copy that volume's data. Back up and
+copy the old database into `instance/docker/evp.sqlite` before switching if you
+need to retain it. The current maintainer's Docker data was migrated when this
+configuration was introduced; the original volume was retained as a fallback.
 
 Source code is copied during build, with **no source bind mounts**. Changes made
 in VS Code require `docker compose up --build` (stop the foreground server first,
@@ -158,7 +181,7 @@ From another terminal in the repository directory (or after Ctrl+C):
 docker compose down
 ```
 
-Containers are removed; the database volume is preserved.
+Containers are removed; the host database at `instance/docker/evp.sqlite` is preserved.
 
 ### Start again
 
@@ -178,15 +201,18 @@ docker compose up --build
 
 ### Reset Docker database/demo data
 
-**This intentionally deletes all data in this project's Docker volume.**
-It does not delete your host Python database or `.env`.
+The database now lives in a host bind mount. **`docker compose down -v` no
+longer clears it.** To intentionally reset Docker accounts, elections, candidates,
+and votes, stop the app and use the existing CLI reset command:
 
 ```bash
-docker compose down -v
+docker compose down
+docker compose run --rm web python -m flask --app evp init-db --reset
 docker compose up --build
 ```
 
-The next startup creates a fresh database and seeds the demo records.
+Confirm the deletion prompt only when you want to delete the Docker data. Startup
+then seeds fresh demo records. This does not reset `instance/evp.sqlite` or `.env`.
 
 ### Run tests using Docker
 
@@ -307,11 +333,20 @@ local demonstration only.
 
 ## Voter workflow
 
-1. Log in as either demo voter.
-2. View the voter dashboard listing currently open elections.
-3. Open an election and read its candidate descriptions.
-4. Select one candidate and submit the vote.
-5. Receive the confirmation page and return to the dashboard.
+Register → Login → Voter Dashboard → Vote
+
+Self-registration creates a demonstration voter account only. It does
+not perform real-world identity or voter-eligibility verification.
+
+1. From the login page, select **Register as Voter** and enter a unique username
+   (1–80 characters), password, and matching password confirmation. All
+   self-registered accounts receive the voter role.
+2. After successful registration, log in with the new credentials. Alternatively,
+   log in as either existing demo voter.
+3. View the voter dashboard listing currently open elections.
+4. Open an election and read its candidate descriptions.
+5. Select one candidate and submit the vote.
+6. Receive the confirmation page and return to the dashboard.
 
 The dashboard marks elections already voted in. A simple application-level
 check rejects a second sequential submission. This is ordinary baseline
@@ -331,7 +366,7 @@ business logic, not a concurrency-safe duplicate-voting security control.
 The baseline allows all changes between draft, open, and closed, including
 reopening. Candidate additions are allowed in any status. Status changes do not
 clear existing votes. There are no scheduled opening times, candidate editing or
-deleting, election deletion, public registration, or account-management screens.
+deleting, election deletion, or account-management screens.
 
 ## Models and ordinary business rules
 
@@ -341,6 +376,8 @@ deleting, election deletion, public registration, or account-management screens.
 | Election | ID, title, description, draft/open/closed status, creator, creation time; candidates and votes |
 | Candidate | ID, election, name, description, display order; recorded votes |
 | Vote | ID, voter, election, selected candidate, creation time |
+| AuditLog | SEC12: sequence, time, actor, action, outcome, target, details, source IP, previous hash, entry hash |
+| AuditChainHead | SEC12: single row with the latest sequence, latest hash and its MAC |
 
 All voters can participate in all open elections. Each ballot selects one
 candidate. The voting service checks that the candidate belongs to the election
@@ -358,6 +395,7 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | --- | --- | --- |
 | GET | `/` | Redirect to login or the user's dashboard |
 | GET, POST | `/login` | Provisional login |
+| GET, POST | `/register` | Create a demonstration voter account |
 | POST | `/logout` | Logout |
 | GET | `/admin/` | Admin dashboard |
 | GET, POST | `/admin/elections/new` | Create election |
@@ -365,6 +403,7 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | GET, POST | `/admin/elections/<id>/candidates/new` | Add candidate |
 | POST | `/admin/elections/<id>/status` | Change status |
 | GET | `/admin/elections/<id>/results` | Results |
+| GET | `/admin/audit` | SEC12 audit log and integrity check |
 | GET | `/voter/` | Open elections dashboard |
 | GET, POST | `/voter/elections/<id>` | Candidate display and vote submission |
 | GET | `/voter/elections/<id>/confirmation` | Confirm recorded vote |
@@ -380,11 +419,106 @@ python -m pytest -q
 ```
 
 Tests use temporary SQLite files independent of `instance/evp.sqlite`. Coverage
-includes app creation, demo login, invalid credentials, dashboard navigation,
+includes app creation, voter registration and validation, demo and registered-voter
+login, invalid credentials, dashboard navigation,
 election creation, candidate addition, status changes, voting, confirmation,
 results including zero counts, relationships, SQLite persistence across app
 instances, repeatable seeding, and explicit database reset. These are functional
 tests; they do not establish completion of future SEC-XX security requirements.
+
+SEC12 security tests are in `tests/test_audit_chain.py` (hash chain and tamper
+detection), `tests/test_audit_events.py` (events written by the app) and
+`tests/test_audit_page.py` (admin page and `audit-verify`).
+
+## SEC12 Tamper-Evident Audit Logging
+
+Issue #19. Privileged and security-relevant actions create audit entries that
+record who did what, when, and whether it worked. Changing or deleting a stored
+entry can be detected.
+
+### What is logged
+
+| Action | When |
+| --- | --- |
+| `auth.login` | Every login attempt. Failures store the username tried, never the password. |
+| `auth.logout`, `auth.register` | Logout and new voter accounts |
+| `access.denied` | A user opens or posts to a page outside their role |
+| `election.create`, `candidate.create` | Admin creates an election or candidate |
+| `election.status_change` | Admin changes status (from and to), including rejected changes |
+| `election.results_view` | Admin views results |
+| `audit.view` | Admin opens the audit log page |
+
+Each entry stores the actor (ID, username, role), action, UTC timestamp, outcome
+(`success`, `failure` or `denied`), target, small details and source IP.
+
+Votes are deliberately not logged. A "voter X voted at 10:42" entry could be
+matched against ballot records stored at the same time, which would break ballot
+secrecy. The audit service also refuses detail fields such as `candidate_id`,
+`vote`, `preferences`, `password` or `totp`.
+
+### How tampering is detected
+
+- Every entry has `entry_hash = HMAC-SHA256(key, entry fields + previous entry hash)`.
+  Editing any entry changes its hash and breaks the link to the next one.
+- The HMAC key is not stored in the database, so someone who edits the database
+  cannot recalculate valid hashes. A plain SHA-256 chain would not stop this.
+- Sequence numbers must be continuous, so deleting an entry leaves a visible gap.
+- `AuditChainHead` stores the newest sequence and hash with its own MAC, so
+  deleting the newest entries is also detected.
+- SQLite triggers reject `UPDATE` and `DELETE` on `audit_log`. The hash chain is
+  the second layer if someone with file access removes the triggers.
+- Each audit entry is committed in the same transaction as the admin change it
+  describes, so one is never saved without the other.
+- Appends lock the chain head row first, so concurrent requests cannot split the chain.
+
+### Configuration
+
+`AUDIT_HMAC_KEY` in `.env` sets a separate signing key (generate it like
+`SECRET_KEY`). If it is empty, a key is derived from `SECRET_KEY`. Do not change
+the key after entries exist, or those entries will fail verification.
+
+### Checking the log
+
+- Web: log in as an admin and open **Audit log** on the dashboard (`/admin/audit`).
+  The whole chain is checked each time the page loads.
+- Command line (exit code 1 if tampering is found):
+
+  ```bash
+  python -m flask --app evp audit-verify
+  docker compose run --rm web python -m flask --app evp audit-verify
+  ```
+
+### Demonstrating tamper detection
+
+1. Log in a few times (including one wrong password) and change an election status.
+2. Open **Audit log** and see **Chain verified**.
+3. Open the database (`instance/evp.sqlite` for local Python, or
+   `instance/docker/evp.sqlite` for Docker) in a SQLite viewer and run, as an
+   attacker with file access would:
+
+   ```sql
+   DROP TRIGGER audit_log_no_update;
+   UPDATE audit_log SET outcome = 'success' WHERE outcome = 'failure';
+   ```
+
+4. Reload **Audit log**. It shows **Integrity check failed** and names the changed
+   entry. Deleting a row (after `DROP TRIGGER audit_log_no_delete;`) is reported
+   as missing entries.
+
+This modifies demo data permanently. Reset the demo database afterwards
+(see the reset steps above).
+
+### Known limitations
+
+- Someone who has both database access and the HMAC key can forge entries. In
+  production the key would be kept in a secrets manager or HSM, separate from
+  the database.
+- Restoring an older copy of the whole database (entries and head together)
+  produces a valid shorter chain. Copying the head hash to external
+  write-once storage would detect this.
+- `init-db --reset` drops the audit tables along with all other demo data.
+- `source_ip` uses the direct client address; behind a reverse proxy the proxy
+  would need to be trusted explicitly.
 
 ## KNOWN BASELINE LIMITATIONS
 
@@ -400,7 +534,7 @@ tests; they do not establish completion of future SEC-XX security requirements.
 
 Intentionally deferred controls include MFA, password policies and recovery,
 lockout, rate limiting, advanced session management and RBAC, CSRF protection,
-security headers, audit logging and monitoring, ballot secrecy/anonymity,
+security headers, security monitoring, ballot secrecy/anonymity,
 encrypted ballots or storage, vote signatures, cryptographic integrity,
 tamper-evident records, anti-replay mechanisms, secure token architecture, and
 other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,
