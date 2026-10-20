@@ -1,5 +1,5 @@
 from ..extensions import db
-from ..models import Candidate, Vote
+from ..models import Candidate, Vote, utc_now
 
 
 def existing_vote(user_id, election_id):
@@ -23,3 +23,37 @@ def cast_vote(user, election, candidate_id):
     db.session.add(vote)
     db.session.commit()
     return vote
+
+
+#SEC17: helper to check if election results are publicly accessible.
+def are_results_public(election):
+    """Results are only public when the election is closed AND explicitly released."""
+    return election.status == "closed" and bool(election.results_released)
+
+
+#SEC17: authorised action to release results after an election has closed.
+def release_election_results(user, election):
+    """Enforces AC1-AC4 for controlled result release."""
+    if user is None or user.role != "admin":
+        raise PermissionError("Only authorised administrators can release election results.")
+    if election.status != "closed":
+        raise ValueError("Election must be closed before results can be released.")
+    if election.results_released:
+        raise ValueError("Election results have already been released.")
+    election.results_released = True
+    election.results_released_at = utc_now()
+    election.results_released_by = user.id
+    return election
+
+
+def get_election_tally(election):
+    """Returns candidate vote count rows and total votes for an election."""
+    rows = db.session.execute(
+        db.select(Candidate, db.func.count(Vote.id))
+        .outerjoin(Vote, Vote.candidate_id == Candidate.id)
+        .where(Candidate.election_id == election.id)
+        .group_by(Candidate.id)
+        .order_by(Candidate.display_order, Candidate.id)
+    ).all()
+    total = sum(count for _, count in rows)
+    return rows, total
