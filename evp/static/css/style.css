@@ -1,3 +1,5 @@
 body { background-color: #f8f9fa; }
 .form-card { max-width: 36rem; }
 .audit-table td { vertical-align: middle; }
+.mfa-qr svg { width: 12rem; height: 12rem; background: #fff; }
+.mfa-secret { word-break: break-all; }
