@@ -128,7 +128,7 @@ def test_voting_writes_no_ballot_choice_to_the_audit_log(app, client, login):
     login("demo-voter2", "DEMO-ONLY-voter2")
     client.post("/voter/elections/1", data={"candidate_id": "3"})
     actions = {e.action for e in _entries(app)}
-    assert actions == {"auth.login"}
+    assert actions == {"auth.password", "auth.mfa_enrol", "auth.login"}
     text = _all_audit_text(app)
     for name in ("Alex Example", "Blair Example", "Casey Example"):
         assert name not in text
