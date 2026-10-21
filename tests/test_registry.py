@@ -5,7 +5,7 @@ from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 
 from evp import create_app
-from evp.cli import DEMO_ACCOUNTS, DEMO_ELECTION_TITLE, seed_demo_data
+from evp.cli import DEMO_ACCOUNTS, DEMO_ELECTION_TITLE, DEMO_ELECTORS, seed_demo_data
 from evp.extensions import db
 from evp.models import Election, ElectionEligibility, SyntheticElector, User
 
@@ -16,7 +16,7 @@ def test_registry_uses_separate_database(app):
         assert "user" in inspect(db.engine).get_table_names()
         assert "synthetic_elector" not in inspect(db.engine).get_table_names()
         assert set(inspect(db.engines["registry"]).get_table_names()) == {
-            "synthetic_elector", "election_eligibility"
+            "synthetic_elector", "election_eligibility", "elector_verification_credential"
         }
 
 
@@ -26,11 +26,9 @@ def test_synthetic_seed_scenarios_can_be_queried(app):
         decisions = db.session.scalars(db.select(ElectionEligibility).where(
             ElectionEligibility.election_id == election.id
         ).order_by(ElectionEligibility.elector_reference)).all()
-        assert [row.elector_reference for row in decisions] == [
-            "DEMO-ELECTOR-001", "DEMO-ELECTOR-002", "DEMO-ELECTOR-003"
-        ]
+        assert [row.elector_reference for row in decisions] == [row[0] for row in DEMO_ELECTORS]
         assert [(row.elector.active, row.elector.enrolled, row.eligible) for row in decisions] == [
-            (True, True, True), (True, True, False), (False, True, True)
+            row[1:4] for row in DEMO_ELECTORS
         ]
         assert decisions[0].elector.election_eligibilities[0].id == decisions[0].id
         assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
@@ -69,8 +67,8 @@ def test_repeated_seeding_preserves_registry_decisions(app):
         db.session.commit()
         seed_demo_data()
         seed_demo_data()
-        assert db.session.scalar(db.select(db.func.count(SyntheticElector.reference))) == 3
-        assert db.session.scalar(db.select(db.func.count(ElectionEligibility.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(SyntheticElector.reference))) == len(DEMO_ELECTORS)
+        assert db.session.scalar(db.select(db.func.count(ElectionEligibility.id))) == len(DEMO_ELECTORS)
         assert elector.active is False
         assert decision.eligible is False
 
@@ -113,7 +111,7 @@ def test_init_and_seed_create_both_databases_and_use_actual_election_id(tmp_path
             sample = db.session.scalar(db.select(Election).where(Election.title == DEMO_ELECTION_TITLE))
             assert sample.id != 1
             assert set(db.session.scalars(db.select(ElectionEligibility.election_id))) == {sample.id}
-            assert db.session.scalar(db.select(db.func.count(SyntheticElector.reference))) == 3
+            assert db.session.scalar(db.select(db.func.count(SyntheticElector.reference))) == len(DEMO_ELECTORS)
     finally:
         with app.app_context():
             db.session.remove()
@@ -126,7 +124,7 @@ def test_explicit_reset_clears_application_and_registry(app):
     cancelled = runner.invoke(args=["init-db", "--reset"], input="n\n")
     assert cancelled.exit_code != 0
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(SyntheticElector.reference))) == 3
+        assert db.session.scalar(db.select(db.func.count(SyntheticElector.reference))) == len(DEMO_ELECTORS)
     result = runner.invoke(args=["init-db", "--reset"], input="y\n")
     assert result.exit_code == 0, result.output
     with app.app_context():
@@ -135,5 +133,5 @@ def test_explicit_reset_clears_application_and_registry(app):
         assert db.session.scalar(db.select(db.func.count(ElectionEligibility.id))) == 0
     assert runner.invoke(args=["seed-demo"]).exit_code == 0
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(SyntheticElector.reference))) == 3
-        assert db.session.scalar(db.select(db.func.count(ElectionEligibility.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(SyntheticElector.reference))) == len(DEMO_ELECTORS)
+        assert db.session.scalar(db.select(db.func.count(ElectionEligibility.id))) == len(DEMO_ELECTORS)

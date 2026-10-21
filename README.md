@@ -308,7 +308,7 @@ python -m flask --app evp seed-demo
 ```
 
 Resetting deletes all managed application records (including accounts, elections,
-candidates, votes, MFA and audit data) and both synthetic registry tables.
+candidates, votes, MFA and audit data) and all managed synthetic registry tables.
 Both stores are reset together so stale registry election IDs are not reused.
 `create_all()` does not migrate an existing schema. Future model changes will
 need a deliberate migration approach or a reset of disposable demo data.
@@ -407,8 +407,11 @@ deleting, election deletion, or account-management screens.
 | VoterRegistryLink | SEC-01 application table: user ID (primary/foreign key), unique synthetic elector reference |
 | SyntheticElector | SEC-01 registry database: fake reference, active flag, enrolled flag |
 | ElectionEligibility | SEC-01 registry database: elector reference, application election ID, eligibility flag, reason; unique elector/election pair |
+| ElectorVerificationCredential | SEC-01 registry database: elector reference and salted verification-code hash |
+| VoterElectionApproval | SEC-01 application database: voter/election key, current card reference, approved flag, reviewing admin and review time |
 
-Only authenticated voters with a current authoritative eligibility grant can
+Only authenticated voters with a current authoritative eligibility grant and
+administrator approval for their linked card and selected election can
 access an election's ballot. Each submitted ballot selects one candidate.
 Existing checks still require an open election and a candidate belonging to it.
 New elections do not automatically grant eligibility to all accounts; the
@@ -559,7 +562,8 @@ this does not make it a real electoral roll.
   persisted election, not a hard-coded assumption that it is election 1.
 - `evp/services/eligibility.py`: `check_eligibility(user, election)` resolves a
   stored mapping, rereads the authority, checks active/enrolled status, and
-  requires an explicit positive decision for the selected election. Missing or
+  requires an explicit positive registry decision AND a matching administrator
+  approval for the selected election and currently linked card. Missing or
   negative data denies access. Registry read errors return an unavailable result.
 - `evp/voter/routes.py`: existing login/role checks run first. Both GET and POST
   `/voter/elections/<id>` call the service before exposing candidate details or
@@ -574,6 +578,48 @@ Decision statuses are `ELIGIBLE`, `NOT_ELIGIBLE`, `NO_REGISTRY_RECORD`,
 `INACTIVE_OR_INVALID`, `NOT_AUTHENTICATED`, and `REGISTRY_UNAVAILABLE`.
 Only `ELIGIBLE` allows ballot access. Existing election-open, candidate-membership
 and basic duplicate-submission checks remain separate business rules.
+
+### Card verification and approval extension — checkpoint 6
+
+This checkpoint adds the data and service foundation. The registration, voter
+card-linking and admin review screens are planned for the next checkpoint;
+registration still creates an unmapped account at this stage. The new services
+are exercised through `tests/test_registry_management.py`.
+
+- `evp/services/registry.py::link_voter_card` verifies an existing synthetic card
+  reference and a separate code against `ElectorVerificationCredential`. Codes
+  use [Werkzeug's salted scrypt hashes](https://werkzeug.palletsprojects.com/en/stable/utils/#werkzeug.security.generate_password_hash);
+  neither submitted codes nor hashes may
+  enter audit details. A voter may link their own unlinked account; an admin may
+  assist, with the same card verification. Existing links cannot be replaced
+  through this service. One card may belong to only one account.
+- `review_voter_eligibility` allows a persisted admin to approve/revoke one
+  account/card/election combination and updates the synthetic eligibility record.
+  Inactive, missing or unenrolled electors cannot be approved. Linking does not
+  imply approval, and a registry flag alone does not permit ballot access.
+- The service records successful link/review actions using the existing SEC12
+  audit service. Callers must commit or roll back; the two SQLite files do not
+  provide a distributed atomic commit. HTTP integration must enforce the existing
+  admin MFA and CSRF protection on the new state-changing forms.
+- `init-db` creates the two new tables without resetting existing records.
+  `seed-demo` supplies the explicit sample-election approval for `demo-voter1`,
+  preserving an existing review, including revocation. Other existing users do
+  not receive automatic approvals. Existing mapped accounts have no interactive
+  review UI until the next checkpoint and therefore require trusted provisioning.
+- The new unclaimed active cards `DEMO-ELECTOR-004` and `DEMO-ELECTOR-005` are
+  initially ineligible. Their public coursework codes are respectively
+  `DEMO-ONLY-card-004` and `DEMO-ONLY-card-005`. All five demo cards use the same
+  clearly labelled pattern: `DEMO-ONLY-card-NNN`. These public demo credentials
+  simulate possession verification; they do not prove real identity.
+
+For existing installations, run the normal initialization and demo commands
+before starting the changed application, or rebuild/start with Compose. No
+database reset is necessary:
+
+```bash
+python -m flask --app evp init-db
+python -m flask --app evp seed-demo
+```
 
 ### Synthetic demo scenarios and manual verification
 

@@ -5,8 +5,9 @@ from evp import create_app
 from evp.cli import seed_demo_data
 from evp.extensions import db
 from evp.models import (
-    ElectionEligibility, MfaCredential, SyntheticElector, User, VoterRegistryLink,
+    Election, MfaCredential, SyntheticElector, User, VoterRegistryLink,
 )
+from evp.services.registry import review_voter_eligibility
 
 
 @pytest.fixture
@@ -69,15 +70,8 @@ def grant_eligibility(app):
                 db.session.add(SyntheticElector(reference=reference, active=True, enrolled=True))
                 link = VoterRegistryLink(user=user, elector_reference=reference)
                 db.session.add(link)
-            decision = db.session.scalar(db.select(ElectionEligibility).where(
-                ElectionEligibility.elector_reference == link.elector_reference,
-                ElectionEligibility.election_id == election_id,
-            ))
-            if decision is None:
-                db.session.add(ElectionEligibility(
-                    elector_reference=link.elector_reference, election_id=election_id, eligible=True
-                ))
-            else:
-                decision.eligible = True
+            db.session.flush()
+            admin = db.session.scalar(db.select(User).where(User.username == "demo-admin"))
+            review_voter_eligibility(admin, user, db.session.get(Election, election_id), approved=True)
             db.session.commit()
     return grant

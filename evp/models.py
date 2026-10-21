@@ -44,6 +44,20 @@ class VoterRegistryLink(db.Model):
     user = db.relationship("User", back_populates="registry_link")
 
 
+# SEC-01 — Explicit administrator approval belongs to an account, its current
+# card, and one election. A verified card alone must never grant ballot access.
+# Separate tables let init-db extend existing databases without changing User.
+class VoterElectionApproval(db.Model):
+    __tablename__ = "voter_election_approval"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), primary_key=True)
+    elector_reference = db.Column(db.String(80), nullable=False)
+    approved = db.Column(db.Boolean, nullable=False, default=False)
+    reviewed_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    reviewed_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class Election(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     title = db.Column(db.String(200), nullable=False)
@@ -175,3 +189,22 @@ class ElectionEligibility(db.Model):
     )
 
     elector = db.relationship("SyntheticElector", back_populates="election_eligibilities")
+
+
+# SEC-01 — Card verification credential: store a salted Werkzeug hash, never
+# the submitted code. Knowledge of this synthetic credential demonstrates only
+# the coursework card-linking workflow, not a person's real-world identity.
+class ElectorVerificationCredential(db.Model):
+    __bind_key__ = "registry"
+    __tablename__ = "elector_verification_credential"
+
+    elector_reference = db.Column(
+        db.String(80), db.ForeignKey("synthetic_elector.reference"), primary_key=True
+    )
+    verification_code_hash = db.Column(db.String(255), nullable=False)
+
+    def set_code(self, code):
+        self.verification_code_hash = generate_password_hash(code)
+
+    def check_code(self, code):
+        return check_password_hash(self.verification_code_hash, code)

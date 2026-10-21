@@ -132,7 +132,9 @@ def test_voting_writes_no_ballot_choice_to_the_audit_log(app, client, login, gra
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 2
     actions = {e.action for e in _entries(app)}
-    assert actions == {"auth.login"}
+    # SEC-01 — Trusted provisioning now records the admin's eligibility review;
+    # casting the ballots still adds no entry disclosing either selection.
+    assert actions == {"auth.login", "registry.approve"}
     text = _all_audit_text(app)
     for name in ("Alex Example", "Blair Example", "Casey Example"):
         assert name not in text

@@ -11,7 +11,10 @@ from enum import Enum
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..extensions import db
-from ..models import Election, ElectionEligibility, SyntheticElector, User, VoterRegistryLink
+from ..models import (
+    Election, ElectionEligibility, SyntheticElector, User,
+    VoterElectionApproval, VoterRegistryLink,
+)
 
 
 class EligibilityStatus(str, Enum):
@@ -82,6 +85,13 @@ def check_eligibility(user: User | None, election: Election | None) -> Eligibili
         ).execution_options(populate_existing=True))
         if eligibility is None or not eligibility.eligible:
             return EligibilityDecision(EligibilityStatus.NOT_ELIGIBLE, "You are not eligible for this election.")
+
+        # SEC-01 — A valid linked card or positive registry flag cannot bypass
+        # administrator approval. Bind that approval to the current card too,
+        # so a changed mapping cannot inherit a previous card's permission.
+        approval = db.session.get(VoterElectionApproval, (user.id, election.id), populate_existing=True)
+        if approval is None or not approval.approved or approval.elector_reference != elector.reference:
+            return EligibilityDecision(EligibilityStatus.NOT_ELIGIBLE, "Administrator approval is required for this election.")
     except SQLAlchemyError:
         # SEC-01 — Fail closed if stored authority data cannot be read; an outage
         # is never interpreted as permission to access an election ballot.

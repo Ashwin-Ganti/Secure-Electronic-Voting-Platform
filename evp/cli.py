@@ -2,8 +2,8 @@ import click
 
 from .extensions import db
 from .models import (
-    Candidate, Election, ElectionEligibility, MfaCredential, SyntheticElector,
-    User, VoterRegistryLink,
+    Candidate, Election, ElectionEligibility, ElectorVerificationCredential,
+    MfaCredential, SyntheticElector, User, VoterElectionApproval, VoterRegistryLink,
 )
 from .services import audit
 
@@ -23,7 +23,16 @@ DEMO_ELECTORS = (
     ("DEMO-ELECTOR-001", True, True, True, "Synthetic sample-election eligibility"),
     ("DEMO-ELECTOR-002", True, True, False, "Not eligible for the synthetic sample election"),
     ("DEMO-ELECTOR-003", False, True, True, "Inactive synthetic elector; activity must be checked separately"),
+    ("DEMO-ELECTOR-004", True, True, False, "Unclaimed synthetic card; requires administrator approval"),
+    ("DEMO-ELECTOR-005", True, True, False, "Unclaimed synthetic card; requires administrator approval"),
 )
+
+# SEC-01 — Public DEMO-ONLY codes for the coursework, never real credentials.
+# Only salted hashes are written to the registry. Missing codes are provisioned
+# once; reseeding must not replace an existing verification credential.
+DEMO_CARD_CODES = {
+    reference: f"DEMO-ONLY-card-{reference[-3:]}" for reference, *_ in DEMO_ELECTORS
+}
 
 
 # SEC-01 — Explicit simulated account links, never inferred from a login cookie,
@@ -40,6 +49,10 @@ def seed_demo_registry(election_id):
         elector = db.session.get(SyntheticElector, reference)
         if elector is None:
             db.session.add(SyntheticElector(reference=reference, active=active, enrolled=enrolled))
+        if db.session.get(ElectorVerificationCredential, reference) is None:
+            credential = ElectorVerificationCredential(elector_reference=reference)
+            credential.set_code(DEMO_CARD_CODES[reference])
+            db.session.add(credential)
         decision = db.session.scalar(db.select(ElectionEligibility).where(
             ElectionEligibility.elector_reference == reference,
             ElectionEligibility.election_id == election_id,
@@ -81,6 +94,17 @@ def seed_demo_data():
     db.session.commit()
     # SEC-01 — Use the persisted sample election's actual ID, never assume ID 1.
     seed_demo_registry(election.id)
+    # SEC-01 — Bootstrap only the documented eligible demonstration voter.
+    # Keep an existing review (including revocation) untouched on every restart.
+    voter = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
+    link = db.session.get(VoterRegistryLink, voter.id)
+    if (link is not None and link.elector_reference == DEMO_VOTER_LINKS["demo-voter1"]
+            and db.session.get(VoterElectionApproval, (voter.id, election.id)) is None):
+        db.session.add(VoterElectionApproval(
+            user_id=voter.id, election_id=election.id,
+            elector_reference=link.elector_reference, approved=True, reviewed_by=admin.id,
+        ))
+        db.session.commit()
 
 
 def register_commands(app):

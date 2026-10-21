@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from evp.cli import seed_demo_data
 from evp.extensions import db
 from evp.models import Election, ElectionEligibility, SyntheticElector, User, VoterRegistryLink
+from evp.services.registry import review_voter_eligibility
 from evp.services.eligibility import EligibilityStatus, check_eligibility
 
 
@@ -117,6 +118,10 @@ def test_eligibility_for_one_election_does_not_grant_another(app):
             ElectionEligibility.elector_reference == "DEMO-ELECTOR-001",
         ))
         decision.eligible = True
+        db.session.commit()
+        # SEC-01 — A registry flag alone cannot substitute for admin review.
+        assert not check_eligibility(voter(), other).allowed
+        review_voter_eligibility(voter("demo-admin"), voter(), other, approved=True)
         db.session.commit()
         assert check_eligibility(voter(), other).allowed
 
