@@ -69,6 +69,13 @@ class Vote(db.Model):
                                   order_by="VotePreference.rank", cascade="all, delete-orphan")
 
 
+class ElectionTieDraw(db.Model):
+    """Saved random elimination priority, used only after second-preference ties."""
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), primary_key=True)
+    candidate_order = db.Column(db.JSON, nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
+
+
 class VotePreference(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     vote_id = db.Column(db.Integer, db.ForeignKey("vote.id"), nullable=False)

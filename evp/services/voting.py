@@ -1,5 +1,9 @@
+from random import SystemRandom
+
+from sqlalchemy.dialects.sqlite import insert
+
 from ..extensions import db
-from ..models import Candidate, Vote, VotePreference
+from ..models import Candidate, ElectionTieDraw, Vote, VotePreference
 
 LEGACY_MESSAGE = (
     "This election contains legacy single-choice votes. Create a new election "
@@ -71,20 +75,25 @@ def cast_vote(user, election, candidate_ids):
     return vote
 
 
-def count_preferences(candidate_ids, ballots):
+def count_preferences(candidate_ids, ballots, draw_order=None):
     """Pure single-winner instant-runoff count for complete rankings.
     @param candidate_ids: A list of unique candidate IDs.
     @param ballots: A list of lists, each containing a complete ranking of candidate IDs.
     @return: A dictionary containing the count results, including rounds, winner, tied candidates, and total ballots.
     @raises ValueError: If candidate IDs are not unique or if ballots are incomplete or invalid.
-    An elimination tie is resolved by arbitrary ordering of candidates.
-    An elimination tie is unresolved: no arbitrary ordering chooses the winner.
+    Elimination ties compare original rank-2 totals across all ballots; the
+    candidate with the fewest second preferences is eliminated. If still tied,
+    use a supplied saved draw order, or return an unresolved provisional result.
     Full rankings cannot exhaust while at least one candidate remains.
     """
     candidates = list(candidate_ids)
     expected = set(candidates)
     if len(expected) != len(candidates):
         raise ValueError("Candidate IDs must be unique.")
+    if draw_order is not None:
+        draw_order = list(draw_order)
+        if len(draw_order) != len(candidates) or set(draw_order) != expected:
+            raise ValueError("Saved tie draw does not match the election candidates.")
     ballots = [list(ballot) for ballot in ballots]
     if any(
         len(ballot) != len(candidates) or set(ballot) != expected for ballot in ballots
@@ -115,8 +124,25 @@ def count_preferences(candidate_ids, ballots):
         lowest = min(counts.values())
         tied = [candidate for candidate, count in counts.items() if count == lowest]
         if len(tied) > 1:
-            result["tied"] = tied
-            return result
+            second_counts = {candidate: 0 for candidate in tied}
+            for ballot in ballots:
+                if len(ballot) > 1 and ballot[1] in second_counts:
+                    second_counts[ballot[1]] += 1
+            fewest_seconds = min(second_counts.values())
+            finalists = [candidate for candidate in tied
+                         if second_counts[candidate] == fewest_seconds]
+            resolution = {"candidates": tied, "second_preferences": second_counts,
+                          "remaining_tied": finalists, "method": "second_preferences"}
+            round_result["tie_break"] = resolution
+            if len(finalists) == 1:
+                tied = finalists
+            elif draw_order is not None:
+                tied = [next(candidate for candidate in draw_order if candidate in finalists)]
+                resolution["method"] = "saved_draw"
+            else:
+                resolution["method"] = "unresolved"
+                result["tied"] = finalists
+                return result
         round_result["eliminated"] = tied[0]
         remaining.remove(tied[0])
     return result
@@ -138,4 +164,19 @@ def election_result(election):
                 "Stored ballots are incomplete or invalid. Preferential counting is unavailable."
             )
         ballots.append([preference.candidate_id for preference in preferences])
-    return count_preferences(candidates, ballots)
+    # Validate/count first: no draw is created for invalid ballots, an outright
+    # majority, or a tie resolved by second-preference totals.
+    result = count_preferences(candidates, ballots)
+    if not result["tied"] or election.status != "closed":
+        return result
+    draw = db.session.get(ElectionTieDraw, election.id)
+    if draw is None:
+        order = list(candidates)
+        SystemRandom().shuffle(order)
+        # Concurrent result views reuse the first stored draw instead of
+        # overwriting it. The caller commits with the results-view audit entry.
+        db.session.execute(insert(ElectionTieDraw).values(
+            election_id=election.id, candidate_order=order
+        ).on_conflict_do_nothing(index_elements=["election_id"]))
+        draw = db.session.get(ElectionTieDraw, election.id)
+    return count_preferences(candidates, ballots, draw_order=draw.candidate_order)

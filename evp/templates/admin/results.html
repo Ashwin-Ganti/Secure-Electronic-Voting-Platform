@@ -33,7 +33,8 @@ endif %}
 <p class="alert alert-warning">Unresolved tie for elimination:
     {% for candidate_id in result.tied %}{{ candidate_names[candidate_id] }}{% if not loop.last %}, {% endif %}{% endfor
     %}.
-    No winner declared. Counting stops when the lowest candidates are tied.</p>
+    No winner declared yet. Second-preference totals are also tied. Close the election
+    to resolve the remaining tie using a saved draw.</p>
 {% else %}<p>No ballots recorded. No winner declared.</p>{% endif %}
 {% for round in result.rounds %}
 <h3 class="h5">Round {{ loop.index }}</h3>
@@ -51,6 +52,20 @@ endif %}
         </tr>{% endfor %}
     </tbody>
 </table>
+{% if round.tie_break is defined %}
+<p>Tiebreak: compare original second-preference totals across all ballots for the candidates tied for elimination.</p>
+<ul>
+{% for candidate_id, count in round.tie_break.second_preferences.items() %}
+<li>{{ candidate_names[candidate_id] }}: {{ count }} second preference(s)</li>
+{% endfor %}
+</ul>
+{% if round.tie_break.method == 'second_preferences' %}
+<p>The candidate with the fewest second preferences is eliminated.</p>
+{% elif round.tie_break.method == 'saved_draw' %}
+<p>Second preferences remain tied. The saved draw selects {{ candidate_names[round.eliminated] }} for elimination.
+The same draw is reused when results are viewed again.</p>
+{% endif %}
+{% endif %}
 {% if round.eliminated is not none %}<p>Eliminated: {{ candidate_names[round.eliminated] }}. Ballots transfer to their
     next remaining preference.</p>{% endif %}
 {% endfor %}

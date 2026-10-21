@@ -389,8 +389,18 @@ deleting, election deletion, or account-management screens.
 All voters can participate in open elections accepting full preferential ballots.
 Every candidate must be ranked exactly once from 1 to N. The voting service checks
 complete candidate coverage and that the election is open. Instant-runoff counting
-transfers ballots from the uniquely lowest candidate until someone receives more
-than half the votes. A tie for elimination stops counting with no winner declared.
+transfers ballots from the lowest candidate until someone receives more than half
+the votes. If candidates tie for lowest, compare their original rank-2 totals
+across all ballots and eliminate the candidate with the fewest second preferences.
+If still tied, closed elections use a saved random elimination priority among the
+remaining tied candidates. Open/draft results remain unresolved when a draw is
+needed. Each round explains its tiebreak; refreshing results reuses the saved draw.
+This is the project's chosen second-preference tiebreak, not a claim to implement
+a jurisdiction's statutory counting rules.
+
+After updating, run `python -m flask --app evp init-db` before restarting local
+Python to create `election_tie_draw`. Docker creates it during initialization after
+rebuilding. Existing votes are preserved; no reset is needed for this update.
 Results include zero counts and each round. Admin results remain available in every
 status, with results labelled provisional until closed.
 
