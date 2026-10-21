@@ -1,4 +1,5 @@
 """Full preferential requirements: validation, transfers, ties and compatibility."""
+import re
 import sqlite3
 
 import pytest
@@ -158,9 +159,9 @@ def test_results_render_transfers_and_final_winner(app, client, login):
     response = client.get("/admin/elections/1/results")
     assert b"Round 2" in response.data
     assert b"Eliminated: Casey Example" in response.data
-    assert b"Provisional winner: <strong>Blair Example" in response.data
+    assert re.search(rb"Provisional winner:\s*<strong>Blair Example", response.data)
     client.post("/admin/elections/1/status", data={"status": "closed"})
-    assert b"Winner: <strong>Blair Example" in client.get("/admin/elections/1/results").data
+    assert re.search(rb"Winner:\s*<strong>Blair Example", client.get("/admin/elections/1/results").data)
 
 
 def test_additive_initialization_preserves_old_schema(tmp_path):
@@ -242,3 +243,92 @@ def test_partial_submission_preserves_entered_rank(client, login):
     response = client.post("/voter/elections/1", data={"rank_1": "3"})
     assert b"Rank every candidate exactly once" in response.data
     assert b'value="3" selected' in response.data
+
+
+@pytest.mark.parametrize("candidate_count", [1, 2, 4, 7])
+def test_dynamic_candidate_count_full_workflow(app, client, login, candidate_count):
+    """Exercise real admin/voter routes with IDs beyond the three demo candidates."""
+    from html.parser import HTMLParser
+
+    class RankFields(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.fields = {}
+            self.current = None
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "select":
+                self.current = attrs["name"]
+                self.fields[self.current] = []
+            elif tag == "option" and self.current is not None:
+                self.fields[self.current].append(attrs["value"])
+
+        def handle_endtag(self, tag):
+            if tag == "select":
+                self.current = None
+
+    login("demo-admin", "DEMO-ONLY-admin")
+    title = f"Dynamic {candidate_count} candidates"
+    client.post("/admin/elections/new", data={"title": title})
+    with app.app_context():
+        election_id = db.session.scalar(db.select(Election.id).where(Election.title == title))
+    base = f"/admin/elections/{election_id}"
+    for index in range(candidate_count):
+        response = client.post(base + "/candidates/new", data={"name": f"Option {index}"})
+        assert response.status_code == 302
+    client.post(base + "/status", data={"status": "open"})
+    empty_results = client.get(base + "/results")
+    assert b"No ballots recorded. No winner declared." in empty_results.data
+    with app.app_context():
+        candidates = db.session.get(Election, election_id).candidates
+        candidate_ids = [candidate.id for candidate in candidates]
+        winner_name = candidates[-1].name
+    assert len(candidate_ids) == candidate_count
+    assert min(candidate_ids) > 3
+
+    login()
+    voter_url = f"/voter/elections/{election_id}"
+    response = client.get(voter_url)
+    parser = RankFields()
+    parser.feed(response.data.decode())
+    assert parser.fields == {
+        f"rank_{candidate_id}": [""] + [str(rank) for rank in range(1, candidate_count + 1)]
+        for candidate_id in candidate_ids
+    }
+    if candidate_count == 1:
+        assert b"there is one candidate" in response.data
+    # Reverse the display order to prove ranks, rather than IDs/order, choose the winner.
+    ranking = candidate_ids[::-1]
+    form = {f"rank_{candidate_id}": str(rank) for rank, candidate_id in enumerate(ranking, 1)}
+    invalid = dict(form)
+    invalid[f"rank_{ranking[0]}"] = str(candidate_count + 1)
+    assert client.post(voter_url, data=invalid).status_code == 200
+    with app.app_context():
+        assert db.session.scalar(db.select(Vote).where(Vote.election_id == election_id)) is None
+    response = client.post(voter_url, data=form, follow_redirects=True)
+    assert response.request.path == voter_url + "/confirmation"
+    with app.app_context():
+        db.session.remove()
+        election = db.session.get(Election, election_id)
+        [ballot] = election.votes
+        assert [preference.candidate_id for preference in ballot.preferences] == ranking
+        assert [preference.rank for preference in ballot.preferences] == list(range(1, candidate_count + 1))
+        assert election_result(election)["winner"] == ranking[0]
+
+    login("demo-admin", "DEMO-ONLY-admin")
+    client.post(base + "/status", data={"status": "closed"})
+    results = client.get(base + "/results")
+    assert re.search(rb"Winner:\s*<strong>" + re.escape(winner_name.encode()) + rb"</strong>", results.data)
+    assert b"Total votes recorded: <strong>1</strong>" in results.data
+
+
+@pytest.mark.parametrize("candidate_count", [2, 5, 8])
+def test_dynamic_count_with_nonconsecutive_ids(candidate_count):
+    candidates = [10 + index * 11 for index in range(candidate_count)]
+    ranking = candidates[::-1]
+    # Two opposing ballots tie; a third gives the last displayed candidate a majority.
+    result = count_preferences(candidates, [ranking, candidates, ranking])
+    assert result["winner"] == ranking[0]
+    assert result["rounds"][0]["counts"][ranking[0]] == 2
+    assert len(result["rounds"][0]["counts"]) == candidate_count

@@ -14,8 +14,12 @@
 <form method="post">
     <fieldset {% if not can_vote %}disabled{% endif %}>
         <legend class="h4">Candidates / options</legend>
+        {% if election.candidates|length == 1 %}
+        <p id="ranking-help">Full preferential voting: there is one candidate. Assign rank 1 to cast your ballot.</p>
+        {% elif election.candidates %}
         <p id="ranking-help">Full preferential voting: rank every candidate from 1 to {{ election.candidates|length }}.
             Rank 1 is your first choice. Use each number exactly once.</p>
+        {% endif %}
         {% for candidate in election.candidates %}
         <div class="card mb-2">
             <div class="card-body">

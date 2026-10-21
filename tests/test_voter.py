@@ -1,3 +1,5 @@
+import re
+
 from evp.extensions import db
 from evp.models import Candidate, Election, User, Vote
 
@@ -27,8 +29,8 @@ def test_voter_workflow_and_results(app, client, login):
     login("demo-admin", "DEMO-ONLY-admin")
     results = client.get("/admin/elections/1/results").data
     assert b"Total votes recorded: <strong>2</strong>" in results
-    assert b"Alex Example</td><td>2</td>" in results
-    assert b"Blair Example</td><td>0</td>" in results
+    assert re.search(rb"Alex Example</td>\s*<td>2</td>", results)
+    assert re.search(rb"Blair Example</td>\s*<td>0</td>", results)
 
 
 def test_repeat_submission_shows_existing_vote(app, client, login):
