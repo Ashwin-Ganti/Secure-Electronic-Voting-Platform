@@ -121,3 +121,41 @@ for trigger_name, operation in (("audit_log_no_update", "UPDATE"), ("audit_log_n
         f"CREATE TRIGGER IF NOT EXISTS {trigger_name} BEFORE {operation} ON audit_log "
         "BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END"
     ).execute_if(dialect="sqlite"))
+
+
+# SEC-01 — Synthetic authoritative elector registry (coursework data only).
+# These models use a separate SQLite bind; they are not application User records
+# and do not assert real-world identity or connect to an electoral-roll service.
+class SyntheticElector(db.Model):
+    __bind_key__ = "registry"
+    __tablename__ = "synthetic_elector"
+
+    reference = db.Column(db.String(80), primary_key=True)
+    active = db.Column(db.Boolean, nullable=False, default=True)
+    enrolled = db.Column(db.Boolean, nullable=False, default=True)
+
+    election_eligibilities = db.relationship(
+        "ElectionEligibility", back_populates="elector"
+    )
+
+
+# SEC-01 — Election-specific authority: each decision belongs to one elector
+# and one application election, rather than a global User.is_eligible flag.
+class ElectionEligibility(db.Model):
+    __bind_key__ = "registry"
+    __tablename__ = "election_eligibility"
+
+    id = db.Column(db.Integer, primary_key=True)
+    elector_reference = db.Column(
+        db.String(80), db.ForeignKey("synthetic_elector.reference"), nullable=False
+    )
+    # SQLite cannot enforce foreign keys across these database files. This ID
+    # refers to Election.id in evp.sqlite; server-side code supplies it at seeding.
+    election_id = db.Column(db.Integer, nullable=False)
+    eligible = db.Column(db.Boolean, nullable=False, default=False)
+    reason = db.Column(db.String(200), nullable=False, default="")
+    __table_args__ = (
+        db.UniqueConstraint("elector_reference", "election_id"),
+    )
+
+    elector = db.relationship("SyntheticElector", back_populates="election_eligibilities")

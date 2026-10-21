@@ -1,7 +1,7 @@
 import click
 
 from .extensions import db
-from .models import Candidate, Election, MfaCredential, User
+from .models import Candidate, Election, ElectionEligibility, MfaCredential, SyntheticElector, User
 from .services import audit
 
 # Clearly fake local demonstration credentials; never use for real accounts.
@@ -11,6 +11,32 @@ DEMO_ACCOUNTS = (
     ("demo-voter2", "DEMO-ONLY-voter2", "voter"),
 )
 DEMO_ELECTION_TITLE = "Demo: Student Representative"
+
+# SEC-01 — Fake registry scenarios, not account credentials or real citizen data.
+# Account-to-elector mappings and ballot enforcement arrive in later checkpoints.
+DEMO_ELECTORS = (
+    ("DEMO-ELECTOR-001", True, True, True, "Synthetic sample-election eligibility"),
+    ("DEMO-ELECTOR-002", True, True, False, "Not eligible for the synthetic sample election"),
+    ("DEMO-ELECTOR-003", False, True, True, "Inactive synthetic elector; activity must be checked separately"),
+)
+
+
+def seed_demo_registry(election_id):
+    """SEC-01 — Seed separate authoritative demo data without resetting decisions."""
+    for reference, active, enrolled, eligible, reason in DEMO_ELECTORS:
+        elector = db.session.get(SyntheticElector, reference)
+        if elector is None:
+            db.session.add(SyntheticElector(reference=reference, active=active, enrolled=enrolled))
+        decision = db.session.scalar(db.select(ElectionEligibility).where(
+            ElectionEligibility.elector_reference == reference,
+            ElectionEligibility.election_id == election_id,
+        ))
+        if decision is None:
+            db.session.add(ElectionEligibility(
+                elector_reference=reference, election_id=election_id,
+                eligible=eligible, reason=reason,
+            ))
+    db.session.commit()
 
 
 def seed_demo_data():
@@ -34,15 +60,20 @@ def seed_demo_data():
             db.session.add(Candidate(election=election, name=name,
                                     description="Fictional demonstration candidate.", display_order=order))
     db.session.commit()
+    # SEC-01 — Use the persisted sample election's actual ID, never assume ID 1.
+    # Seed only registry data here; this checkpoint does not gate voter routes.
+    seed_demo_registry(election.id)
 
 
 def register_commands(app):
     @app.cli.command("init-db")
-    @click.option("--reset", is_flag=True, help="Delete all existing data and recreate tables.")
+    @click.option("--reset", is_flag=True, help="Delete application and synthetic registry data; recreate tables.")
     def init_db(reset):
         """Create missing database tables; preserve existing data by default."""
         if reset:
-            click.confirm("Delete all local election, account and vote data?", abort=True)
+            click.confirm("Delete all local application and synthetic registry data?", abort=True)
+            # SEC-01 — Reset both database binds together so old election IDs
+            # cannot remain associated with unrelated newly created elections.
             db.drop_all()
         db.create_all()
         click.echo("Database initialized.")
@@ -55,6 +86,7 @@ def register_commands(app):
         click.echo("Demo data ready. DEMO-ONLY credentials:")
         for username, password, _ in DEMO_ACCOUNTS:
             click.echo(f"  {username} / {password}")
+        click.echo("Synthetic SEC-01 registry data ready; no ballot enforcement in this checkpoint.")
         click.echo("Existing demo records are preserved; see README.md.")
 
     @app.cli.command("audit-verify")

@@ -10,14 +10,19 @@ from evp.models import MfaCredential, User
 @pytest.fixture
 def app(tmp_path):
     app = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
-                      "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'test.sqlite'}"})
+                      "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'test.sqlite'}",
+                      # SEC-01 — Isolate the authority as well as the application DB.
+                      "SQLALCHEMY_BINDS": {
+                          "registry": f"sqlite:///{tmp_path / 'registry.sqlite'}"
+                      }})
     with app.app_context():
         db.create_all()
         seed_demo_data()
     yield app
     with app.app_context():
         db.session.remove()
-        db.engine.dispose()
+        for engine in db.engines.values():
+            engine.dispose()
 
 
 @pytest.fixture

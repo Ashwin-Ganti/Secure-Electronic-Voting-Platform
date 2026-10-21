@@ -24,14 +24,16 @@ def test_models_relationships_and_persistence(app):
         assert vote.user.check_password("DEMO-ONLY-voter1")
     # A second application instance verifies data survived beyond the original session.
     second = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
-                         "SQLALCHEMY_DATABASE_URI": app.config["SQLALCHEMY_DATABASE_URI"]})
+                         "SQLALCHEMY_DATABASE_URI": app.config["SQLALCHEMY_DATABASE_URI"],
+                         "SQLALCHEMY_BINDS": app.config["SQLALCHEMY_BINDS"]})
     with second.app_context():
         assert db.session.scalar(db.select(db.func.count(User.id))) == 3
         assert db.session.scalar(db.select(db.func.count(Election.id))) == 1
         assert db.session.scalar(db.select(db.func.count(Candidate.id))) == 3
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
         db.session.remove()
-        db.engine.dispose()
+        for engine in db.engines.values():
+            engine.dispose()
 
 
 def test_cli_initialization_and_repeatable_seed(app):
@@ -66,11 +68,15 @@ def test_cli_initialization_and_repeatable_seed(app):
 
 def test_cli_on_fresh_database(tmp_path):
     app = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
-                      "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'fresh.sqlite'}"})
+                      "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'fresh.sqlite'}",
+                      "SQLALCHEMY_BINDS": {
+                          "registry": f"sqlite:///{tmp_path / 'fresh-registry.sqlite'}"
+                      }})
     runner = app.test_cli_runner()
     assert runner.invoke(args=["init-db"]).exit_code == 0
     assert runner.invoke(args=["seed-demo"]).exit_code == 0
     assert app.test_client().post("/login", data={"username": "demo-admin", "password": "DEMO-ONLY-admin"}, follow_redirects=True).status_code == 200
     with app.app_context():
         db.session.remove()
-        db.engine.dispose()
+        for engine in db.engines.values():
+            engine.dispose()
