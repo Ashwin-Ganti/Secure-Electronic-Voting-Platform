@@ -1,0 +1,41 @@
+{% extends 'base.html' %}
+{% block title %}Approvals · EVP{% endblock %}
+{% block content %}
+<h1>Approvals</h1>
+<p>Election status changes need two different administrators: one makes the request and another approves it.</p>
+<h2 class="h4">Pending</h2>
+<div class="table-responsive"><table class="table">
+<thead><tr><th>#</th><th>Election</th><th>Change</th><th>Requested by</th><th>Actions</th></tr></thead>
+<tbody>
+{% for item in pending %}
+<tr>
+  <td>{{ item.id }}</td>
+  <td><a href="{{ url_for('admin.manage_election', election_id=item.election_id) }}">{{ item.election.title }}</a></td>
+  <td>{{ item.from_status }} &rarr; {{ item.to_status }}</td>
+  <td>{{ item.requester.username }}</td>
+  <td>
+  {% if item.requested_by == g.user.id %}
+    <span class="text-secondary me-2">Waiting for another administrator</span>
+    <form method="post" action="{{ url_for('admin.decide_approval', request_id=item.id, action='cancel') }}" class="d-inline">
+      <button class="btn btn-sm btn-outline-secondary">Cancel</button></form>
+  {% else %}
+    <form method="post" action="{{ url_for('admin.decide_approval', request_id=item.id, action='approve') }}" class="d-inline">
+      <button class="btn btn-sm btn-success">Approve</button></form>
+    <form method="post" action="{{ url_for('admin.decide_approval', request_id=item.id, action='reject') }}" class="d-inline">
+      <button class="btn btn-sm btn-outline-danger">Reject</button></form>
+  {% endif %}
+  </td>
+</tr>
+{% else %}<tr><td colspan="5">No pending requests.</td></tr>{% endfor %}
+</tbody></table></div>
+<h2 class="h4">Recent decisions</h2>
+<div class="table-responsive"><table class="table table-sm">
+<thead><tr><th>#</th><th>Election</th><th>Change</th><th>Requested by</th><th>Outcome</th><th>Decided by</th></tr></thead>
+<tbody>
+{% for item in decided %}
+<tr><td>{{ item.id }}</td><td>{{ item.election.title }}</td><td>{{ item.from_status }} &rarr; {{ item.to_status }}</td>
+<td>{{ item.requester.username }}</td><td>{{ item.state }}</td><td>{{ item.decider.username if item.decider else '' }}</td></tr>
+{% else %}<tr><td colspan="6">No decisions yet.</td></tr>{% endfor %}
+</tbody></table></div>
+<a href="{{ url_for('admin.dashboard') }}">Back to dashboard</a>
+{% endblock %}

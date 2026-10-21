@@ -4,7 +4,7 @@ import pytest
 from evp import create_app
 from evp.cli import seed_demo_data
 from evp.extensions import db
-from evp.models import MfaCredential, User
+from evp.models import ApprovalRequest, MfaCredential, User
 
 
 @pytest.fixture
@@ -47,3 +47,32 @@ def login(app, client):
             response = complete_mfa(app, client, username)
         return response
     return do_login
+
+
+@pytest.fixture
+def second_admin(app):
+    """SEC13: a second administrator so status changes can be approved."""
+    with app.app_context():
+        if db.session.scalar(db.select(User).where(User.username == "demo-admin2")) is None:
+            user = User(username="demo-admin2", role="admin")
+            user.set_password("DEMO-ONLY-admin2")
+            db.session.add(user)
+            db.session.commit()
+    return "demo-admin2", "DEMO-ONLY-admin2"
+
+
+@pytest.fixture
+def change_status(app, client, login, second_admin):
+    """SEC13: demo-admin requests a status change and demo-admin2 approves it.
+
+    Returns the response of the approval, and leaves demo-admin2 logged in.
+    """
+    def do_change(election_id, status):
+        login("demo-admin", "DEMO-ONLY-admin")
+        client.post(f"/admin/elections/{election_id}/status", data={"status": status})
+        with app.app_context():
+            request_id = db.session.scalar(db.select(ApprovalRequest.id).where(
+                ApprovalRequest.election_id == election_id, ApprovalRequest.state == "pending"))
+        login(*second_admin)
+        return client.post(f"/admin/approvals/{request_id}/approve", follow_redirects=True)
+    return do_change
