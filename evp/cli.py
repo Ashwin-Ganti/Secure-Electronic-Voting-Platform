@@ -27,7 +27,7 @@ def seed_demo_data():
     ))
     if election is None:
         election = Election(title=DEMO_ELECTION_TITLE,
-                            description="Choose one fictional student representative.",
+                            description="Rank all fictional student representative candidates from first to last preference.",
                             status="open", creator=admin)
         db.session.add(election)
         for order, name in enumerate(("Alex Example", "Blair Example", "Casey Example"), 1):

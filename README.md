@@ -6,7 +6,7 @@ Secure software systems_Secure Electronic Voting Platform - Assignment 3 Group 2
 
 A small local Flask application providing the common functional foundation for
 future security work. Voters can participate in open elections; administrators
-can create elections, add options, change status, and view vote counts.
+can create elections, add options, change status, and view full preferential voting results.
 
 ## BASELINE STATUS
 
@@ -150,7 +150,8 @@ Local Python still uses `instance/evp.sqlite`; Docker uses the separate
 1. Run `docker compose up --build` and open <http://localhost:5056>.
 2. In VS Code Explorer, open `instance/docker/evp.sqlite` with your SQLite viewer.
 3. Select the `user` table to see registered voters. Elections, candidates and
-   votes are stored in the `election`, `candidate`, and `vote` tables.
+   ballots are stored in the `election`, `candidate`, `vote`, and
+   `vote_preference` tables.
 4. Refresh/reopen the viewer after registration or another form submission;
    viewers may cache results instead of automatically updating.
 
@@ -345,7 +346,7 @@ not perform real-world identity or voter-eligibility verification.
    log in as either existing demo voter.
 3. View the voter dashboard listing currently open elections.
 4. Open an election and read its candidate descriptions.
-5. Select one candidate and submit the vote.
+5. Rank every candidate from 1 to N, using each rank once, and submit the ballot.
 6. Receive the confirmation page and return to the dashboard.
 
 The dashboard marks elections already voted in. A simple application-level
@@ -360,11 +361,11 @@ business logic, not a concurrency-safe duplicate-voting security control.
 4. Add candidates/options and descriptions.
 5. Change its status to open when it has at least one candidate.
 6. Log out, demonstrate voting as a voter, then log back in as the admin.
-7. View results showing each candidate's vote count, total votes, and status.
+7. View first-choice totals, instant-runoff rounds, eliminations, winner or unresolved tie, and status.
 8. Change the status to closed to remove it from the open-election listing.
 
 The baseline allows all changes between draft, open, and closed, including
-reopening. Candidate additions are allowed in any status. Status changes do not
+reopening. Candidate additions are allowed in any status until the first ballot is recorded; afterwards the candidate set is fixed. Status changes do not
 clear existing votes. There are no scheduled opening times, candidate editing or
 deleting, election deletion, or account-management screens.
 
@@ -375,14 +376,27 @@ deleting, election deletion, or account-management screens.
 | User | ID, unique username, password hash, voter/admin role, creation time; created elections and votes |
 | Election | ID, title, description, draft/open/closed status, creator, creation time; candidates and votes |
 | Candidate | ID, election, name, description, display order; recorded votes |
-| Vote | ID, voter, election, selected candidate, creation time |
+| Vote | ID, voter, election, first-choice candidate (retained for compatibility), creation time; ordered preferences |
+| VotePreference | ID, ballot, candidate, rank; unique candidate and rank per ballot |
 | AuditLog | SEC12: sequence, time, actor, action, outcome, target, details, source IP, previous hash, entry hash |
 | AuditChainHead | SEC12: single row with the latest sequence, latest hash and its MAC |
 
-All voters can participate in all open elections. Each ballot selects one
-candidate. The voting service checks that the candidate belongs to the election
-and the election is open. Results aggregate stored votes and include candidates
-with zero votes. Admin results are available in every election status.
+All voters can participate in open elections accepting full preferential ballots.
+Every candidate must be ranked exactly once from 1 to N. The voting service checks
+complete candidate coverage and that the election is open. Instant-runoff counting
+transfers ballots from the uniquely lowest candidate until someone receives more
+than half the votes. A tie for elimination stops counting with no winner declared.
+Results include zero counts and each round. Admin results remain available in every
+status, with results labelled provisional until closed.
+
+See [the full preferential SDLC record](docs/full-preferential-sdlc.md) for
+requirements, design, tests, rollout and maintenance. For an existing local database,
+stop the app, back it up, then run `python -m flask --app evp init-db` to create the
+new `vote_preference` table before restarting. Docker initializes it on startup
+after `docker compose up --build`. Existing single-choice votes are preserved:
+their elections show stored counts but cannot accept preferential ballots or
+produce a preferential winner. Create a new election; missing preferences cannot
+be inferred. No reset is required.
 
 Vote records directly link voter identities to their selections. This is
 intentional for the baseline and must be revisited if ballot secrecy is selected
