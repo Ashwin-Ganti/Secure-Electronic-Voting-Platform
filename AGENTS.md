@@ -14,6 +14,8 @@ Stack: Python / Flask / SQLAlchemy / SQLite / Jinja / Bootstrap / pytest
 - admin blueprint for election/candidate management, status and results.
 - Database models in evp/models.py; shared SQLAlchemy in evp/extensions.py.
 - Small voting service in evp/services/voting.py where appropriate.
+- SEC-01 eligibility service in evp/services/eligibility.py; gate ballot GET/POST and cast_vote.
+- SEC-01 synthetic registry uses a separate SQLAlchemy bind and SQLite file.
 - SEC12 audit logging in evp/services/audit.py; never write ballot choices to the audit log.
 - Feature-grouped Jinja templates; Bootstrap via CDN.
 - Functional tests under tests/ with isolated temporary SQLite databases.
@@ -83,3 +85,17 @@ on pushes, pull requests, merge-group checks, and manual dispatch using Python
 automatic. Keep the Pytest job name stable because maintainers may configure it
 as a required merge check. See README.md for manual GitHub setup. Existing Git
 and repository-settings restrictions still apply.
+
+## SEC-01 eligibility maintenance
+
+- Account authentication and per-election eligibility are separate checks.
+- Resolve VoterRegistryLink from the application DB and SyntheticElector /
+  ElectionEligibility from the registry bind; never trust client eligibility claims.
+- Self-registration creates an account only. The seeded voter1 is eligible for
+  the sample election, voter2 is ineligible, and voter3 has no registry mapping.
+- Preserve titled SEC-01 comments explaining the reason for authority checks.
+- Test factories must isolate BOTH database binds. Only use grant_eligibility
+  for explicitly authorised test scenarios; never globally permit all voters.
+- init-db --reset clears both managed stores. Normal startup preserves records.
+- Keep real personal data and real electoral-roll integrations out of this demo.
+- See README.md's SEC-01 section for AC1–AC8 traceability and manual verification.
