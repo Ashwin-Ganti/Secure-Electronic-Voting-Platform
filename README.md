@@ -450,6 +450,60 @@ SEC13 tests are in `tests/test_approvals_service.py` (approval rules) and
 `tests/test_approvals_pages.py` (pages and `create-admin`). The `change_status`
 fixture requests a change as `demo-admin` and approves it as `demo-admin2`.
 
+## Continuous integration with GitHub Actions
+
+`.github/workflows/tests.yml` defines the **EVP Tests** workflow. It runs on
+pushes to any branch, pull requests when opened or updated, merge-queue checks
+(if a queue is enabled), and manual runs from the Actions tab. PR runs test
+GitHub's proposed merge result, while push runs test the pushed commit. A push
+with an open PR can produce both runs.
+
+The **Pytest** job uses Ubuntu and Python 3.14, installs
+`requirements-dev.txt`, and runs:
+
+```bash
+python -m pytest tests/ -vv --tb=short
+```
+
+The existing fixtures create temporary SQLite databases and test configuration.
+CI does not need Docker, a local `.env`, GitHub secrets, or the development
+SQLite database. This workflow tests Python functionality; it does not build the
+Docker image, deploy the app, or generate tests.
+
+### Adding tests for a feature
+
+Include tests in the same change as the feature. Put them under `tests/`, using
+filenames such as `test_feature_name.py` and functions named `test_*`. Use the
+shared `app`, `client`, and `login` fixtures where appropriate. Check successful
+behavior and meaningful rejected/error cases without using the real database.
+
+Pytest automatically discovers new matching tests on each run, so there is no
+per-feature workflow edit. Existing tests also run to catch regressions.
+
+### Enable CI and require it before merging (maintainer setup)
+
+1. Review, commit and push the workflow through the maintainer's normal process,
+   and merge it into `main`. Branches need the workflow file for push runs.
+2. On GitHub, open **Actions → EVP Tests**, select a run, then open **Pytest →
+   Run all tests** to inspect the test names and failures. Confirm a successful
+   run before selecting the check in branch protection. If Actions is disabled
+   by repository or organization policy, a maintainer must enable it first.
+3. In repository **Settings → Branches**, add or edit the protection rule for
+   `main` (or use an equivalent branch ruleset).
+4. Enable **Require a pull request before merging** and **Require status checks
+   to pass before merging**. Select this workflow's **Pytest** check.
+5. Enable **Require branches to be up to date before merging**. If the rule
+   should apply to administrators too, enable **Do not allow bypassing the above
+   settings**. Save the rule. Availability depends on the GitHub plan and
+   repository visibility.
+
+The workflow produces a pass/fail check; branch protection separately enforces
+it. Without that GitHub setting, a failed workflow alone does not block merges.
+Keep the job name **Pytest** stable after making it required. Fix the feature or
+its tests and push again to rerun checks. Manual **Run workflow** is available
+when the workflow exists on the default branch. `merge_group` support does not
+itself enable a merge queue.
+
 ## SEC13 Dual Authorisation for Sensitive Election Changes
 
 Issue #20. Changing an election's status (open, close or back to draft) needs two
