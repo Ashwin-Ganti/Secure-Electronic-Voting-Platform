@@ -4,6 +4,8 @@
 <div class="card form-card"><div class="card-body">
 <h1 class="h3">Register as Voter</h1>
 <p>Self-registration creates a demonstration voter account only. It does not perform real-world identity or voter-eligibility verification.</p>
+{# SEC-01 — Explain why successful registration alone does not permit voting. #}
+<p>Your account must be linked to an eligible demonstration elector before you can access an election ballot.</p>
 <form method="post">
   <div class="mb-3"><label class="form-label" for="username">Username</label>
     <input class="form-control" id="username" name="username" autocomplete="username" maxlength="80" required value="{{ request.form.get('username', '') }}"></div>

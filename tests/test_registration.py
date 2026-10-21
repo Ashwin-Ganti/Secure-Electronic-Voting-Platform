@@ -1,5 +1,6 @@
 import pytest
 
+from evp.cli import DEMO_ACCOUNTS
 from evp.extensions import db
 from evp.models import User, Vote
 
@@ -16,7 +17,7 @@ def test_registration_page_and_login_link(client):
     assert b"does not perform real-world identity or voter-eligibility verification" in response.data
 
 
-def test_registered_voter_login_and_vote(app, client, login):
+def test_registered_voter_login_and_vote(app, client, login, grant_eligibility):
     response = client.post("/register", data={
         "username": " new-voter ", "password": "demo-password",
         "confirm_password": "demo-password",
@@ -33,12 +34,17 @@ def test_registered_voter_login_and_vote(app, client, login):
         assert user.role == "voter"
         assert user.password_hash != "demo-password"
         assert user.check_password("demo-password")
-        assert db.session.scalar(db.select(db.func.count(User.id))) == 4
+        assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS) + 1
     response = login("new-voter", "demo-password")
     assert response.status_code == 200
     assert response.request.path == "/voter/"
     assert b"Voter dashboard" in response.data
     assert b"Demo: Student Representative" in response.data
+    # SEC-01 — Registration preserves login, but creates no eligibility grant.
+    assert client.get("/voter/elections/1").status_code == 403
+    assert client.post("/voter/elections/1", data={"candidate_id": "1"}).status_code == 403
+    # Simulate trusted server-side enrolment before continuing the original flow.
+    grant_eligibility("new-voter")
     assert client.get("/voter/elections/1").status_code == 200
     response = client.post("/voter/elections/1", data={"candidate_id": "1"}, follow_redirects=True)
     assert b"Vote recorded" in response.data
@@ -70,7 +76,7 @@ def test_failed_registration_creates_no_user(app, client, data, message):
     assert response.status_code == 200
     assert message in response.data
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(User.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
         voter = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
         assert voter.check_password("DEMO-ONLY-voter1")
         admin = db.session.scalar(db.select(User).where(User.username == "demo-admin"))
@@ -114,7 +120,7 @@ def test_username_conflict_at_commit_rolls_back(app, client, monkeypatch):
     assert response.status_code == 200
     assert b"That username is already in use." in response.data
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(User.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
         user = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
         assert user.check_password("DEMO-ONLY-voter1")
     # A subsequent registration still succeeds after the failed transaction.

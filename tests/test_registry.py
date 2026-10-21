@@ -5,7 +5,7 @@ from sqlalchemy import inspect
 from sqlalchemy.exc import IntegrityError
 
 from evp import create_app
-from evp.cli import DEMO_ELECTION_TITLE, seed_demo_data
+from evp.cli import DEMO_ACCOUNTS, DEMO_ELECTION_TITLE, seed_demo_data
 from evp.extensions import db
 from evp.models import Election, ElectionEligibility, SyntheticElector, User
 
@@ -33,7 +33,7 @@ def test_synthetic_seed_scenarios_can_be_queried(app):
             (True, True, True), (True, True, False), (False, True, True)
         ]
         assert decisions[0].elector.election_eligibilities[0].id == decisions[0].id
-        assert db.session.scalar(db.select(db.func.count(User.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
 
 
 def test_registry_decisions_are_election_specific(app):

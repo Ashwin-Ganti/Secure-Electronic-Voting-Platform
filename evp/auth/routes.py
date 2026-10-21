@@ -144,6 +144,9 @@ def register():
         elif db.session.scalar(db.select(User).where(User.username == username)) is not None:
             flash("That username is already in use.", "danger")
         else:
+            # SEC-01 — Account creation is not electoral enrolment. Ignore any
+            # client eligibility/reference claims; only stored server mappings
+            # and authoritative registry decisions can grant ballot access.
             user = User(username=username, role="voter")
             user.set_password(password)
             db.session.add(user)

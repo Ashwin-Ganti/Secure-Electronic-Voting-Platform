@@ -12,11 +12,13 @@ DEMO_ACCOUNTS = (
     ("demo-admin", "DEMO-ONLY-admin", "admin"),
     ("demo-voter1", "DEMO-ONLY-voter1", "voter"),
     ("demo-voter2", "DEMO-ONLY-voter2", "voter"),
+    # SEC-01 — This valid account deliberately has no authoritative registry link.
+    ("demo-voter3", "DEMO-ONLY-voter3", "voter"),
 )
 DEMO_ELECTION_TITLE = "Demo: Student Representative"
 
 # SEC-01 — Fake registry scenarios, not account credentials or real citizen data.
-# Mappings are provisioned below; ballot enforcement arrives in checkpoint 3.
+# Mappings are provisioned below; the voter workflow independently checks them.
 DEMO_ELECTORS = (
     ("DEMO-ELECTOR-001", True, True, True, "Synthetic sample-election eligibility"),
     ("DEMO-ELECTOR-002", True, True, False, "Not eligible for the synthetic sample election"),
@@ -78,7 +80,6 @@ def seed_demo_data():
             db.session.add(VoterRegistryLink(user=voter, elector_reference=reference))
     db.session.commit()
     # SEC-01 — Use the persisted sample election's actual ID, never assume ID 1.
-    # Seed only registry data here; this checkpoint does not gate voter routes.
     seed_demo_registry(election.id)
 
 
@@ -103,7 +104,7 @@ def register_commands(app):
         click.echo("Demo data ready. DEMO-ONLY credentials:")
         for username, password, _ in DEMO_ACCOUNTS:
             click.echo(f"  {username} / {password}")
-        click.echo("Synthetic SEC-01 registry data ready; no ballot enforcement in this checkpoint.")
+        click.echo("Synthetic SEC-01 registry ready: voter1 eligible, voter2 ineligible, voter3 unmapped.")
         click.echo("Existing demo records are preserved; see README.md.")
 
     @app.cli.command("audit-verify")

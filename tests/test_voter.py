@@ -2,7 +2,7 @@ from evp.extensions import db
 from evp.models import Candidate, Election, User, Vote
 
 
-def test_voter_workflow_and_results(app, client, login):
+def test_voter_workflow_and_results(app, client, login, grant_eligibility):
     response = login()
     assert b"Voter dashboard" in response.data
     assert b"Demo: Student Representative" in response.data
@@ -21,6 +21,9 @@ def test_voter_workflow_and_results(app, client, login):
         vote = db.session.scalar(db.select(Vote))
         assert vote.user.username == "demo-voter1"
         assert vote.candidate.name == "Alex Example"
+    # SEC-01 — This tally regression requires two authorised voters. The seeded
+    # ineligible scenario is retained and tested separately by the denial tests.
+    grant_eligibility("demo-voter2")
     login("demo-voter2", "DEMO-ONLY-voter2")
     client.post("/voter/elections/1", data={"candidate_id": "1"})
     login("demo-admin", "DEMO-ONLY-admin")

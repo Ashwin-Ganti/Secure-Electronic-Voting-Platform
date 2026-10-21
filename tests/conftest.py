@@ -4,7 +4,9 @@ import pytest
 from evp import create_app
 from evp.cli import seed_demo_data
 from evp.extensions import db
-from evp.models import MfaCredential, User
+from evp.models import (
+    ElectionEligibility, MfaCredential, SyntheticElector, User, VoterRegistryLink,
+)
 
 
 @pytest.fixture
@@ -52,3 +54,30 @@ def login(app, client):
             response = complete_mfa(app, client, username)
         return response
     return do_login
+
+
+@pytest.fixture
+def grant_eligibility(app):
+    """SEC-01 — Simulate trusted provisioning for authorised baseline test flows."""
+    def grant(username, election_id=1):
+        with app.app_context():
+            user = db.session.scalar(db.select(User).where(User.username == username))
+            assert user is not None
+            link = db.session.get(VoterRegistryLink, user.id)
+            if link is None:
+                reference = f"TEST-ELECTOR-{user.id}"
+                db.session.add(SyntheticElector(reference=reference, active=True, enrolled=True))
+                link = VoterRegistryLink(user=user, elector_reference=reference)
+                db.session.add(link)
+            decision = db.session.scalar(db.select(ElectionEligibility).where(
+                ElectionEligibility.elector_reference == link.elector_reference,
+                ElectionEligibility.election_id == election_id,
+            ))
+            if decision is None:
+                db.session.add(ElectionEligibility(
+                    elector_reference=link.elector_reference, election_id=election_id, eligible=True
+                ))
+            else:
+                decision.eligible = True
+            db.session.commit()
+    return grant

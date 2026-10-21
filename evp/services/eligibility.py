@@ -2,7 +2,7 @@
 
 Call with the server's authenticated User and selected Election. This service
 neither authenticates credentials nor accepts client-supplied eligibility flags.
-Ballot-route integration is a separate checkpoint.
+Voter routes use this decision before showing a ballot or accepting a vote.
 """
 
 from dataclasses import dataclass
@@ -31,6 +31,14 @@ class EligibilityDecision:
     @property
     def allowed(self):
         return self.status is EligibilityStatus.ELIGIBLE
+
+
+class EligibilityDenied(ValueError):
+    """SEC-01 — Carry the denial decision without falling back to a ballot page."""
+
+    def __init__(self, decision: EligibilityDecision):
+        super().__init__(decision.message)
+        self.decision = decision
 
 
 def check_eligibility(user: User | None, election: Election | None) -> EligibilityDecision:

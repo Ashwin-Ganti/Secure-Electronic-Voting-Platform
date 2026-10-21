@@ -1,4 +1,5 @@
 from evp import create_app
+from evp.cli import DEMO_ACCOUNTS
 from evp.extensions import db
 from evp.models import Candidate, Election, User, Vote
 from evp.services.voting import cast_vote
@@ -27,7 +28,7 @@ def test_models_relationships_and_persistence(app):
                          "SQLALCHEMY_DATABASE_URI": app.config["SQLALCHEMY_DATABASE_URI"],
                          "SQLALCHEMY_BINDS": app.config["SQLALCHEMY_BINDS"]})
     with second.app_context():
-        assert db.session.scalar(db.select(db.func.count(User.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
         assert db.session.scalar(db.select(db.func.count(Election.id))) == 1
         assert db.session.scalar(db.select(db.func.count(Candidate.id))) == 3
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
@@ -44,7 +45,7 @@ def test_cli_initialization_and_repeatable_seed(app):
         assert result.exit_code == 0
         assert "DEMO-ONLY" in result.output
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(User.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
         assert db.session.scalar(db.select(db.func.count(Election.id))) == 1
         assert db.session.scalar(db.select(db.func.count(Candidate.id))) == 3
         voter = db.session.scalar(db.select(User).where(User.role == "voter"))

@@ -4,7 +4,7 @@ import json
 import pytest
 
 from evp.extensions import db
-from evp.models import AuditLog, Election
+from evp.models import AuditLog, Election, Vote
 from evp.services import audit
 
 ADMIN = ("demo-admin", "DEMO-ONLY-admin")
@@ -121,12 +121,16 @@ def test_rejected_status_changes_are_logged_as_failures(app, client, login):
     assert [json.loads(e.details)["reason"] for e in failures] == ["invalid status", "no candidates"]
 
 
-def test_voting_writes_no_ballot_choice_to_the_audit_log(app, client, login):
+def test_voting_writes_no_ballot_choice_to_the_audit_log(app, client, login, grant_eligibility):
     """AC3: casting votes adds nothing that reveals what anyone voted for."""
     login()
     client.post("/voter/elections/1", data={"candidate_id": "2"})
+    # SEC-01 — Preserve SEC12's two-vote scenario using trusted test provisioning.
+    grant_eligibility("demo-voter2")
     login("demo-voter2", "DEMO-ONLY-voter2")
     client.post("/voter/elections/1", data={"candidate_id": "3"})
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 2
     actions = {e.action for e in _entries(app)}
     assert actions == {"auth.login"}
     text = _all_audit_text(app)
