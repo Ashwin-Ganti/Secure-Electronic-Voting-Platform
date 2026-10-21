@@ -106,6 +106,13 @@ and repository-settings restrictions still apply.
   for explicitly authorised test scenarios; never globally permit all voters.
 - init-db --reset clears both managed stores. Normal startup preserves records.
 - Keep real personal data and real electoral-roll integrations out of this demo.
+- SyntheticCitizenProfile stores fictional full name, DOB and citizenship in the
+  registry. Age is derived on the UTC date, not stored; citizen_registry_overview
+  exposes demographics and registry eligibility to SQLite viewers. Seeding adds
+  missing profiles only. Preserve existing demographics and authority decisions.
+- The agreed prototype rule requires citizens aged 18+. services/citizens.py
+  enforces it for ballots and approval; admins cannot override it. Keep separate
+  per-election registry decisions and application approvals. Unknown profiles deny.
 - See README.md's SEC-01 section for AC1–AC8 traceability and manual verification.
 
 ## Password policy maintenance

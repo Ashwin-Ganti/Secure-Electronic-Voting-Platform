@@ -16,7 +16,8 @@ def test_registry_uses_separate_database(app):
         assert "user" in inspect(db.engine).get_table_names()
         assert "synthetic_elector" not in inspect(db.engine).get_table_names()
         assert set(inspect(db.engines["registry"]).get_table_names()) == {
-            "synthetic_elector", "election_eligibility", "elector_verification_credential"
+            "synthetic_elector", "election_eligibility", "elector_verification_credential",
+            "synthetic_citizen_profile",
         }
 
 

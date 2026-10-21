@@ -1,4 +1,5 @@
 import re
+from datetime import date
 
 import pyotp
 import pytest
@@ -8,7 +9,7 @@ from evp import create_app
 from evp.cli import DEMO_CARD_CODES, seed_demo_data
 from evp.extensions import db
 from evp.models import (
-    Election, MfaCredential, SyntheticElector, User, VoterRegistryLink,
+    Election, MfaCredential, SyntheticCitizenProfile, SyntheticElector, User, VoterRegistryLink,
 )
 from evp.services.registry import review_voter_eligibility
 
@@ -108,6 +109,10 @@ def grant_eligibility(app):
             if link is None:
                 reference = f"TEST-ELECTOR-{user.id}"
                 db.session.add(SyntheticElector(reference=reference, active=True, enrolled=True))
+                db.session.add(SyntheticCitizenProfile(
+                    elector_reference=reference, full_name="Fictional Test Elector",
+                    date_of_birth=date(1995, 1, 1), is_citizen=True,
+                ))
                 link = VoterRegistryLink(user=user, elector_reference=reference)
                 db.session.add(link)
             db.session.flush()

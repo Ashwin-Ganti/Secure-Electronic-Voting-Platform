@@ -13,6 +13,7 @@ from ..models import (
     User, VoterElectionApproval, VoterRegistryLink, utc_now,
 )
 from . import audit
+from .citizens import citizen_voting_denial
 
 
 class RegistryValidationError(ValueError):
@@ -80,6 +81,12 @@ def review_voter_eligibility(actor, voter, election, *, approved):
     elector = db.session.get(SyntheticElector, link.elector_reference, populate_existing=True)
     if approved and (elector is None or not elector.active or not elector.enrolled):
         raise RegistryValidationError("An inactive, missing, or unenrolled elector cannot be approved.")
+    if approved:
+        # SEC-01 — Admin approval cannot bypass the registry's age/citizenship
+        # conditions. Revocation remains possible after demographic eligibility changes.
+        demographic_denial = citizen_voting_denial(link.elector_reference)
+        if demographic_denial:
+            raise RegistryValidationError(demographic_denial)
 
     # SEC-01 — Update the simulated authority and retain who reviewed the
     # account/card/election combination. Revocation remains possible if inactive.

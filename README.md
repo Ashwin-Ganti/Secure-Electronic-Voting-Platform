@@ -481,6 +481,7 @@ deleting, election deletion, or general account editing/deletion screens.
 | MfaCredential | SEC03: user, authenticator secret, confirmed flag, last used time step |
 | VoterRegistryLink | SEC-01 application table: user ID (primary/foreign key), unique synthetic elector reference |
 | SyntheticElector | SEC-01 registry database: fake reference, active flag, enrolled flag |
+| SyntheticCitizenProfile | SEC-01 registry database: elector reference, fictional full name, date of birth and citizenship; age derived from DOB |
 | ElectionEligibility | SEC-01 registry database: elector reference, application election ID, eligibility flag, reason; unique elector/election pair |
 | ElectorVerificationCredential | SEC-01 registry database: elector reference and salted verification-code hash |
 | VoterElectionApproval | SEC-01 application database: voter/election key, current card reference, approved flag, reviewing admin and review time |
@@ -644,7 +645,8 @@ this does not make it a real electoral roll.
   persisted election, not a hard-coded assumption that it is election 1.
 - `evp/services/eligibility.py`: `check_eligibility(user, election)` resolves a
   stored mapping, rereads the authority, checks active/enrolled status, and
-  requires an explicit positive registry decision AND a matching administrator
+  checks the synthetic citizen's age (18+) and citizenship, and requires an
+  explicit positive registry decision AND a matching administrator
   approval for the selected election and currently linked card. Missing or
   negative data denies access. Registry read errors return an unavailable result.
 - `evp/voter/routes.py`: existing login/role checks run first. Both GET and POST
@@ -677,7 +679,7 @@ updated registration tests. No additional dependency or Docker service is needed
   through this service. One card may belong to only one account.
 - `review_voter_eligibility` allows a persisted admin to approve/revoke one
   account/card/election combination and updates the synthetic eligibility record.
-  Inactive, missing or unenrolled electors cannot be approved. Linking does not
+  Inactive, missing, unenrolled, underage or non-citizen electors cannot be approved. Linking does not
   imply approval, and a registry flag alone does not permit ballot access.
 - The service records successful link/review actions using the existing SEC12
   audit service. Callers must commit or roll back; the two SQLite files do not
@@ -695,7 +697,7 @@ updated registration tests. No additional dependency or Docker service is needed
   voters through **Manage voters**. Revocation does not delete an existing vote.
 - The new unclaimed active cards `DEMO-ELECTOR-004` and `DEMO-ELECTOR-005` are
   initially ineligible. Their public coursework codes are respectively
-  `DEMO-ONLY-card-004` and `DEMO-ONLY-card-005`. All five demo cards use the same
+  `DEMO-ONLY-card-004` and `DEMO-ONLY-card-005`. All 25 demo cards use the same
   clearly labelled pattern: `DEMO-ONLY-card-NNN`. These public demo credentials
   simulate possession verification; they do not prove real identity.
 
@@ -707,6 +709,77 @@ database reset is necessary:
 python -m flask --app evp init-db
 python -m flask --app evp seed-demo
 ```
+
+### Synthetic citizen demographics and database inspection
+
+The registry contains **25 invented people with realistic names**, not records
+copied from real people or an electoral roll. They span children (0–12), teens
+(13–17), young adults (18–24), adults (25–39), middle age (40–59), and seniors
+(60+), as of the October 2026 demonstration. Names and fixed DOBs are defined in
+`evp/demo_citizens.py`; current ages and groups update automatically.
+
+`synthetic_citizen_profile` stores each elector's **full_name, date_of_birth and
+is_citizen** in `citizen_registry.sqlite`. It is an additive one-to-one table;
+existing account, card, password, MFA, vote and eligibility records need no reset.
+Normal initialization creates the new table and read-only view. Seeding adds only
+missing profiles/records and preserves existing demographic edits, verification
+hashes, election decisions and reviews. Custom electors need trusted profiles;
+missing details do not imply permission.
+
+For the agreed **coursework rule**, a voter must be a citizen aged at least 18,
+active and enrolled, with a positive selected-election decision and matching
+admin approval. This is a synthetic demo policy, not legal eligibility advice.
+`evp/services/citizens.py` enforces age/citizenship for both ballot access and
+admin approval. Linking/registration can still verify a minor's or non-citizen's
+card, but this never grants voting permission. Browser-supplied ages and
+citizenship flags are ignored. No new name/DOB fields are collected at signup;
+card reference plus the hashed verification credential remains the linking proof.
+
+Age is derived from completed years using the **UTC calendar date**, consistently
+in Python and SQLite ([SQLite date-function reference](https://www.sqlite.org/lang_datefunc.html)).
+No stored age becomes stale after a birthday. The demo treats a February 29
+birthday as March 1 in non-leap years. Missing or future DOBs deny eligibility.
+
+In VS Code, open `instance/docker/citizen_registry.sqlite` and inspect the
+**`citizen_registry_overview` view** or run:
+
+```sql
+SELECT elector_reference, full_name, date_of_birth, age, age_group,
+       is_citizen, active, enrolled, election_id,
+       citizen_eligible, registry_eligible, eligible
+FROM citizen_registry_overview
+ORDER BY elector_reference, election_id;
+```
+
+The view has one row per elector/election (or a row with no election if none is
+recorded). SQLite booleans are `1` for yes and `0` for no:
+
+- `citizen_eligible`: verified demographic profile, age 18+, citizen, active and enrolled.
+- `registry_eligible`: the stored election-specific flag, before demographic checks.
+- `eligible`: both of those registry conditions pass. The application must still
+  check its separate admin approval; this view alone does not grant ballot access.
+
+Useful seeded examples:
+
+| Card suffix | Fictional name | DOB | Citizenship | Scenario |
+| --- | --- | --- | --- | --- |
+| 001 | Aarav Sharma | 1999-04-12 | Citizen | Existing eligible demo voter |
+| 004 | Amelia Patel | 2001-02-14 | Citizen | Adult; unclaimed card awaiting approval |
+| 006 | Isla Wilson | 2020-05-11 | Citizen | Child; voting denied |
+| 009 | Lucas Chen | 2009-07-08 | Citizen | Teen; voting denied |
+| 010 | Chloe Anderson | 2008-02-19 | Citizen | Young adult; approval required |
+| 013 | Daniel Kim | 2002-04-09 | Non-citizen | Voting denied despite adult age |
+| 020 | Mei Tan | 1970-01-31 | Citizen | Unenrolled; voting denied |
+| 021 | Samuel Okafor | 1967-11-14 | Citizen | Inactive; voting denied |
+| 024 | Margaret Evans | 1950-09-07 | Citizen | Senior; approval required |
+| 025 | George Walker | 1944-04-18 | Non-citizen | Senior; voting denied |
+
+Full references use `DEMO-ELECTOR-NNN`; public coursework verification codes use
+`DEMO-ONLY-card-NNN`. Only the first two cards are initially linked to demo
+accounts. Adding citizen records does not create 25 application user accounts.
+Refresh/reopen the SQLite viewer after rebuilding and starting Docker. No reset
+is needed. Tests in `tests/test_citizen_profiles.py` cover demographics, birthday
+boundaries, the view, repeatable upgrades, outage denials and client override attempts.
 
 ### Synthetic demo scenarios and manual verification
 

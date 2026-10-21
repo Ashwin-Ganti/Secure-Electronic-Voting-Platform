@@ -1,9 +1,14 @@
-import click
+from functools import lru_cache
 
+import click
+from werkzeug.security import generate_password_hash
+
+from .demo_citizens import DEMO_CITIZEN_DETAILS
 from .extensions import db
 from .models import (
     Candidate, Election, ElectionEligibility, ElectorVerificationCredential,
-    MfaCredential, SyntheticElector, User, VoterElectionApproval, VoterRegistryLink,
+    MfaCredential, SyntheticCitizenProfile, SyntheticElector,
+    User, VoterElectionApproval, VoterRegistryLink,
 )
 from .services import audit
 
@@ -25,6 +30,10 @@ DEMO_ELECTORS = (
     ("DEMO-ELECTOR-003", False, True, True, "Inactive synthetic elector; activity must be checked separately"),
     ("DEMO-ELECTOR-004", True, True, False, "Unclaimed synthetic card; requires administrator approval"),
     ("DEMO-ELECTOR-005", True, True, False, "Unclaimed synthetic card; requires administrator approval"),
+) + tuple(
+    (reference, reference != "DEMO-ELECTOR-021", reference != "DEMO-ELECTOR-020", False,
+     "Synthetic record; age/citizenship checks and election approval required")
+    for reference in DEMO_CITIZEN_DETAILS if int(reference[-3:]) > 5
 )
 
 # SEC-01 — Public DEMO-ONLY codes for the coursework, never real credentials.
@@ -43,15 +52,29 @@ DEMO_VOTER_LINKS = {
 }
 
 
+@lru_cache(maxsize=len(DEMO_CITIZEN_DETAILS))
+def _demo_card_hash(reference):
+    # SEC-01 — Cache only fixed public DEMO codes across isolated demo databases
+    # in one process. Real/user-supplied credentials never use this cache. Each
+    # reference receives its own randomly salted hash; reseeding preserves it.
+    return generate_password_hash(DEMO_CARD_CODES[reference])
+
+
 def seed_demo_registry(election_id):
     """SEC-01 — Seed separate authoritative demo data without resetting decisions."""
     for reference, active, enrolled, eligible, reason in DEMO_ELECTORS:
         elector = db.session.get(SyntheticElector, reference)
         if elector is None:
             db.session.add(SyntheticElector(reference=reference, active=active, enrolled=enrolled))
+        if db.session.get(SyntheticCitizenProfile, reference) is None:
+            name, birth_date, citizen = DEMO_CITIZEN_DETAILS[reference]
+            db.session.add(SyntheticCitizenProfile(
+                elector_reference=reference, full_name=name,
+                date_of_birth=birth_date, is_citizen=citizen,
+            ))
         if db.session.get(ElectorVerificationCredential, reference) is None:
             credential = ElectorVerificationCredential(elector_reference=reference)
-            credential.set_code(DEMO_CARD_CODES[reference])
+            credential.verification_code_hash = _demo_card_hash(reference)
             db.session.add(credential)
         decision = db.session.scalar(db.select(ElectionEligibility).where(
             ElectionEligibility.elector_reference == reference,
@@ -130,6 +153,7 @@ def register_commands(app):
         for username, password, _ in DEMO_ACCOUNTS:
             click.echo(f"  {username} / {password}")
         click.echo("Synthetic SEC-01 registry ready: voter1 eligible, voter2 ineligible, voter3 unmapped.")
+        click.echo(f"{len(DEMO_CITIZEN_DETAILS)} fictional citizen profiles ready; inspect citizen_registry_overview.")
         click.echo("Existing demo records are preserved; see README.md.")
 
     @app.cli.command("audit-verify")

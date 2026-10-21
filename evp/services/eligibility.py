@@ -15,6 +15,7 @@ from ..models import (
     Election, ElectionEligibility, SyntheticElector, User,
     VoterElectionApproval, VoterRegistryLink,
 )
+from .citizens import citizen_voting_denial
 
 
 class EligibilityStatus(str, Enum):
@@ -76,6 +77,12 @@ def check_eligibility(user: User | None, election: Election | None) -> Eligibili
             return EligibilityDecision(EligibilityStatus.NO_REGISTRY_RECORD, "Your linked elector record could not be found.")
         if not elector.active or not elector.enrolled:
             return EligibilityDecision(EligibilityStatus.INACTIVE_OR_INVALID, "Your elector record is inactive or not enrolled.")
+
+        # SEC-01 — Citizenship and DOB are independent authority checks. Even
+        # a positive election flag and old admin approval cannot override them.
+        demographic_denial = citizen_voting_denial(elector.reference)
+        if demographic_denial:
+            return EligibilityDecision(EligibilityStatus.NOT_ELIGIBLE, demographic_denial)
 
         # SEC-01 — An explicit grant for THIS election is required. Missing or
         # negative records deny access, even if another election permits voting.

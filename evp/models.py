@@ -184,9 +184,40 @@ class SyntheticElector(db.Model):
     active = db.Column(db.Boolean, nullable=False, default=True)
     enrolled = db.Column(db.Boolean, nullable=False, default=True)
 
+    citizen_profile = db.relationship("SyntheticCitizenProfile", back_populates="elector", uselist=False)
+
     election_eligibilities = db.relationship(
         "ElectionEligibility", back_populates="elector"
     )
+
+
+# SEC-01 — Synthetic demographic authority: use an additive profile table so
+# existing registry rows, card hashes and eligibility decisions need no reset or
+# ALTER TABLE. Unknown profiles grant no citizenship/age permission.
+class SyntheticCitizenProfile(db.Model):
+    __bind_key__ = "registry"
+    __tablename__ = "synthetic_citizen_profile"
+
+    elector_reference = db.Column(db.String(80), db.ForeignKey("synthetic_elector.reference"), primary_key=True)
+    full_name = db.Column(db.String(160), nullable=False)
+    date_of_birth = db.Column(db.Date, nullable=False)
+    is_citizen = db.Column(db.Boolean, nullable=False, default=False)
+
+    elector = db.relationship("SyntheticElector", back_populates="citizen_profile")
+
+    def age_on(self, on_date=None):
+        # SEC-01 — Derive completed years from DOB; use the UTC calendar date in
+        # Python and SQLite alike for consistent local/Docker behavior. In this
+        # demo a leap-day birthday advances on March 1 in a non-leap year.
+        today = on_date or utc_now().date()
+        born = self.date_of_birth
+        if born is None or born > today:
+            return None
+        return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+
+    @property
+    def age(self):
+        return self.age_on()
 
 
 # SEC-01 — Election-specific authority: each decision belongs to one elector
@@ -228,3 +259,37 @@ class ElectorVerificationCredential(db.Model):
 
     def check_code(self, code):
         return check_password_hash(self.verification_code_hash, code)
+
+
+# SEC-01 — Read-only SQLite inspection view. Age is calculated on every query,
+# rather than persisted as a number that becomes wrong after a birthday. This
+# is registry eligibility only; admin approval lives in the application DB.
+_CITIZEN_OVERVIEW = """
+CREATE VIEW IF NOT EXISTS citizen_registry_overview AS
+WITH details AS (
+    SELECT s.reference AS elector_reference, p.full_name, p.date_of_birth,
+           CASE WHEN p.date_of_birth <= date('now') THEN
+               CAST(strftime('%%Y', 'now') AS INTEGER) - CAST(strftime('%%Y', p.date_of_birth) AS INTEGER)
+               - (strftime('%%m-%%d', 'now') < strftime('%%m-%%d', p.date_of_birth))
+           ELSE NULL END AS age,
+           p.is_citizen, s.active, s.enrolled
+    FROM synthetic_elector s
+    LEFT JOIN synthetic_citizen_profile p ON p.elector_reference = s.reference
+)
+SELECT d.*,
+       CASE WHEN d.age IS NULL THEN 'Unknown'
+            WHEN d.age < 13 THEN '0-12' WHEN d.age < 18 THEN '13-17'
+            WHEN d.age < 25 THEN '18-24' WHEN d.age < 40 THEN '25-39'
+            WHEN d.age < 60 THEN '40-59' ELSE '60+' END AS age_group,
+       e.election_id, COALESCE(e.eligible, 0) AS registry_eligible,
+       CASE WHEN trim(d.full_name) <> '' AND d.age >= 18 AND d.is_citizen = 1 AND d.active = 1 AND d.enrolled = 1
+            THEN 1 ELSE 0 END AS citizen_eligible,
+       CASE WHEN trim(d.full_name) <> '' AND d.age >= 18 AND d.is_citizen = 1 AND d.active = 1 AND d.enrolled = 1 AND e.eligible = 1
+            THEN 1 ELSE 0 END AS eligible
+FROM details d
+LEFT JOIN election_eligibility e ON e.elector_reference = d.elector_reference
+"""
+event.listen(db.metadatas["registry"], "after_create", DDL(_CITIZEN_OVERVIEW).execute_if(dialect="sqlite"))
+event.listen(db.metadatas["registry"], "before_drop", DDL(
+    "DROP VIEW IF EXISTS citizen_registry_overview"
+).execute_if(dialect="sqlite"))
