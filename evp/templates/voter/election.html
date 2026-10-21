@@ -11,14 +11,15 @@
 {% elif election.status != 'open' %}<div class="alert alert-info">This election is not open.</div>{% endif %}
 {% if legacy %}<div class="alert alert-warning">{{ legacy_message }}</div>{% endif %}
 {% set can_vote = election.status == 'open' and not vote and not legacy %}
-<form method="post">
+<form method="post" id="preferential-ballot">
     <fieldset {% if not can_vote %}disabled{% endif %}>
         <legend class="h4">Candidates / options</legend>
         {% if election.candidates|length == 1 %}
         <p id="ranking-help">Full preferential voting: there is one candidate. Assign rank 1 to cast your ballot.</p>
         {% elif election.candidates %}
         <p id="ranking-help">Full preferential voting: rank every candidate from 1 to {{ election.candidates|length }}.
-            Rank 1 is your first choice. Use each number exactly once.</p>
+            Rank 1 is your first choice. Use each number exactly once. To move a rank to another candidate,
+            first change its current selection to Choose rank.</p>
         {% endif %}
         {% for candidate in election.candidates %}
         <div class="card mb-2">
@@ -41,5 +42,6 @@
         {% if can_vote and election.candidates %}<button class="btn btn-primary my-3">Submit vote</button>{% endif %}
     </fieldset>
 </form>
+<script src="{{ url_for('static', filename='js/voting.js') }}" defer></script>
 <a href="{{ url_for('voter.dashboard') }}">Back to dashboard</a>
 {% endblock %}
