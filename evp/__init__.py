@@ -21,11 +21,13 @@ def create_app(test_config=None):
     from .admin.routes import bp as admin_bp
     from .voter.routes import bp as voter_bp
     from .cli import register_commands
+    from .services.forms import csrf_token
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(voter_bp)
     register_commands(app)
+    app.jinja_env.globals["registry_csrf_token"] = csrf_token
 
     @app.before_request
     def load_user():
@@ -40,6 +42,7 @@ def create_app(test_config=None):
 
     @app.errorhandler(403)
     @app.errorhandler(404)
+    @app.errorhandler(503)
     def error_page(error):
         return render_template("error.html", error=error), error.code
 

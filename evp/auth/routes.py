@@ -2,11 +2,13 @@ import time
 from functools import wraps
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, session, url_for
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..extensions import db
 from ..models import User
 from ..services import audit, mfa
+from ..services.forms import protected_form
+from ..services.registry import RegistryValidationError, link_voter_card
 
 bp = Blueprint("auth", __name__)
 
@@ -130,6 +132,7 @@ def mfa_setup():
 
 
 @bp.route("/register", methods=["GET", "POST"])
+@protected_form
 def register():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
@@ -144,24 +147,33 @@ def register():
         elif db.session.scalar(db.select(User).where(User.username == username)) is not None:
             flash("That username is already in use.", "danger")
         else:
-            # SEC-01 — Account creation is not electoral enrolment. Ignore any
-            # client eligibility/reference claims; only stored server mappings
-            # and authoritative registry decisions can grant ballot access.
+            # SEC-01 — Verified registration: create the account and link only
+            # after checking the synthetic card's separate hashed credential.
+            # Roll back both on failure; never create an election approval here.
             user = User(username=username, role="voter")
             user.set_password(password)
             db.session.add(user)
             try:
                 db.session.flush()
+                link_voter_card(user, user, request.form.get("elector_reference", ""),
+                                request.form.get("verification_code", ""))
                 audit.record("auth.register", actor=user, target_type="user", target_id=user.id)
                 db.session.commit()
+            except RegistryValidationError as error:
+                db.session.rollback()
+                flash(str(error), "danger")
             except IntegrityError:
                 db.session.rollback()
                 # Another registration may have claimed the username meanwhile.
-                if db.session.scalar(db.select(User).where(User.username == username)) is None:
-                    raise
-                flash("That username is already in use.", "danger")
+                if db.session.scalar(db.select(User).where(User.username == username)) is not None:
+                    flash("That username is already in use.", "danger")
+                else:
+                    flash("Card details could not be verified or the card is already linked.", "danger")
+            except SQLAlchemyError:
+                db.session.rollback()
+                abort(503, description="Registration could not be completed. Please try again later.")
             else:
-                flash("Voter account created. Please log in.", "success")
+                flash("Voter account created. Please log in. An administrator must approve your election eligibility.", "success")
                 return redirect(url_for("auth.login"))
     return render_template("auth/register.html")
 

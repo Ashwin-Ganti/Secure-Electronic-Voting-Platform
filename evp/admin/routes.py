@@ -1,13 +1,95 @@
 import json
 
-from flask import Blueprint, flash, g, redirect, render_template, request, url_for
+from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..auth.routes import role_required
 from ..extensions import db
-from ..models import AuditLog, Candidate, Election, Vote
+from ..models import AuditLog, Candidate, Election, User, Vote, VoterRegistryLink
 from ..services import audit
+from ..services.eligibility import check_eligibility
+from ..services.forms import protected_form
+from ..services.registry import RegistryValidationError, link_voter_card, review_voter_eligibility
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
+
+
+@bp.get("/voters")
+@role_required("admin")
+def voters():
+    accounts = db.session.scalars(db.select(User).where(User.role == "voter").order_by(User.username)).all()
+    return render_template("admin/voters.html", voters=accounts)
+
+
+def _voter(user_id):
+    voter = db.get_or_404(User, user_id)
+    if voter.role != "voter":
+        abort(404)
+    return voter
+
+
+@bp.get("/voters/<int:user_id>")
+@role_required("admin")
+def voter_detail(user_id):
+    voter = _voter(user_id)
+    link = db.session.get(VoterRegistryLink, voter.id)
+    elections = db.session.scalars(db.select(Election).order_by(Election.id.desc())).all()
+    decisions = [(election, check_eligibility(voter, election)) for election in elections]
+    return render_template("admin/voter_detail.html", voter=voter, link=link, decisions=decisions)
+
+
+@bp.post("/voters/<int:user_id>/card")
+@role_required("admin")
+@protected_form
+def link_card(user_id):
+    voter = _voter(user_id)
+    try:
+        # SEC-01 — The existing admin decorator requires role AND completed MFA;
+        # assisting an account still requires the same card verification proof.
+        link_voter_card(g.user, voter, request.form.get("elector_reference", ""),
+                        request.form.get("verification_code", ""))
+        db.session.commit()
+    except RegistryValidationError as error:
+        db.session.rollback()
+        flash(str(error), "danger")
+    except IntegrityError:
+        db.session.rollback()
+        flash("Card details could not be verified or the card is already linked.", "danger")
+    except SQLAlchemyError:
+        db.session.rollback()
+        abort(503, description="Card verification is unavailable. Please try again later.")
+    else:
+        flash("Card linked. Review eligibility separately for each election.", "success")
+    return redirect(url_for("admin.voter_detail", user_id=user_id))
+
+
+@bp.post("/voters/<int:user_id>/eligibility")
+@role_required("admin")
+@protected_form
+def review_eligibility(user_id):
+    voter = _voter(user_id)
+    election_id = request.form.get("election_id", type=int)
+    action = request.form.get("action", "")
+    try:
+        if action not in ("approve", "revoke"):
+            raise RegistryValidationError("Choose approve or revoke.")
+        election = db.session.get(Election, election_id) if election_id is not None else None
+        # SEC-01 — Only these explicit admin actions become a boolean decision;
+        # hidden fields such as is_eligible cannot grant or broaden permission.
+        review_voter_eligibility(g.user, voter, election, approved=action == "approve")
+        db.session.commit()
+    except RegistryValidationError as error:
+        db.session.rollback()
+        flash(str(error), "danger")
+    except IntegrityError:
+        db.session.rollback()
+        flash("The review conflicted with another change. Reload and try again.", "danger")
+    except SQLAlchemyError:
+        db.session.rollback()
+        abort(503, description="Eligibility review is unavailable. Please try again later.")
+    else:
+        flash("Eligibility approved." if action == "approve" else "Eligibility revoked.", "success")
+    return redirect(url_for("admin.voter_detail", user_id=user_id))
 
 
 @bp.get("/")

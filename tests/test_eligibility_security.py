@@ -129,18 +129,18 @@ def test_voter_can_be_ineligible_for_sample_but_eligible_for_another_election(ap
         assert vote.user.username == "demo-voter2"
 
 
-def test_registration_cannot_self_assign_registry_authority(app, client, login):
-    """SEC-01 AC5, AC6 — Account registration must not accept a claimed mapping/grant."""
-    response = client.post("/register", data={
+def test_registration_cannot_self_assign_registry_authority(app, client, login, submit_registration):
+    """SEC-01 AC5 — Verified linking cannot accept a claimed eligibility grant."""
+    response = submit_registration(data={
         "username": "synthetic-claimant", "password": "test-only-password",
         "confirm_password": "test-only-password", "is_eligible": "true",
-        "eligible": "true", "elector_reference": "DEMO-ELECTOR-001",
+        "eligible": "true", "approved": "true", "approved_by": "1",
     })
     assert response.status_code == 302
     with app.app_context():
         user = db.session.scalar(db.select(User).where(User.username == "synthetic-claimant"))
-        assert user.registry_link is None
-        assert db.session.scalar(db.select(db.func.count(VoterRegistryLink.user_id))) == 2
+        assert user.registry_link.elector_reference == "DEMO-ELECTOR-004"
+        assert db.session.scalar(db.select(db.func.count(VoterRegistryLink.user_id))) == 3
     assert b"Voter dashboard" in login("synthetic-claimant", "test-only-password").data
     for method in ("GET", "POST"):
         _assert_denied_without_ballot(app, client.open(

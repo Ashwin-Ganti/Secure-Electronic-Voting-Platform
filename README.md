@@ -57,6 +57,8 @@ No Bootstrap JavaScript is needed.
 │   ├── voter/                # Dashboard, selection, confirmation
 │   ├── services/voting.py     # Vote submission with SEC-01 eligibility recheck
 │   ├── services/eligibility.py # SEC-01 server-side eligibility decisions
+│   ├── services/registry.py   # SEC-01 verified card links and admin approvals
+│   ├── services/forms.py      # CSRF tokens for the new SEC-01 forms
 │   ├── services/audit.py      # SEC12 tamper-evident audit log
 │   ├── services/mfa.py        # SEC03 authenticator codes for admins
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
@@ -356,12 +358,14 @@ local demonstration only.
 
 Account → Login → Dashboard → Server eligibility check → Ballot or denial
 
-Self-registration creates a demonstration voter account only. It does not prove
-real identity, create a registry mapping, or grant election eligibility.
+Self-registration verifies a synthetic card and creates its account link.
+It does not prove real identity or grant election eligibility.
 
-1. Register and log in, or log in with one of the seeded demo voter accounts.
-   All self-registered accounts receive the voter role and initially have no
-   registry mapping.
+1. Register using an unclaimed synthetic card reference and its verification code,
+   then log in, or use a seeded demo account. New accounts always receive the
+   voter role and require administrator approval for each election.
+   Existing unlinked voters can use **My voter card and eligibility** to link
+   their own card and view eligibility messages.
 2. View the voter dashboard listing currently open elections. Listing an election
    does not imply permission to access its ballot.
 3. Select an election. The server resolves the stored account mapping and checks
@@ -387,11 +391,14 @@ business logic, not a concurrency-safe duplicate-voting security control.
 6. Log out, demonstrate voting as a voter, then log back in as the admin.
 7. View results showing each candidate's vote count, total votes, and status.
 8. Change the status to closed to remove it from the open-election listing.
+9. Use **Manage voters** to select a voter, verify an unlinked card if needed,
+   then **Approve** or **Revoke** eligibility for a selected election. Existing
+   admin MFA is required. Approval cannot override an inactive/unenrolled record.
 
 The baseline allows all changes between draft, open, and closed, including
 reopening. Candidate additions are allowed in any status. Status changes do not
 clear existing votes. There are no scheduled opening times, candidate editing or
-deleting, election deletion, or account-management screens.
+deleting, election deletion, or general account editing/deletion screens.
 
 ## Models and ordinary business rules
 
@@ -430,11 +437,15 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | --- | --- | --- |
 | GET | `/` | Redirect to login or the user's dashboard |
 | GET, POST | `/login` | Provisional login |
-| GET, POST | `/register` | Create a demonstration voter account |
+| GET, POST | `/register` | Create a voter account with a verified synthetic card link |
 | GET, POST | `/mfa` | SEC03 admin verification code after the password |
 | GET, POST | `/mfa/setup` | SEC03 first-time authenticator setup (QR code) |
 | POST | `/logout` | Logout |
 | GET | `/admin/` | Admin dashboard |
+| GET | `/admin/voters` | List voter accounts and card links |
+| GET | `/admin/voters/<id>` | Review a voter's card and election eligibility |
+| POST | `/admin/voters/<id>/card` | Verify and link a card for an unlinked voter |
+| POST | `/admin/voters/<id>/eligibility` | Approve/revoke one election's eligibility |
 | GET, POST | `/admin/elections/new` | Create election |
 | GET | `/admin/elections/<id>` | Manage election |
 | GET, POST | `/admin/elections/<id>/candidates/new` | Add candidate |
@@ -442,6 +453,7 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | GET | `/admin/elections/<id>/results` | Results |
 | GET | `/admin/audit` | SEC12 audit log and integrity check |
 | GET | `/voter/` | Open elections dashboard |
+| GET, POST | `/voter/card` | Verify/link own card; view election eligibility |
 | GET, POST | `/voter/elections/<id>` | SEC-01-gated candidate display and vote submission |
 | GET | `/voter/elections/<id>/confirmation` | Confirm recorded vote |
 
@@ -570,21 +582,21 @@ this does not make it a real electoral roll.
   processing a vote. Denials use `voter/eligibility_denied.html`.
 - `evp/services/voting.py`: `cast_vote()` independently rechecks eligibility before
   saving. A denial cannot fall through to rendering a ballot as a form error.
-- Registration creates accounts only. Submitted eligibility flags, elector
-  references, query parameters and cookies do not override server-side mappings
-  or authoritative decisions. The selected election comes from the server route.
+- Registration verifies the submitted synthetic card reference and separate code
+  against the registry, then links the account without granting eligibility.
+  Submitted approval/role flags cannot replace an administrator review. Ballot
+  query parameters and cookies do not override the stored card link or decisions.
 
 Decision statuses are `ELIGIBLE`, `NOT_ELIGIBLE`, `NO_REGISTRY_RECORD`,
 `INACTIVE_OR_INVALID`, `NOT_AUTHENTICATED`, and `REGISTRY_UNAVAILABLE`.
 Only `ELIGIBLE` allows ballot access. Existing election-open, candidate-membership
 and basic duplicate-submission checks remain separate business rules.
 
-### Card verification and approval extension — checkpoint 6
+### Card verification and administrator approval
 
-This checkpoint adds the data and service foundation. The registration, voter
-card-linking and admin review screens are planned for the next checkpoint;
-registration still creates an unmapped account at this stage. The new services
-are exercised through `tests/test_registry_management.py`.
+The data/services and browser workflows are covered by
+`tests/test_registry_management.py`, `tests/test_registry_routes.py` and the
+updated registration tests. No additional dependency or Docker service is needed.
 
 - `evp/services/registry.py::link_voter_card` verifies an existing synthetic card
   reference and a separate code against `ElectorVerificationCredential`. Codes
@@ -599,13 +611,18 @@ are exercised through `tests/test_registry_management.py`.
   imply approval, and a registry flag alone does not permit ballot access.
 - The service records successful link/review actions using the existing SEC12
   audit service. Callers must commit or roll back; the two SQLite files do not
-  provide a distributed atomic commit. HTTP integration must enforce the existing
-  admin MFA and CSRF protection on the new state-changing forms.
+  provide a distributed atomic commit. Admin routes enforce existing role/MFA
+  checks. Registration, self-linking, assisted linking and review forms require a
+  random session-bound CSRF token, compared using `hmac.compare_digest`.
+  See [Flask's CSRF guidance](https://flask.palletsprojects.com/en/stable/web-security/#cross-site-request-forgery-csrf).
+  Missing/invalid tokens return 403 before changes; registry operation failures
+  return 503.
+  Protection is scoped to these forms; unrelated baseline forms are unchanged.
 - `init-db` creates the two new tables without resetting existing records.
   `seed-demo` supplies the explicit sample-election approval for `demo-voter1`,
   preserving an existing review, including revocation. Other existing users do
-  not receive automatic approvals. Existing mapped accounts have no interactive
-  review UI until the next checkpoint and therefore require trusted provisioning.
+  not receive automatic approvals. Admins review existing and newly registered
+  voters through **Manage voters**. Revocation does not delete an existing vote.
 - The new unclaimed active cards `DEMO-ELECTOR-004` and `DEMO-ELECTOR-005` are
   initially ineligible. Their public coursework codes are respectively
   `DEMO-ONLY-card-004` and `DEMO-ONLY-card-005`. All five demo cards use the same
@@ -647,16 +664,33 @@ No real names, addresses, dates of birth or electoral identifiers are used.
 3. Log out and log in as `demo-voter2`. Selecting the same election returns a
    denial page saying the account is not eligible, without ballot controls.
 4. Repeat with `demo-voter3`; the denial explains that no elector record is linked.
-5. Register a new fake voter account and log in. The dashboard still works, but
-   selecting the election is denied because registration grants no mapping.
+5. Register a new fake voter using `DEMO-ELECTOR-005` and
+   `DEMO-ONLY-card-005` (if still unclaimed). Log in; ballot access is denied until
+   an admin approves this account for that election.
 6. Inspect `voter_registry_link` in the application DB, and `synthetic_elector` /
    `election_eligibility` in the registry DB. Under Docker, both files are under
    `instance/docker/`; refresh your SQLite viewer after changes. The relevant
    election ID can be read from the application `election` table or URL.
 
-There is no registry-management UI in SEC-01. New account mappings and election
-grants require trusted server-side provisioning; they are not chosen by voters.
-The seeded mappings are a coursework simulation, not identity proofing.
+To demonstrate the new screens on fresh data:
+
+1. Log in as `demo-voter3`, choose **My voter card and eligibility**, and link
+   `DEMO-ELECTOR-004` with `DEMO-ONLY-card-004`. The ballot remains denied.
+2. Log in as `demo-admin` and finish MFA. Choose **Manage voters → Review voter**
+   for `demo-voter3`; approve the sample election. That voter can now access it.
+   Revoke the approval and check that a direct ballot GET/POST is denied again.
+3. Review `demo-voter2` and approve the sample election to demonstrate changing an
+   already linked, ineligible voter to eligible. Other elections remain denied.
+4. Review the newly registered account from step 5 above and approve its sample
+   election. Log in as that voter and cast a vote.
+5. To demonstrate admin-assisted linking instead of self-linking, use an unlinked
+   voter and an unclaimed card. The admin must enter both card fields too.
+
+Use different unclaimed synthetic records if the demo cards are already linked;
+one card cannot belong to multiple accounts. Creating arbitrary new citizens,
+changing active/enrolled flags, and replacing links are not exposed in these
+screens. The seeded mappings and public codes simulate the coursework workflow,
+not real identity proofing.
 
 ### Acceptance-criteria traceability
 
@@ -705,8 +739,9 @@ reported rather than suppressed and did not fail the verification suite.
   and election IDs are resolved/checked in application code. There is no
   cross-database atomic provisioning or locking across the entire check/save
   interval; submission-time revalidation is not a concurrency guarantee.
-- New self-registered voters remain unmapped until trusted provisioning. Merely
-  supplying someone else's fake elector reference is not an identity-proof flow.
+- New self-registered voters must verify an unclaimed synthetic card, then await
+  an admin's per-election approval. The public demo codes are not suitable for
+  real identity proofing or real accounts; no personal data is collected.
 - SEC-01 does not implement SEC-02–SEC-20. Existing SEC03 MFA and SEC12 audit
   controls are preserved separately; no new MFA, RBAC redesign, session policy,
   ballot secrecy, encryption, vote integrity, replay-resistant voting tokens,

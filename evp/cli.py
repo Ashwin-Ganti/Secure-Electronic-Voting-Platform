@@ -86,7 +86,8 @@ def seed_demo_data():
             db.session.add(Candidate(election=election, name=name,
                                     description="Fictional demonstration candidate.", display_order=order))
     # SEC-01 — Seed only missing demo mappings; repeated startup must not undo
-    # a server-side reassignment. Ordinary self-registration grants no mapping.
+    # a server-side reassignment. Self-registration verifies a card separately
+    # and never grants election approval.
     for username, reference in DEMO_VOTER_LINKS.items():
         voter = db.session.scalar(db.select(User).where(User.username == username))
         if voter.role == "voter" and db.session.get(VoterRegistryLink, voter.id) is None:

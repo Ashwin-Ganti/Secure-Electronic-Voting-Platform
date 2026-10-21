@@ -3,16 +3,18 @@
 {% block content %}
 <div class="card form-card"><div class="card-body">
 <h1 class="h3">Register as Voter</h1>
-<p>Self-registration creates a demonstration voter account only. It does not perform real-world identity or voter-eligibility verification.</p>
-{# SEC-01 — Explain why successful registration alone does not permit voting. #}
-<p>Your account must be linked to an eligible demonstration elector before you can access an election ballot.</p>
+<p>Register with an existing synthetic voter card and its verification code. This does not perform real-world identity or voter-eligibility verification.</p>
+{# SEC-01 — Verified linking and admin approval are separate requirements. #}
+<p>Your card will be linked after verification. An administrator must then approve you for each election before you can access its ballot.</p>
 <form method="post">
+  <input type="hidden" name="csrf_token" value="{{ registry_csrf_token() }}">
   <div class="mb-3"><label class="form-label" for="username">Username</label>
     <input class="form-control" id="username" name="username" autocomplete="username" maxlength="80" required value="{{ request.form.get('username', '') }}"></div>
   <div class="mb-3"><label class="form-label" for="password">Password</label>
     <input class="form-control" id="password" name="password" type="password" autocomplete="new-password" required></div>
   <div class="mb-3"><label class="form-label" for="confirm_password">Confirm password</label>
     <input class="form-control" id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required></div>
+  {% include '_card_fields.html' %}
   <button class="btn btn-primary">Create voter account</button>
 </form>
 <p class="mt-3 mb-0"><a href="{{ url_for('auth.login') }}">Back to login</a></p>

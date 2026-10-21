@@ -53,8 +53,8 @@ def test_logout_is_logged(app, client, login):
     assert entry.actor_username == "demo-voter1"
 
 
-def test_registration_is_logged_without_password(app, client):
-    client.post("/register", data={"username": "new-voter", "password": "secret-pass-789",
+def test_registration_is_logged_without_password(app, client, submit_registration):
+    submit_registration(data={"username": "new-voter", "password": "secret-pass-789",
                                    "confirm_password": "secret-pass-789"})
     [entry] = _entries(app, "auth.register")
     assert entry.actor_username == "new-voter" and entry.target_type == "user"

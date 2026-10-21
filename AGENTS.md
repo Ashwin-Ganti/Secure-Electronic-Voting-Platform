@@ -91,15 +91,17 @@ and repository-settings restrictions still apply.
 - Account authentication and per-election eligibility are separate checks.
 - Resolve VoterRegistryLink from the application DB and SyntheticElector /
   ElectionEligibility from the registry bind; never trust client eligibility claims.
-- Self-registration creates an account only. The seeded voter1 is eligible for
+- Self-registration verifies and links an existing synthetic card without granting
+  eligibility. The seeded voter1 is eligible for
   the sample election, voter2 is ineligible, and voter3 has no registry mapping.
 - Preserve titled SEC-01 comments explaining the reason for authority checks.
 - Card/review service foundation is in evp/services/registry.py. Verify a separate
   hashed synthetic card code before linking; never audit codes or their hashes.
 - Ballot permission also requires VoterElectionApproval for the current linked
   card and selected election. Only an admin may approve; inactive/unenrolled
-  registry records remain denied. New HTTP integration must preserve admin MFA
-  and protect link/review forms against CSRF. Screens follow in the next checkpoint.
+  registry records remain denied. Admin voter-management routes preserve MFA;
+  registration and card/review forms use services/forms.py CSRF tokens. Do not
+  bypass token validation in tests; form_post submits the actual rendered token.
 - Test factories must isolate BOTH database binds. Only use grant_eligibility
   for explicitly authorised test scenarios; never globally permit all voters.
 - init-db --reset clears both managed stores. Normal startup preserves records.

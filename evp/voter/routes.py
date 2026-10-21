@@ -1,9 +1,12 @@
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..auth.routes import role_required
 from ..extensions import db
-from ..models import Election, Vote
+from ..models import Election, Vote, VoterRegistryLink
 from ..services.eligibility import EligibilityDenied, EligibilityStatus, check_eligibility
+from ..services.forms import protected_form
+from ..services.registry import RegistryValidationError, link_voter_card
 from ..services.voting import cast_vote, existing_vote
 
 bp = Blueprint("voter", __name__, url_prefix="/voter")
@@ -23,6 +26,35 @@ def dashboard():
     elections = db.session.scalars(db.select(Election).where(Election.status == "open").order_by(Election.id.desc())).all()
     voted_ids = set(db.session.scalars(db.select(Vote.election_id).where(Vote.user_id == g.user.id)).all())
     return render_template("voter/dashboard.html", elections=elections, voted_ids=voted_ids)
+
+
+@bp.route("/card", methods=["GET", "POST"])
+@role_required("voter")
+@protected_form
+def card():
+    if request.method == "POST":
+        try:
+            # SEC-01 — Ownership comes from the authenticated session. Submitted
+            # user IDs, roles and eligibility claims cannot target another voter.
+            link_voter_card(g.user, g.user, request.form.get("elector_reference", ""),
+                            request.form.get("verification_code", ""))
+            db.session.commit()
+        except RegistryValidationError as error:
+            db.session.rollback()
+            flash(str(error), "danger")
+        except IntegrityError:
+            db.session.rollback()
+            flash("Card details could not be verified or the card is already linked.", "danger")
+        except SQLAlchemyError:
+            db.session.rollback()
+            abort(503, description="Card verification is unavailable. Please try again later.")
+        else:
+            flash("Card linked. Ask an administrator to approve you for each election.", "success")
+            return redirect(url_for("voter.card"))
+    link = db.session.get(VoterRegistryLink, g.user.id)
+    elections = db.session.scalars(db.select(Election).order_by(Election.id.desc())).all()
+    decisions = [(election, check_eligibility(g.user, election)) for election in elections]
+    return render_template("voter/card.html", link=link, decisions=decisions)
 
 
 @bp.route("/elections/<int:election_id>", methods=["GET", "POST"])

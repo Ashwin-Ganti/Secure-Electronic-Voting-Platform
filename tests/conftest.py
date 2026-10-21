@@ -1,8 +1,10 @@
+import re
+
 import pyotp
 import pytest
 
 from evp import create_app
-from evp.cli import seed_demo_data
+from evp.cli import DEMO_CARD_CODES, seed_demo_data
 from evp.extensions import db
 from evp.models import (
     Election, MfaCredential, SyntheticElector, User, VoterRegistryLink,
@@ -31,6 +33,30 @@ def app(tmp_path):
 @pytest.fixture
 def client(app):
     return app.test_client()
+
+
+@pytest.fixture
+def form_post(client):
+    """Submit a new SEC-01 form with its real browser-session CSRF token."""
+    def submit(page, *, data, action=None, **kwargs):
+        response = client.get(page)
+        assert response.status_code == 200
+        token = re.search(r'name="csrf_token" value="([^"]+)"', response.get_data(as_text=True))
+        assert token is not None
+        return client.post(action or page, data={**data, "csrf_token": token.group(1)}, **kwargs)
+    return submit
+
+
+@pytest.fixture
+def submit_registration(form_post):
+    """Use an unclaimed synthetic card; callers can override invalid fields."""
+    def submit(*, data, **kwargs):
+        return form_post("/register", data={
+            "elector_reference": "DEMO-ELECTOR-004",
+            "verification_code": DEMO_CARD_CODES["DEMO-ELECTOR-004"],
+            **data,
+        }, **kwargs)
+    return submit
 
 
 def complete_mfa(app, client, username):

@@ -11,14 +11,14 @@ def test_registration_page_and_login_link(client):
     assert b"Register as Voter" in login.data
     response = client.get("/register")
     assert response.status_code == 200
-    for field in ("username", "password", "confirm_password"):
+    for field in ("username", "password", "confirm_password", "elector_reference", "verification_code", "csrf_token"):
         assert f'name="{field}"'.encode() in response.data
     assert b'name="role"' not in response.data
     assert b"does not perform real-world identity or voter-eligibility verification" in response.data
 
 
-def test_registered_voter_login_and_vote(app, client, login, grant_eligibility):
-    response = client.post("/register", data={
+def test_registered_voter_login_and_vote(app, client, login, grant_eligibility, submit_registration):
+    response = submit_registration(data={
         "username": " new-voter ", "password": "demo-password",
         "confirm_password": "demo-password",
     })
@@ -40,7 +40,7 @@ def test_registered_voter_login_and_vote(app, client, login, grant_eligibility):
     assert response.request.path == "/voter/"
     assert b"Voter dashboard" in response.data
     assert b"Demo: Student Representative" in response.data
-    # SEC-01 — Registration preserves login, but creates no eligibility grant.
+    # SEC-01 — Registration links the verified card, but creates no eligibility grant.
     assert client.get("/voter/elections/1").status_code == 403
     assert client.post("/voter/elections/1", data={"candidate_id": "1"}).status_code == 403
     # Simulate trusted server-side enrolment before continuing the original flow.
@@ -71,8 +71,8 @@ def test_registered_voter_login_and_vote(app, client, login, grant_eligibility):
     ({"username": "new-voter"}, b"Enter a password."),
     ({}, b"Enter a username"),
 ])
-def test_failed_registration_creates_no_user(app, client, data, message):
-    response = client.post("/register", data=data)
+def test_failed_registration_creates_no_user(app, client, data, message, submit_registration):
+    response = submit_registration(data=data)
     assert response.status_code == 200
     assert message in response.data
     with app.app_context():
@@ -86,8 +86,8 @@ def test_failed_registration_creates_no_user(app, client, data, message):
         assert "user_id" not in session
 
 
-def test_registration_ignores_submitted_admin_role(app, client, login):
-    response = client.post("/register", data={
+def test_registration_ignores_submitted_admin_role(app, client, login, submit_registration):
+    response = submit_registration(data={
         "username": "role-test", "password": "demo-password",
         "confirm_password": "demo-password", "role": "admin",
     })
@@ -100,7 +100,7 @@ def test_registration_ignores_submitted_admin_role(app, client, login):
     assert client.get("/admin/").status_code == 403
 
 
-def test_username_conflict_at_commit_rolls_back(app, client, monkeypatch):
+def test_username_conflict_at_commit_rolls_back(app, client, monkeypatch, submit_registration):
     original_scalar = db.session.scalar
     lookups = 0
 
@@ -113,7 +113,7 @@ def test_username_conflict_at_commit_rolls_back(app, client, monkeypatch):
         return original_scalar(*args, **kwargs)
 
     monkeypatch.setattr(db.session, "scalar", miss_initial_lookup)
-    response = client.post("/register", data={
+    response = submit_registration(data={
         "username": "demo-voter1", "password": "different",
         "confirm_password": "different",
     })
@@ -124,7 +124,7 @@ def test_username_conflict_at_commit_rolls_back(app, client, monkeypatch):
         user = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
         assert user.check_password("DEMO-ONLY-voter1")
     # A subsequent registration still succeeds after the failed transaction.
-    response = client.post("/register", data={
+    response = submit_registration(data={
         "username": "after-conflict", "password": "demo-password",
         "confirm_password": "demo-password",
     })
