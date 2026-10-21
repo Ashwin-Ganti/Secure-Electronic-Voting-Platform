@@ -55,6 +55,7 @@ No Bootstrap JavaScript is needed.
 │   ├── voter/                # Dashboard, selection, confirmation
 │   ├── services/voting.py     # Small vote submission operation
 │   ├── services/audit.py      # SEC12 tamper-evident audit log
+│   ├── services/mfa.py        # SEC03 authenticator codes for admins
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
 ├── tests/                    # Isolated SQLite functional tests
@@ -320,6 +321,9 @@ It identifies the demo election by its title and creator; use a database reset
 if you need a pristine demo. Demo passwords are stored as hashes, not plaintext.
 Public password strings in the seeding code are intentionally demo-only.
 
+Since SEC03, `demo-admin` also needs an authenticator app. The first admin
+login shows a QR code to scan; see the SEC03 section below.
+
 ## Run the application
 
 For local Python, with `SSSA3` active:
@@ -378,6 +382,7 @@ deleting, election deletion, or account-management screens.
 | Vote | ID, voter, election, selected candidate, creation time |
 | AuditLog | SEC12: sequence, time, actor, action, outcome, target, details, source IP, previous hash, entry hash |
 | AuditChainHead | SEC12: single row with the latest sequence, latest hash and its MAC |
+| MfaCredential | SEC03: user, authenticator secret, confirmed flag, last used time step |
 
 All voters can participate in all open elections. Each ballot selects one
 candidate. The voting service checks that the candidate belongs to the election
@@ -396,6 +401,8 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | GET | `/` | Redirect to login or the user's dashboard |
 | GET, POST | `/login` | Provisional login |
 | GET, POST | `/register` | Create a demonstration voter account |
+| GET, POST | `/mfa` | SEC03 admin verification code after the password |
+| GET, POST | `/mfa/setup` | SEC03 first-time authenticator setup (QR code) |
 | POST | `/logout` | Logout |
 | GET | `/admin/` | Admin dashboard |
 | GET, POST | `/admin/elections/new` | Create election |
@@ -429,6 +436,63 @@ tests; they do not establish completion of future SEC-XX security requirements.
 SEC12 security tests are in `tests/test_audit_chain.py` (hash chain and tamper
 detection), `tests/test_audit_events.py` (events written by the app) and
 `tests/test_audit_page.py` (admin page and `audit-verify`).
+
+SEC03 tests are in `tests/test_mfa_service.py` (code checking), `tests/test_mfa_login.py`
+(login flow) and `tests/test_mfa_reset.py` (reset command). The shared `login`
+fixture in `tests/conftest.py` completes MFA automatically for admin accounts.
+
+## SEC03 Multi-Factor Authentication for Privileged Users
+
+Issue #10. Administrators must enter a 6-digit code from an authenticator app
+(Google Authenticator, Microsoft Authenticator or similar) after their password.
+Voters log in with a password only.
+
+### Login flow
+
+1. The admin enters a correct username and password. They are **not** logged in
+   yet; the session only remembers that the password step passed.
+2. First time: `/mfa/setup` shows a QR code (and the key for manual entry). The
+   admin scans it and enters a code to confirm the app works.
+3. Later logins: `/mfa` asks for the current code.
+4. A valid code starts a new session marked as MFA verified and opens the admin
+   dashboard. Admin pages also check this flag, so a session without it is
+   sent back to the login page.
+
+### Rules
+
+- Codes use TOTP (RFC 6238) through the `pyotp` library: 6 digits, 30 seconds.
+- One 30-second step either side is accepted for small clock differences.
+- A code that was already accepted cannot be used again (replay protection).
+- 5 wrong codes, or 5 minutes without a code, cancel the login and the password
+  must be entered again.
+- MFA applies to every role in `PRIVILEGED_ROLES` in `evp/services/mfa.py`
+  (currently `admin`).
+- Audit log entries (SEC12): `auth.password`, `auth.mfa_enrol`, `auth.mfa`
+  failures, `auth.login` with `mfa=True`, and `mfa.reset`. Secrets and codes are
+  never logged.
+
+### Demo and reset
+
+Install the new dependencies first (`docker compose up --build`, or
+`python -m pip install -r requirements-dev.txt`). Log in as `demo-admin`, scan
+the QR code with a phone, and enter the code.
+
+To remove an admin's authenticator (lost phone, or to show the setup again):
+
+```bash
+python -m flask --app evp mfa-reset demo-admin
+docker compose run --rm web python -m flask --app evp mfa-reset demo-admin
+```
+
+### Known limitations
+
+- The TOTP secret is stored in the database without encryption (encryption at
+  rest is SEC11).
+- The first setup trusts whoever passes the password step. In production the
+  setup link would be sent separately to the verified account holder.
+- There are no backup codes; a lost phone needs `mfa-reset`.
+- The wrong-code counter lives in the signed session cookie, so restarting the
+  login resets it. Account lockout is a separate requirement.
 
 ## SEC12 Tamper-Evident Audit Logging
 
@@ -532,7 +596,7 @@ This modifies demo data permanently. Reset the demo database afterwards
 - Election status and candidate management are deliberately permissive.
 - There are no schema migrations yet.
 
-Intentionally deferred controls include MFA, password policies and recovery,
+Intentionally deferred controls include password policies and recovery,
 lockout, rate limiting, advanced session management and RBAC, CSRF protection,
 security headers, security monitoring, ballot secrecy/anonymity,
 encrypted ballots or storage, vote signatures, cryptographic integrity,

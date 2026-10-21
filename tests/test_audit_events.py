@@ -96,7 +96,7 @@ def test_admin_actions_are_logged(app, client, login):
     client.post(base + "/status", data={"status": "open"})
     client.get(base + "/results")
 
-    actions = [e.action for e in _entries(app) if e.action != "auth.login"]
+    actions = [e.action for e in _entries(app) if not e.action.startswith("auth.")]
     assert actions == ["election.create", "candidate.create", "election.status_change",
                        "election.results_view"]
     for entry in _entries(app):

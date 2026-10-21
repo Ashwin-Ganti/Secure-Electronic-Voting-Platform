@@ -76,7 +76,8 @@ def test_audit_verify_command_passes_on_clean_log(app, login):
     login(*ADMIN)
     result = app.test_cli_runner().invoke(args=["audit-verify"])
     assert result.exit_code == 0
-    assert "Audit log OK: 1 entries verified." in result.output
+    # auth.password, auth.mfa_enrol and auth.login from the admin login (SEC03).
+    assert "Audit log OK: 3 entries verified." in result.output
 
 
 def test_audit_verify_command_fails_on_tampered_log(app, login):
@@ -86,4 +87,4 @@ def test_audit_verify_command_fails_on_tampered_log(app, login):
     result = app.test_cli_runner().invoke(args=["audit-verify"])
     assert result.exit_code == 1
     assert "Audit log FAILED" in result.output
-    assert "Entry #2: data does not match its hash" in result.output
+    assert "Entry #4: data does not match its hash" in result.output
