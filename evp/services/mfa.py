@@ -15,7 +15,7 @@ import qrcode.image.svg
 from ..extensions import db
 from ..models import MfaCredential
 
-# Roles that must use MFA. Originally admins only; extended to voters at the team's request.
+# Roles that must use MFA. The first version covered admins only; voters were added later.
 MFA_REQUIRED_ROLES = {"admin", "voter"}
 ISSUER = "EVP Group 24"
 ALLOWED_DRIFT_STEPS = 1
