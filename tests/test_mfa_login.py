@@ -8,7 +8,7 @@ from evp.auth import routes as auth_routes
 from evp.extensions import db
 from evp.models import AuditLog, MfaCredential, User
 
-ADMIN = {"username": "demo-admin", "password": "DEMO-ONLY-admin"}
+ADMIN = {"username": "demo-admin", "password": "TEST-ONLY-long-admin-pass"}
 
 
 def _password_step(client, account=ADMIN):
@@ -163,7 +163,7 @@ def test_mfa_applies_to_every_admin_account(app, client, login):
 
 
 def test_voters_do_not_need_mfa(client):
-    response = client.post("/login", data={"username": "demo-voter1", "password": "DEMO-ONLY-voter1"})
+    response = client.post("/login", data={"username": "demo-voter1", "password": "TEST-ONLY-long-voter1-pass"})
     assert response.headers["Location"] == "/voter/"
 
 

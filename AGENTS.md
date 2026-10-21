@@ -107,3 +107,18 @@ and repository-settings restrictions still apply.
 - init-db --reset clears both managed stores. Normal startup preserves records.
 - Keep real personal data and real electoral-roll integrations out of this demo.
 - See README.md's SEC-01 section for AC1–AC8 traceability and manual verification.
+
+## Password policy maintenance
+
+- Policy service: evp/services/passwords.py; form: /password. New passwords use
+  15–128 normalized Unicode characters and local common/expected-password checks.
+  No composition rules, scheduled expiry or external password checking API.
+- Assess only a correctly verified password. PasswordPolicyAssessment is bound
+  to the stored credential and policy version; do not infer strength from hashes.
+- Preserve admin MFA before required updates. The factory guard restricts weak
+  sessions and rejects sessions issued for an old hash. Updates require current
+  password, confirmation and CSRF, then fresh login/MFA; never log passwords.
+- Preserve the bundled data's license/provenance. Increment POLICY_VERSION for
+  deliberate policy/list changes. Do not describe the finite list as exhaustive.
+- Legacy regression fixtures use compliant TEST-ONLY credentials; policy tests
+  explicitly set weak passwords. Never bypass policy checks with TESTING flags.

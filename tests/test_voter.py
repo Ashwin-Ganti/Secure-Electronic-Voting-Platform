@@ -24,9 +24,9 @@ def test_voter_workflow_and_results(app, client, login, grant_eligibility):
     # SEC-01 — This tally regression requires two authorised voters. The seeded
     # ineligible scenario is retained and tested separately by the denial tests.
     grant_eligibility("demo-voter2")
-    login("demo-voter2", "DEMO-ONLY-voter2")
+    login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     client.post("/voter/elections/1", data={"candidate_id": "1"})
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     results = client.get("/admin/elections/1/results").data
     assert b"Total votes recorded: <strong>2</strong>" in results
     assert b"Alex Example</td><td>2</td>" in results

@@ -13,13 +13,13 @@ def _admin_secret(app):
 
 
 def test_reset_removes_mfa_and_forces_new_setup(app, client, login):
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     client.post("/logout")
     old_secret = _admin_secret(app)
     result = app.test_cli_runner().invoke(args=["mfa-reset", "demo-admin", "--yes"])
     assert result.exit_code == 0 and "MFA removed for demo-admin" in result.output
     assert _admin_secret(app) is None
-    response = client.post("/login", data={"username": "demo-admin", "password": "DEMO-ONLY-admin"},
+    response = client.post("/login", data={"username": "demo-admin", "password": "TEST-ONLY-long-admin-pass"},
                            follow_redirects=True)
     assert response.request.path == "/mfa/setup"
     new_secret = _admin_secret(app)
@@ -30,7 +30,7 @@ def test_reset_removes_mfa_and_forces_new_setup(app, client, login):
 
 
 def test_reset_is_audited(app, login):
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     app.test_cli_runner().invoke(args=["mfa-reset", "demo-admin", "--yes"])
     with app.app_context():
         entry = db.session.scalar(db.select(AuditLog).where(AuditLog.action == "mfa.reset"))
@@ -39,7 +39,7 @@ def test_reset_is_audited(app, login):
 
 
 def test_reset_asks_for_confirmation(app, login):
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     result = app.test_cli_runner().invoke(args=["mfa-reset", "demo-admin"], input="n\n")
     assert result.exit_code != 0
     assert _admin_secret(app) is not None

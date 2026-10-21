@@ -19,8 +19,8 @@ def test_registration_page_and_login_link(client):
 
 def test_registered_voter_login_and_vote(app, client, login, grant_eligibility, submit_registration):
     response = submit_registration(data={
-        "username": " new-voter ", "password": "demo-password",
-        "confirm_password": "demo-password",
+        "username": " new-voter ", "password": "sunlit cedar rivers drift",
+        "confirm_password": "sunlit cedar rivers drift",
     })
     assert response.status_code == 302
     assert response.headers["Location"] == "/login"
@@ -32,10 +32,10 @@ def test_registered_voter_login_and_vote(app, client, login, grant_eligibility, 
         user = db.session.scalar(db.select(User).where(User.username == "new-voter"))
         assert user is not None
         assert user.role == "voter"
-        assert user.password_hash != "demo-password"
-        assert user.check_password("demo-password")
+        assert user.password_hash != "sunlit cedar rivers drift"
+        assert user.check_password("sunlit cedar rivers drift")
         assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS) + 1
-    response = login("new-voter", "demo-password")
+    response = login("new-voter", "sunlit cedar rivers drift")
     assert response.status_code == 200
     assert response.request.path == "/voter/"
     assert b"Voter dashboard" in response.data
@@ -58,14 +58,14 @@ def test_registered_voter_login_and_vote(app, client, login, grant_eligibility, 
      b"That username is already in use."),
     ({"username": " demo-admin ", "password": "different", "confirm_password": "different"},
      b"That username is already in use."),
-    ({"username": "new-voter", "password": "demo-password", "confirm_password": "other"},
+    ({"username": "new-voter", "password": "sunlit cedar rivers drift", "confirm_password": "other"},
      b"Passwords do not match."),
-    ({"username": "new-voter", "password": "demo-password"}, b"Passwords do not match."),
-    ({"username": "", "password": "demo-password", "confirm_password": "demo-password"},
+    ({"username": "new-voter", "password": "sunlit cedar rivers drift"}, b"Passwords do not match."),
+    ({"username": "", "password": "sunlit cedar rivers drift", "confirm_password": "sunlit cedar rivers drift"},
      b"Enter a username"),
-    ({"username": "   ", "password": "demo-password", "confirm_password": "demo-password"},
+    ({"username": "   ", "password": "sunlit cedar rivers drift", "confirm_password": "sunlit cedar rivers drift"},
      b"Enter a username"),
-    ({"username": "x" * 81, "password": "demo-password", "confirm_password": "demo-password"},
+    ({"username": "x" * 81, "password": "sunlit cedar rivers drift", "confirm_password": "sunlit cedar rivers drift"},
      b"Enter a username"),
     ({"username": "new-voter", "password": "", "confirm_password": ""}, b"Enter a password."),
     ({"username": "new-voter"}, b"Enter a password."),
@@ -78,25 +78,25 @@ def test_failed_registration_creates_no_user(app, client, data, message, submit_
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
         voter = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
-        assert voter.check_password("DEMO-ONLY-voter1")
+        assert voter.check_password("TEST-ONLY-long-voter1-pass")
         admin = db.session.scalar(db.select(User).where(User.username == "demo-admin"))
         assert admin.role == "admin"
-        assert admin.check_password("DEMO-ONLY-admin")
+        assert admin.check_password("TEST-ONLY-long-admin-pass")
     with client.session_transaction() as session:
         assert "user_id" not in session
 
 
 def test_registration_ignores_submitted_admin_role(app, client, login, submit_registration):
     response = submit_registration(data={
-        "username": "role-test", "password": "demo-password",
-        "confirm_password": "demo-password", "role": "admin",
+        "username": "role-test", "password": "sunlit cedar rivers drift",
+        "confirm_password": "sunlit cedar rivers drift", "role": "admin",
     })
     assert response.status_code == 302
     with app.app_context():
         user = db.session.scalar(db.select(User).where(User.username == "role-test"))
         assert user.role == "voter"
         assert db.session.scalar(db.select(db.func.count(User.id)).where(User.role == "admin")) == 1
-    assert b"Voter dashboard" in login("role-test", "demo-password").data
+    assert b"Voter dashboard" in login("role-test", "sunlit cedar rivers drift").data
     assert client.get("/admin/").status_code == 403
 
 
@@ -114,18 +114,18 @@ def test_username_conflict_at_commit_rolls_back(app, client, monkeypatch, submit
 
     monkeypatch.setattr(db.session, "scalar", miss_initial_lookup)
     response = submit_registration(data={
-        "username": "demo-voter1", "password": "different",
-        "confirm_password": "different",
+        "username": "demo-voter1", "password": "different long passphrase",
+        "confirm_password": "different long passphrase",
     })
     assert response.status_code == 200
     assert b"That username is already in use." in response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
         user = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
-        assert user.check_password("DEMO-ONLY-voter1")
+        assert user.check_password("TEST-ONLY-long-voter1-pass")
     # A subsequent registration still succeeds after the failed transaction.
     response = submit_registration(data={
-        "username": "after-conflict", "password": "demo-password",
-        "confirm_password": "demo-password",
+        "username": "after-conflict", "password": "sunlit cedar rivers drift",
+        "confirm_password": "sunlit cedar rivers drift",
     })
     assert response.status_code == 302

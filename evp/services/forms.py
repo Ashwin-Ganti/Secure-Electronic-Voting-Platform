@@ -1,8 +1,8 @@
-"""SEC-01 — CSRF tokens for registration, card linking and eligibility review.
+"""CSRF tokens for registration, card linking, review and password updates.
 
-These forms can bind an identity or grant ballot access, so require a token
+These forms can bind an identity, change credentials or grant ballot access, so require a token
 from the same browser session before changing state. This helper is scoped to
-the new workflow; it does not retrofit unrelated baseline forms.
+these workflows; it does not retrofit unrelated baseline forms.
 """
 
 import hmac

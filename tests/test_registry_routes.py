@@ -26,8 +26,8 @@ def card_data(reference="DEMO-ELECTOR-004"):
 
 
 def registration_data():
-    return {"username": "new-card-voter", "password": "test-only-pass",
-            "confirm_password": "test-only-pass"}
+    return {"username": "new-card-voter", "password": "test-only-registration-pass",
+            "confirm_password": "test-only-registration-pass"}
 
 
 def test_registration_creates_verified_link_but_waits_for_admin_approval(app, client, login, submit_registration):
@@ -37,7 +37,7 @@ def test_registration_creates_verified_link_but_waits_for_admin_approval(app, cl
         assert voter.registry_link.elector_reference == "DEMO-ELECTOR-004"
         assert db.session.get(VoterElectionApproval, (voter.id, 1)) is None
         assert audit.verify_chain().ok
-    login("new-card-voter", "test-only-pass")
+    login("new-card-voter", "test-only-registration-pass")
     assert client.get("/voter/elections/1").status_code == 403
     assert client.post("/voter/elections/1", data={"candidate_id": "1"}).status_code == 403
     response = client.get("/voter/card")
@@ -64,7 +64,7 @@ def test_invalid_registration_card_leaves_no_user_link_or_audit(app, submit_regi
 
 
 def test_existing_voter_links_self_despite_forged_target_and_waits_for_approval(app, client, login, form_post):
-    login("demo-voter3", "DEMO-ONLY-voter3")
+    login("demo-voter3", "TEST-ONLY-long-voter3-pass")
     response = form_post("/voter/card", data={**card_data(), "user_id": "1", "approved": "true"}, follow_redirects=True)
     assert b"Card linked." in response.data
     with app.app_context():
@@ -76,7 +76,7 @@ def test_existing_voter_links_self_despite_forged_target_and_waits_for_approval(
 
 
 def test_wrong_self_link_code_does_not_change_mapping(app, login, form_post):
-    login("demo-voter3", "DEMO-ONLY-voter3")
+    login("demo-voter3", "TEST-ONLY-long-voter3-pass")
     response = form_post("/voter/card", data={**card_data(), "verification_code": "wrong"})
     assert response.status_code == 200
     assert b"could not be verified" in response.data
@@ -87,7 +87,7 @@ def test_wrong_self_link_code_does_not_change_mapping(app, login, form_post):
 def test_admin_can_link_existing_voter_then_approve_and_revoke_election(app, client, login, form_post):
     target = voter_id(app, "demo-voter3")
     page = f"/admin/voters/{target}"
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     assert b"Manage voters" in client.get("/admin/").data
     assert b"demo-voter3" in client.get("/admin/voters").data
     response = form_post(page, action=page + "/card", data=card_data(), follow_redirects=True)
@@ -98,14 +98,14 @@ def test_admin_can_link_existing_voter_then_approve_and_revoke_election(app, cli
         approval = db.session.get(VoterElectionApproval, (target, 1))
         assert approval.approved and approval.reviewed_by == account("demo-admin").id
     client.post("/logout")
-    login("demo-voter3", "DEMO-ONLY-voter3")
+    login("demo-voter3", "TEST-ONLY-long-voter3-pass")
     assert client.get("/voter/elections/1").status_code == 200
     client.post("/logout")
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     response = form_post(page, action=page + "/eligibility", data={"action": "revoke", "election_id": "1"}, follow_redirects=True)
     assert b"Eligibility revoked." in response.data
     client.post("/logout")
-    login("demo-voter3", "DEMO-ONLY-voter3")
+    login("demo-voter3", "TEST-ONLY-long-voter3-pass")
     assert client.get("/voter/elections/1").status_code == 403
     with app.app_context():
         assert audit.verify_chain().ok
@@ -122,11 +122,11 @@ def test_admin_can_make_prelinked_ineligible_voter_eligible_for_only_one_electio
         db.session.add(other)
         db.session.commit()
         other_id = other.id
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     page = f"/admin/voters/{target}"
     assert form_post(page, action=page + "/eligibility", data={"action": "approve", "election_id": "1"}).status_code == 302
     client.post("/logout")
-    login("demo-voter2", "DEMO-ONLY-voter2")
+    login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     assert client.get("/voter/elections/1").status_code == 200
     assert client.get(f"/voter/elections/{other_id}").status_code == 403
     assert client.post("/voter/elections/1", data={"candidate_id": "1"}, follow_redirects=True).status_code == 200
@@ -135,11 +135,11 @@ def test_admin_can_make_prelinked_ineligible_voter_eligible_for_only_one_electio
 def test_newly_registered_voter_can_vote_after_admin_review(app, client, login, submit_registration, form_post):
     assert submit_registration(data=registration_data()).status_code == 302
     target = voter_id(app, "new-card-voter")
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     page = f"/admin/voters/{target}"
     form_post(page, action=page + "/eligibility", data={"action": "approve", "election_id": "1"})
     client.post("/logout")
-    login("new-card-voter", "test-only-pass")
+    login("new-card-voter", "test-only-registration-pass")
     assert client.get("/voter/elections/1").status_code == 200
     response = client.post("/voter/elections/1", data={"candidate_id": "1"}, follow_redirects=True)
     assert b"Vote recorded" in response.data
@@ -178,11 +178,11 @@ def test_registry_state_changes_reject_missing_or_invalid_csrf(app, client, logi
         path, data = "/register", {**registration_data(), **card_data()}
         client.get(path)
     elif kind == "voter_link":
-        login("demo-voter3", "DEMO-ONLY-voter3")
+        login("demo-voter3", "TEST-ONLY-long-voter3-pass")
         path, data = "/voter/card", card_data()
         client.get(path)
     else:
-        login("demo-admin", "DEMO-ONLY-admin")
+        login("demo-admin", "TEST-ONLY-long-admin-pass")
         target = voter_id(app, "demo-voter3" if kind == "admin_link" else "demo-voter2")
         client.get(f"/admin/voters/{target}")
         path = f"/admin/voters/{target}/" + ("card" if kind == "admin_link" else "eligibility")
@@ -208,7 +208,7 @@ def test_csrf_token_from_another_browser_is_rejected(app, client):
 @pytest.mark.parametrize("action,election_id", [("true", "1"), ("approve", "not-an-id"), ("approve", "99999")])
 def test_invalid_admin_review_is_rejected_without_grant(app, client, login, form_post, action, election_id):
     target = voter_id(app)
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     page = f"/admin/voters/{target}"
     response = form_post(page, action=page + "/eligibility", data={"action": action, "election_id": election_id}, follow_redirects=True)
     assert response.status_code == 200
@@ -222,7 +222,7 @@ def test_admin_cannot_approve_inactive_elector_through_form(app, login, form_pos
     with app.app_context():
         db.session.get(SyntheticElector, "DEMO-ELECTOR-002").active = False
         db.session.commit()
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     page = f"/admin/voters/{target}"
     response = form_post(page, action=page + "/eligibility", data={"action": "approve", "election_id": "1"}, follow_redirects=True)
     assert b"cannot be approved" in response.data
@@ -233,9 +233,9 @@ def test_admin_cannot_approve_inactive_elector_through_form(app, login, form_pos
 @pytest.mark.parametrize("kind", ["register", "voter_link", "admin_link", "admin_approve"])
 def test_registry_outage_rolls_back_form_without_exposing_errors(app, client, login, form_post, submit_registration, kind):
     if kind == "voter_link":
-        login("demo-voter3", "DEMO-ONLY-voter3")
+        login("demo-voter3", "TEST-ONLY-long-voter3-pass")
     elif kind.startswith("admin"):
-        login("demo-admin", "DEMO-ONLY-admin")
+        login("demo-admin", "TEST-ONLY-long-admin-pass")
     with app.app_context():
         with db.engines["registry"].begin() as connection:
             connection.exec_driver_sql("DROP TABLE synthetic_elector")
@@ -281,6 +281,6 @@ def test_registration_commit_failure_rolls_back_link_and_audit(app, submit_regis
 
 def test_admin_detail_does_not_accept_admin_as_voter_target(app, client, login):
     target = voter_id(app, "demo-admin")
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     assert client.get(f"/admin/voters/{target}").status_code == 404
     assert client.get("/admin/voters/99999").status_code == 404

@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..extensions import db
 from ..models import User
-from ..services import audit, mfa
+from ..services import audit, mfa, passwords
 from ..services.forms import protected_form
 from ..services.registry import RegistryValidationError, link_voter_card
 
@@ -45,6 +45,9 @@ def login():
         password = request.form.get("password", "")
         user = db.session.scalar(db.select(User).where(User.username == username))
         if user is not None and user.check_password(password):
+            # Password policy — Assess only verified input; a stored salted hash
+            # cannot tell us whether the user's existing password is weak.
+            passwords.assess_password(user, password)
             session.clear()
             if mfa.requires_mfa(user):
                 # SEC03: the password alone does not log an admin in.
@@ -53,9 +56,7 @@ def login():
                 session["mfa_attempts"] = 0
                 audit.record("auth.password", actor=user, details={"mfa": "required"}, commit=True)
                 return redirect(url_for("auth.mfa_verify"))
-            session["user_id"] = user.id
-            audit.record("auth.login", actor=user, commit=True)
-            return redirect(url_for(f"{user.role}.dashboard"))
+            return _start_session(user)
         # SEC12: failed logins are logged with the username tried, never the password.
         audit.record("auth.login", "failure", actor=None, details={"username": username[:80]}, commit=True)
         flash("Invalid username or password.", "danger")
@@ -71,14 +72,61 @@ def _pending_user():
     return db.session.get(User, user_id)
 
 
-def _finish_login(user):
-    # New session after MFA, so nothing from the pending login is carried over.
+def _start_session(user, *, mfa_verified=False):
+    # Password policy — A weak credential authenticates only far enough to
+    # replace it. The application-wide guard blocks all operational routes.
     session.clear()
     session["user_id"] = user.id
-    session["mfa_verified"] = True
-    audit.record("auth.login", actor=user, details={"mfa": True})
+    session["credential_version"] = passwords.credential_digest(user)
+    if mfa_verified:
+        session["mfa_verified"] = True
+    audit.record("auth.login", actor=user, details={"mfa": True} if mfa_verified else None)
     db.session.commit()
+    if passwords.needs_password_change(user):
+        return redirect(url_for("auth.change_password"))
     return redirect(url_for(f"{user.role}.dashboard"))
+
+
+def _finish_login(user):
+    # SEC03 — Complete MFA before even a required password-change session.
+    return _start_session(user, mfa_verified=True)
+
+
+@bp.route("/password", methods=["GET", "POST"])
+@protected_form
+def change_password():
+    if g.user is None:
+        return redirect(url_for("auth.login"))
+    if request.method == "POST":
+        current = request.form.get("current_password", "")
+        new = request.form.get("new_password", "")
+        confirmation = request.form.get("confirm_password", "")
+        # Password policy — Require the current credential and a session CSRF
+        # token; never let a submitted user ID select whose password is changed.
+        if not g.user.check_password(current):
+            flash("The current password is incorrect.", "danger")
+        elif new != confirmation:
+            flash("Passwords do not match.", "danger")
+        elif errors := passwords.password_errors(new, g.user.username):
+            for error in errors:
+                flash(error, "danger")
+        elif g.user.check_password(new):
+            flash("Choose a password different from your current password.", "danger")
+        else:
+            try:
+                g.user.set_password(new)
+                passwords.assess_password(g.user, new)
+                audit.record("auth.password_change", actor=g.user, target_type="user", target_id=g.user.id)
+                db.session.commit()
+            except SQLAlchemyError:
+                db.session.rollback()
+                abort(503, description="Your password could not be updated. Please try again later.")
+            # Password policy — Old sessions are bound to the previous hash and
+            # will be rejected. Reauthenticate, including admin MFA, after update.
+            session.clear()
+            flash("Password updated. Please log in with your new password.", "success")
+            return redirect(url_for("auth.login"))
+    return render_template("auth/change_password.html", required=passwords.needs_password_change(g.user))
 
 
 def _wrong_code(user, stage):
@@ -146,6 +194,9 @@ def register():
             flash("Passwords do not match.", "danger")
         elif db.session.scalar(db.select(User).where(User.username == username)) is not None:
             flash("That username is already in use.", "danger")
+        elif errors := passwords.password_errors(password, username):
+            for error in errors:
+                flash(error, "danger")
         else:
             # SEC-01 — Verified registration: create the account and link only
             # after checking the synthetic card's separate hashed credential.
@@ -155,6 +206,7 @@ def register():
             db.session.add(user)
             try:
                 db.session.flush()
+                passwords.assess_password(user, password)
                 link_voter_card(user, user, request.form.get("elector_reference", ""),
                                 request.form.get("verification_code", ""))
                 audit.record("auth.register", actor=user, target_type="user", target_id=user.id)

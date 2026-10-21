@@ -7,7 +7,7 @@ from evp.extensions import db
 from evp.models import AuditLog, Election, Vote
 from evp.services import audit
 
-ADMIN = ("demo-admin", "DEMO-ONLY-admin")
+ADMIN = ("demo-admin", "TEST-ONLY-long-admin-pass")
 
 
 def _entries(app, action=None):
@@ -62,8 +62,8 @@ def test_registration_is_logged_without_password(app, client, submit_registratio
 
 
 @pytest.mark.parametrize("account,path", [
-    (("demo-voter1", "DEMO-ONLY-voter1"), "/admin/"),
-    (("demo-voter1", "DEMO-ONLY-voter1"), "/admin/elections/1/results"),
+    (("demo-voter1", "TEST-ONLY-long-voter1-pass"), "/admin/"),
+    (("demo-voter1", "TEST-ONLY-long-voter1-pass"), "/admin/elections/1/results"),
     (ADMIN, "/voter/"),
 ])
 def test_access_denied_is_logged(app, client, login, account, path):
@@ -127,7 +127,7 @@ def test_voting_writes_no_ballot_choice_to_the_audit_log(app, client, login, gra
     client.post("/voter/elections/1", data={"candidate_id": "2"})
     # SEC-01 — Preserve SEC12's two-vote scenario using trusted test provisioning.
     grant_eligibility("demo-voter2")
-    login("demo-voter2", "DEMO-ONLY-voter2")
+    login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     client.post("/voter/elections/1", data={"candidate_id": "3"})
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 2

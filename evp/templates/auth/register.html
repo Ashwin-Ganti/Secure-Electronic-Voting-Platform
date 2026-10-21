@@ -11,9 +11,11 @@
   <div class="mb-3"><label class="form-label" for="username">Username</label>
     <input class="form-control" id="username" name="username" autocomplete="username" maxlength="80" required value="{{ request.form.get('username', '') }}"></div>
   <div class="mb-3"><label class="form-label" for="password">Password</label>
-    <input class="form-control" id="password" name="password" type="password" autocomplete="new-password" required></div>
+    <input class="form-control" id="password" name="password" type="password" autocomplete="new-password"
+           aria-describedby="password-help" required></div>
   <div class="mb-3"><label class="form-label" for="confirm_password">Confirm password</label>
     <input class="form-control" id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required></div>
+  {% include '_password_policy.html' %}
   {% include '_card_fields.html' %}
   <button class="btn btn-primary">Create voter account</button>
 </form>

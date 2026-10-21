@@ -29,7 +29,7 @@ def test_eligible_voter_can_view_and_submit_ballot(app, client, login):
 @pytest.mark.parametrize("method", ["GET", "POST"])
 def test_denied_voter_never_receives_ballot_or_records_vote(app, client, login, username, message, method):
     # Both accounts authenticate successfully; authority independently denies access.
-    assert b"Voter dashboard" in login(username, "DEMO-ONLY-" + username.removeprefix("demo-")).data
+    assert b"Voter dashboard" in login(username, "TEST-ONLY-long-" + username.removeprefix("demo-") + "-pass").data
     response = client.open("/voter/elections/1", method=method, data={"candidate_id": "1"})
     assert response.status_code == 403
     assert message in response.data

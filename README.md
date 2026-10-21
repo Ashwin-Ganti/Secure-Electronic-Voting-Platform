@@ -59,6 +59,8 @@ No Bootstrap JavaScript is needed.
 │   ├── services/eligibility.py # SEC-01 server-side eligibility decisions
 │   ├── services/registry.py   # SEC-01 verified card links and admin approvals
 │   ├── services/forms.py      # CSRF tokens for the new SEC-01 forms
+│   ├── services/passwords.py  # Password policy and credential assessments
+│   ├── data/                  # Licensed offline common-password list
 │   ├── services/audit.py      # SEC12 tamper-evident audit log
 │   ├── services/mfa.py        # SEC03 authenticator codes for admins
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
@@ -124,6 +126,10 @@ Use these **DEMO-ONLY** accounts:
 | Voter | `demo-voter1` | `DEMO-ONLY-voter1` |
 | Voter | `demo-voter2` | `DEMO-ONLY-voter2` |
 | Voter | `demo-voter3` | `DEMO-ONLY-voter3` |
+
+These public starter passwords require replacement after authentication. Admins
+complete MFA first. Choose your own compliant password, then log in again;
+future logins use that new password. See **Password policy and required updates**.
 
 The example election has Alex Example, Blair Example, and Casey Example.
 For this election, `demo-voter1` is eligible, `demo-voter2` is ineligible, and
@@ -343,6 +349,68 @@ Public password strings in the seeding code are intentionally demo-only.
 Since SEC03, `demo-admin` also needs an authenticator app. The first admin
 login shows a QR code to scan; see the SEC03 section below.
 
+## Password policy and required updates
+
+This implements password-policy controls aligned with current
+[NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) and
+[OWASP authentication guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html).
+It does not claim full NIST authentication-system compliance.
+
+- Use **15–128 characters** for both voters and admins. Spaces, Unicode and
+  passphrases are allowed. New hashes use NFC-normalized Unicode; the length
+  check counts normalized Unicode code points. Passwords are never trimmed or
+  silently truncated. Paste and password managers work normally.
+- No mandatory uppercase/digit/symbol combinations or routine password expiry.
+- Reject common passwords using a bundled, offline list of 19,640 entries, plus
+  expected account/service-name candidates and the public `DEMO-ONLY-` pattern.
+  The list is redistributed from Django 5.2.7 with its BSD license and provenance
+  in `evp/data/README.md`. Django is not added as a dependency. This finite list
+  is not a comprehensive or continuously updated breach database.
+- Registration enforces the policy on the server before creating an account or
+  card link. Existing salted hashes are not decrypted or scanned for strength:
+  only a correctly entered password can be assessed at login.
+- Admins still complete MFA before reaching either their dashboard or the
+  required update form. A weak authenticated password permits only **Update
+  password** (`/password`), logout and static assets. Direct dashboard, card,
+  admin and ballot GET/POST requests cannot bypass the update requirement.
+- The update form requires the current password, a compliant different new
+  password, confirmation and a browser-session CSRF token. Successful updates
+  record `auth.password_change` using the existing audit service, without any
+  password or hash in the audit entry. Storage continues using Werkzeug's
+  salted scrypt hash. No password is sent to an external checking service.
+- After updating, log in again (including MFA for admins). Sessions issued for
+  the previous stored password hash are rejected on their next request. Sessions
+  created before this feature also require one fresh login for assessment.
+- Compliant users can voluntarily select **Update password** from navigation.
+  There is no password recovery flow or password-history database in this scope.
+
+`PasswordPolicyAssessment` is a new application-database table with the user ID,
+policy version, compliance decision and a digest identifying the assessed stored
+hash. The digest is not a hash of the plaintext password and is not used to
+authenticate passwords. A matching assessment is required for operational access.
+Existing `User` columns and all voter/card/election decisions are preserved.
+
+For an existing installation, run `init-db` before serving the new code, then
+`seed-demo` if demo data is needed. Normal Compose startup does this automatically:
+
+```bash
+python -m flask --app evp init-db
+python -m flask --app evp seed-demo
+```
+
+No database reset is needed. The seed command preserves changed passwords and
+does not remove MFA credentials. The documented starter passwords work only
+until you replace them; public demo passwords are deliberately noncompliant.
+
+Manual check: log in with an unchanged seeded voter credential, observe the
+required update, try a short/common replacement, then choose your own compliant
+passphrase. Log in with the new password and confirm normal eligibility checks
+still apply. Repeat with an admin and confirm MFA precedes the update. Tests in
+`tests/test_password_policy.py` cover these flows, Unicode handling, direct-request
+attempts, CSRF, rollback, secret-free auditing and previous-session rejection.
+Other regression tests use compliant TEST-ONLY passwords in isolated databases;
+the policy tests explicitly exercise legacy weak and public demo credentials.
+
 ## Run the application
 
 For local Python, with `SSSA3` active:
@@ -416,6 +484,7 @@ deleting, election deletion, or general account editing/deletion screens.
 | ElectionEligibility | SEC-01 registry database: elector reference, application election ID, eligibility flag, reason; unique elector/election pair |
 | ElectorVerificationCredential | SEC-01 registry database: elector reference and salted verification-code hash |
 | VoterElectionApproval | SEC-01 application database: voter/election key, current card reference, approved flag, reviewing admin and review time |
+| PasswordPolicyAssessment | Application database: user key, assessed credential digest, policy version and compliance flag |
 
 Only authenticated voters with a current authoritative eligibility grant and
 administrator approval for their linked card and selected election can
@@ -438,6 +507,7 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | GET | `/` | Redirect to login or the user's dashboard |
 | GET, POST | `/login` | Provisional login |
 | GET, POST | `/register` | Create a voter account with a verified synthetic card link |
+| GET, POST | `/password` | Required or voluntary authenticated password update |
 | GET, POST | `/mfa` | SEC03 admin verification code after the password |
 | GET, POST | `/mfa/setup` | SEC03 first-time authenticator setup (QR code) |
 | POST | `/logout` | Logout |
@@ -814,6 +884,7 @@ entry can be detected.
 | Action | When |
 | --- | --- |
 | `auth.login` | Every login attempt. Failures store the username tried, never the password. |
+| `auth.password_change` | Successful password replacement, without old/new passwords or hashes |
 | `auth.logout`, `auth.register` | Logout and new voter accounts |
 | `access.denied` | A user opens or posts to a page outside their role |
 | `election.create`, `candidate.create` | Admin creates an election or candidate |
@@ -905,7 +976,7 @@ This modifies demo data permanently. Reset the demo database afterwards
 - Election status and candidate management are deliberately permissive.
 - There are no schema migrations yet.
 
-Intentionally deferred controls include password policies and recovery,
+Intentionally deferred controls include password recovery,
 lockout, rate limiting, advanced session management and RBAC, CSRF protection,
 security headers, security monitoring, ballot secrecy/anonymity,
 encrypted ballots or storage, vote signatures, cryptographic integrity,

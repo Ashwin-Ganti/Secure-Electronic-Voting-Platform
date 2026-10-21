@@ -2,6 +2,7 @@ import re
 
 import pyotp
 import pytest
+from werkzeug.security import generate_password_hash
 
 from evp import create_app
 from evp.cli import DEMO_CARD_CODES, seed_demo_data
@@ -12,8 +13,17 @@ from evp.models import (
 from evp.services.registry import review_voter_eligibility
 
 
+@pytest.fixture(scope="session")
+def test_account_hashes():
+    # Password policy — Legacy regression scenarios use compliant TEST-ONLY
+    # credentials. Dedicated policy tests explicitly restore weak/demo passwords.
+    # Hash once to avoid repeating expensive scrypt work for isolated databases.
+    return {f"demo-{name}": generate_password_hash(f"TEST-ONLY-long-{name}-pass")
+            for name in ("admin", "voter1", "voter2", "voter3")}
+
+
 @pytest.fixture
-def app(tmp_path):
+def app(tmp_path, test_account_hashes):
     app = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
                       "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'test.sqlite'}",
                       # SEC-01 — Isolate the authority as well as the application DB.
@@ -23,6 +33,10 @@ def app(tmp_path):
     with app.app_context():
         db.create_all()
         seed_demo_data()
+        for username, encoded in test_account_hashes.items():
+            user = db.session.scalar(db.select(User).where(User.username == username))
+            user.password_hash = encoded
+        db.session.commit()
     yield app
     with app.app_context():
         db.session.remove()
@@ -75,7 +89,7 @@ def complete_mfa(app, client, username):
 
 @pytest.fixture
 def login(app, client):
-    def do_login(username="demo-voter1", password="DEMO-ONLY-voter1"):
+    def do_login(username="demo-voter1", password="TEST-ONLY-long-voter1-pass"):
         response = client.post("/login", data={"username": username, "password": password}, follow_redirects=True)
         if response.request.path in ("/mfa", "/mfa/setup"):
             response = complete_mfa(app, client, username)

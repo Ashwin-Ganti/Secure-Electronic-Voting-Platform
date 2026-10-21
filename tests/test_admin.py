@@ -3,7 +3,7 @@ from evp.models import Candidate, Election
 
 
 def test_admin_full_workflow(app, client, login):
-    assert b"Admin dashboard" in login("demo-admin", "DEMO-ONLY-admin").data
+    assert b"Admin dashboard" in login("demo-admin", "TEST-ONLY-long-admin-pass").data
     assert client.get("/admin/elections/new").status_code == 200
     response = client.post("/admin/elections/new", data={"title": "Class election", "description": "Choose a rep"}, follow_redirects=True)
     assert b"Election created" in response.data
@@ -30,7 +30,7 @@ def test_admin_full_workflow(app, client, login):
 
 
 def test_empty_forms_and_invalid_status(app, client, login):
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     assert b"Enter an election title" in client.post("/admin/elections/new", data={"title": " "}).data
     assert b"Enter a candidate name" in client.post("/admin/elections/1/candidates/new", data={"name": ""}).data
     assert b"Choose a valid election status" in client.post("/admin/elections/1/status", data={"status": "invalid"}, follow_redirects=True).data
@@ -39,7 +39,7 @@ def test_empty_forms_and_invalid_status(app, client, login):
 
 
 def test_cannot_open_empty_election(app, client, login):
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     client.post("/admin/elections/new", data={"title": "Empty election"})
     with app.app_context():
         election_id = db.session.scalar(db.select(Election).where(Election.title == "Empty election")).id

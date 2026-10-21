@@ -21,8 +21,8 @@ def test_models_relationships_and_persistence(app):
         assert vote.user.votes[0].id == vote.id
         assert vote.candidate.votes[0].id == vote.id
         assert vote.created_at is not None
-        assert vote.user.password_hash != "DEMO-ONLY-voter1"
-        assert vote.user.check_password("DEMO-ONLY-voter1")
+        assert vote.user.password_hash != "TEST-ONLY-long-voter1-pass"
+        assert vote.user.check_password("TEST-ONLY-long-voter1-pass")
     # A second application instance verifies data survived beyond the original session.
     second = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
                          "SQLALCHEMY_DATABASE_URI": app.config["SQLALCHEMY_DATABASE_URI"],

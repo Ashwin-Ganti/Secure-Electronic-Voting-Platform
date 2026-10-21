@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from unicodedata import normalize
 
 from sqlalchemy import DDL, event
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -25,10 +26,29 @@ class User(db.Model):
     registry_link = db.relationship("VoterRegistryLink", back_populates="user", uselist=False)
 
     def set_password(self, password):
-        self.password_hash = generate_password_hash(password)
+        # Password policy — Canonically equivalent Unicode passphrases should
+        # authenticate consistently. Werkzeug still supplies salted scrypt.
+        self.password_hash = generate_password_hash(normalize("NFC", password))
 
     def check_password(self, password):
-        return check_password_hash(self.password_hash, password)
+        normalized = normalize("NFC", password)
+        if check_password_hash(self.password_hash, normalized):
+            return True
+        # Password policy — Preserve access to pre-policy Unicode credentials
+        # until their owner can authenticate and replace them through the form.
+        return normalized != password and check_password_hash(self.password_hash, password)
+
+
+# Password policy — Hashes do not reveal password length or weakness. Record an
+# assessment only after checking the entered password, bound to that credential
+# and policy version. A separate table preserves existing User rows on upgrade.
+class PasswordPolicyAssessment(db.Model):
+    __tablename__ = "password_policy_assessment"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    credential_digest = db.Column(db.String(64), nullable=False)
+    policy_version = db.Column(db.Integer, nullable=False)
+    compliant = db.Column(db.Boolean, nullable=False, default=False)
 
 
 # SEC-01 — Account-to-authority mapping: keep this in the application database

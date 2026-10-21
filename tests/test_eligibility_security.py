@@ -29,7 +29,7 @@ def _assert_denied_without_ballot(app, response, status=403):
 @pytest.mark.parametrize("method", ["GET", "POST"])
 @pytest.mark.parametrize("channel", ["query", "form", "cookie"])
 def test_client_eligibility_claims_cannot_grant_ballot_access(app, client, login, username, method, channel):
-    login(username, "DEMO-ONLY-" + username.removeprefix("demo-"))
+    login(username, "TEST-ONLY-long-" + username.removeprefix("demo-") + "-pass")
     with app.app_context():
         eligible_user_id = db.session.scalar(db.select(User.id).where(User.username == "demo-voter1"))
     claims = {
@@ -118,7 +118,7 @@ def test_voter_can_be_ineligible_for_sample_but_eligible_for_another_election(ap
         db.session.commit()
         other_id, option_id = other.id, option.id
     grant_eligibility("demo-voter2", other_id)
-    login("demo-voter2", "DEMO-ONLY-voter2")
+    login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     _assert_denied_without_ballot(app, client.get("/voter/elections/1"))
     assert client.get(f"/voter/elections/{other_id}").status_code == 200
     response = client.post(f"/voter/elections/{other_id}", data={"candidate_id": str(option_id)}, follow_redirects=True)
