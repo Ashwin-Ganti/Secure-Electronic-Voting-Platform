@@ -20,12 +20,28 @@ class User(db.Model):
 
     elections = db.relationship("Election", back_populates="creator")
     votes = db.relationship("Vote", back_populates="user")
+    # SEC-01 — A stored account link identifies which synthetic elector to query;
+    # it is not an eligibility decision or proof of real-world identity.
+    registry_link = db.relationship("VoterRegistryLink", back_populates="user", uselist=False)
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
 
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
+
+
+# SEC-01 — Account-to-authority mapping: keep this in the application database
+# without adding columns to existing User rows. A reference alone grants no vote.
+class VoterRegistryLink(db.Model):
+    __tablename__ = "voter_registry_link"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    # Cross-database foreign keys are unavailable; the eligibility service must
+    # independently confirm this reference exists in citizen_registry.sqlite.
+    elector_reference = db.Column(db.String(80), unique=True, nullable=False)
+
+    user = db.relationship("User", back_populates="registry_link")
 
 
 class Election(db.Model):

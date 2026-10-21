@@ -1,7 +1,10 @@
 import click
 
 from .extensions import db
-from .models import Candidate, Election, ElectionEligibility, MfaCredential, SyntheticElector, User
+from .models import (
+    Candidate, Election, ElectionEligibility, MfaCredential, SyntheticElector,
+    User, VoterRegistryLink,
+)
 from .services import audit
 
 # Clearly fake local demonstration credentials; never use for real accounts.
@@ -13,12 +16,20 @@ DEMO_ACCOUNTS = (
 DEMO_ELECTION_TITLE = "Demo: Student Representative"
 
 # SEC-01 — Fake registry scenarios, not account credentials or real citizen data.
-# Account-to-elector mappings and ballot enforcement arrive in later checkpoints.
+# Mappings are provisioned below; ballot enforcement arrives in checkpoint 3.
 DEMO_ELECTORS = (
     ("DEMO-ELECTOR-001", True, True, True, "Synthetic sample-election eligibility"),
     ("DEMO-ELECTOR-002", True, True, False, "Not eligible for the synthetic sample election"),
     ("DEMO-ELECTOR-003", False, True, True, "Inactive synthetic elector; activity must be checked separately"),
 )
+
+
+# SEC-01 — Explicit simulated account links, never inferred from a login cookie,
+# client eligibility flag, or a coincidentally matching account/elector ID.
+DEMO_VOTER_LINKS = {
+    "demo-voter1": "DEMO-ELECTOR-001",
+    "demo-voter2": "DEMO-ELECTOR-002",
+}
 
 
 def seed_demo_registry(election_id):
@@ -59,6 +70,12 @@ def seed_demo_data():
         for order, name in enumerate(("Alex Example", "Blair Example", "Casey Example"), 1):
             db.session.add(Candidate(election=election, name=name,
                                     description="Fictional demonstration candidate.", display_order=order))
+    # SEC-01 — Seed only missing demo mappings; repeated startup must not undo
+    # a server-side reassignment. Ordinary self-registration grants no mapping.
+    for username, reference in DEMO_VOTER_LINKS.items():
+        voter = db.session.scalar(db.select(User).where(User.username == username))
+        if voter.role == "voter" and db.session.get(VoterRegistryLink, voter.id) is None:
+            db.session.add(VoterRegistryLink(user=voter, elector_reference=reference))
     db.session.commit()
     # SEC-01 — Use the persisted sample election's actual ID, never assume ID 1.
     # Seed only registry data here; this checkpoint does not gate voter routes.
