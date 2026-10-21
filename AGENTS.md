@@ -74,3 +74,12 @@ Normal `down` and `down -v` preserve the host database. For an explicitly reques
 Docker data reset, stop the app, run `docker compose run --rm web python -m flask
 --app evp init-db --reset`, confirm the prompt, and restart to seed demo data.
 Keep Docker changes scoped to local development, not production or SEC-XX work.
+
+## Continuous integration
+
+GitHub Actions workflow .github/workflows/tests.yml runs the entire tests/ folder
+on pushes, pull requests, merge-group checks, and manual dispatch using Python
+3.14. Add feature tests as tests/test_*.py with test_* functions; discovery is
+automatic. Keep the Pytest job name stable because maintainers may configure it
+as a required merge check. See README.md for manual GitHub setup. Existing Git
+and repository-settings restrictions still apply.

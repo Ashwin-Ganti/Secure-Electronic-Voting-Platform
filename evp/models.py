@@ -84,6 +84,22 @@ class VotePreference(db.Model):
 
 
 
+# SEC03: authenticator app (TOTP) secret for an admin. Kept in its own table so the
+# existing user table does not need a migration.
+class MfaCredential(db.Model):
+    __tablename__ = "mfa_credential"
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), unique=True, nullable=False)
+    secret = db.Column(db.String(32), nullable=False)
+    # False until the admin proves the app is set up by entering a correct code.
+    confirmed = db.Column(db.Boolean, nullable=False, default=False)
+    # Time step of the last accepted code, so the same code cannot be used twice.
+    last_used_step = db.Column(db.Integer, nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user = db.relationship("User")
+
+
 # SEC12: audit log. Each entry stores an HMAC of its own data plus the previous entry's
 # hash, so editing or deleting any entry breaks the chain (see services/audit.py).
 class AuditLog(db.Model):
