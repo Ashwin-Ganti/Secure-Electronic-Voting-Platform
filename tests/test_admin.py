@@ -2,7 +2,7 @@ from evp.extensions import db
 from evp.models import Candidate, Election
 
 
-def test_admin_full_workflow(app, client, login):
+def test_admin_full_workflow(app, client, login, change_status):
     assert b"Admin dashboard" in login("demo-admin", "DEMO-ONLY-admin").data
     assert client.get("/admin/elections/new").status_code == 200
     response = client.post("/admin/elections/new", data={"title": "Class election", "description": "Choose a rep"}, follow_redirects=True)
@@ -17,7 +17,8 @@ def test_admin_full_workflow(app, client, login):
     response = client.post(base + "/candidates/new", data={"name": "Dana Demo", "description": "Example"}, follow_redirects=True)
     assert b"Candidate added" in response.data
     for status in ("open", "closed", "draft", "open"):
-        response = client.post(base + "/status", data={"status": status}, follow_redirects=True)
+        # SEC13: status changes are requested by one admin and approved by another.
+        response = change_status(election_id, status)
         assert f"Election status changed to {status}".encode() in response.data
         with app.app_context():
             assert db.session.get(Election, election_id).status == status
