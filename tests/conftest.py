@@ -10,6 +10,9 @@ from evp.models import MfaCredential, User
 @pytest.fixture
 def app(tmp_path):
     app = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
+                      "BALLOT_INTEGRITY_KEY": "11" * 32,
+                      "BALLOT_INTEGRITY_KEY_ID": "v1",
+                      "BALLOT_INTEGRITY_VERIFICATION_KEYS": None,
                       "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'test.sqlite'}"})
     with app.app_context():
         db.create_all()

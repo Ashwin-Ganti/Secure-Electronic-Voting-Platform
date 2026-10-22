@@ -1,4 +1,4 @@
-"""SEC08 authentication primitives; not yet connected to ballot acceptance/tally.
+"""SEC08 authentication primitives used by reviewed acceptance; tally gate pending.
 
 A MAC authenticates server-issued data, not voter intent. Verification here does
 not consume nonces or authorize storage: those require the acceptance transaction.

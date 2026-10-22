@@ -350,12 +350,14 @@ not perform real-world identity or voter-eligibility verification.
    log in as either existing demo voter.
 3. View the voter dashboard listing currently open elections.
 4. Open an election and read its candidate descriptions.
-5. Rank every candidate from 1 to N, using each rank once, and submit the ballot.
-6. Receive the confirmation page and return to the dashboard.
+5. Rank every candidate from 1 to N, using each rank once, and select **Review ballot**.
+6. Check the reviewed order, then select **Confirm vote** within five minutes.
+7. Receive the confirmation page and return to the dashboard.
 
-The dashboard marks elections already voted in. A simple application-level
-check rejects a second sequential submission. This is ordinary baseline
-business logic, not a concurrency-safe duplicate-voting security control.
+The dashboard marks elections already voted in. SEC08 acceptance uses a server-side
+current review, atomic nonce consumption and a unique voter/election evidence
+constraint. SQLite write transactions serialize acceptance and admin writes; a
+failed transaction cannot leave an accepted ballot or consumed review behind.
 
 ## Administrator workflow
 
@@ -382,6 +384,8 @@ deleting, election deletion, or account-management screens.
 | Candidate | ID, election, name, description, display order; recorded votes |
 | Vote | ID, voter, election, first-choice candidate (retained for compatibility), creation time; ordered preferences |
 | VotePreference | ID, ballot, candidate, rank; unique candidate and rank per ballot |
+| BallotReview | SEC08: one current review per voter/election; nonce and payload digests, binding, expiry, consumption |
+| BallotIntegrity | SEC08: accepted ballot evidence; authenticated payload/tag, key/version and unique voter/election/nonce |
 | AuditLog | SEC12: sequence, time, actor, action, outcome, target, details, source IP, previous hash, entry hash |
 | AuditChainHead | SEC12: single row with the latest sequence, latest hash and its MAC |
 | MfaCredential | SEC03: user, authenticator secret, confirmed flag, last used time step |
@@ -415,8 +419,10 @@ be inferred. No reset is required.
 
 Vote records directly link voter identities to their selections. This is
 intentional for the baseline and must be revisited if ballot secrecy is selected
-as a future requirement. There is no database unique constraint on voter/election
-pairs and no concurrency or replay protection for the simple duplicate check.
+as a future requirement. The legacy `vote` table itself has no voter/election unique constraint. New SEC08
+acceptance requires a matching evidence row whose voter/election pair and nonce
+digest are unique, and serializes eligibility checks with acceptance. Raw unsigned
+service calls are rejected.
 
 ## Routes
 
@@ -436,7 +442,8 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | GET | `/admin/elections/<id>/results` | Results |
 | GET | `/admin/audit` | SEC12 audit log and integrity check |
 | GET | `/voter/` | Open elections dashboard |
-| GET, POST | `/voter/elections/<id>` | Candidate display and vote submission |
+| GET, POST | `/voter/elections/<id>` | Candidate display and authenticated ballot review |
+| POST | `/voter/elections/<id>/confirm` | Verify review and atomically accept ballot |
 | GET | `/voter/elections/<id>/confirmation` | Confirm recorded vote |
 
 Role-specific routes perform simple login/role checks. Missing resources return
@@ -674,7 +681,8 @@ This modifies demo data permanently. Reset the demo database afterwards
 - Advanced security controls have not yet been implemented.
 - The application is for local development/demonstration only.
 - It must not be treated as a production voting system.
-- The duplicate submission check does not prevent concurrent submissions.
+- SEC08 acceptance protects against replay/concurrent confirmation; the results
+  path does not yet verify stored integrity evidence.
 - Forms do not have CSRF protection at this stage.
 - Election status and candidate management are deliberately permissive.
 - There are no schema migrations yet.
@@ -687,47 +695,83 @@ tamper-evident records, anti-replay mechanisms, secure token architecture, and
 other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,
 including template escaping; they have not been deliberately disabled.
 
-## SEC08 ballot authentication foundation — issue #15
+## SEC08 reviewed ballot acceptance — issue #15
 
-The first SEC08 increment adds `evp/services/ballot_integrity.py` and unit tests.
-It provides versioned canonical JSON, purpose-separated HMAC-SHA256 for reviewed
-submissions and stored evidence, constant-time tag comparison, strict schemas,
-context/expiry checks and retained verification keys. **It is not yet connected to
-submission or results. Existing ballots do not acquire SEC08 protection from this
-increment, and AC1–AC4 are not complete end to end.** No schema changes/reset are
-required. Existing voting and audit functionality can run without a ballot key;
-using the new authentication service without a valid key fails closed.
+SEC08 now covers preparation and final acceptance. The UI requires **Review ballot**
+then **Confirm vote**. Preparing a review creates no accepted Vote. Its authenticated
+payload is rendered in rank order, bound to the voter, session, election and current
+candidate membership. A new review replaces the older server-side review for that
+voter/election, even if an old signed cookie is replayed. Confirmation accepts only
+the payload and tag, revalidates them and checks current eligibility/candidate state.
 
-Configure a new independent `BALLOT_INTEGRITY_KEY` as 64 lowercase hexadecimal
-characters (32 random bytes), plus `BALLOT_INTEGRITY_KEY_ID` (default `v1`). Generate
-locally and put the output only in your untracked `.env`:
+Confirmation atomically consumes the current nonce and writes Vote, ordered
+VotePreference rows and BallotIntegrity evidence. Evidence has unique voter/election
+and nonce-digest constraints. An unsigned direct `cast_vote` call is rejected. Errors
+roll back every accepted row and consumption together; a valid unexpired review can
+be retried after a failed storage transaction. SQLite write locking serializes these
+operations with other app writes, including election closure and candidate additions.
+Existing SQLite foreign-key enforcement is unchanged; this increment relies on
+explicit service checks and enforced unique constraints, not foreign keys alone.
+
+**Stored-ballot verification before tallying is not yet connected. AC1–AC4 are not
+complete end to end.** Current results still use the previous counting path. The next
+increment must gate first-choice totals, rounds, winners and draws on independently
+reconstructed and verified stored evidence. These changes do not implement ballot
+secrecy, voter signatures, encryption or end-to-end verifiable voting.
+
+### Setup and existing data
+
+Set an independent `BALLOT_INTEGRITY_KEY` as 64 lowercase hex characters (32 random
+bytes), with `BALLOT_INTEGRITY_KEY_ID` defaulting to `v1`. Generate locally and place
+only the output in the untracked `.env`:
 
 ```bash
 python -c "import secrets; print(secrets.token_hex(32))"
 ```
 
-Never reuse the Flask or audit key. Compose passes these settings at runtime;
-rebuild after source changes. Do not copy keys into source code or SQLite.
-`BALLOT_INTEGRITY_VERIFICATION_KEYS` optionally contains a JSON object mapping up
-to eight retained key IDs to old hex keys. New records always use the active key;
-old records can only verify while their key is retained. Duplicate JSON keys,
-conflicting active/retained IDs and malformed configuration are rejected without
-printing key material. Retain old verification keys during rotation and protect
-key backups separately from database backups. Never silently regenerate keys or
-re-sign records after failed verification.
+Never reuse Flask or audit secrets. Compose already passes the ballot settings at
+runtime; keys are not stored in SQLite or copied into the image. Missing/invalid
+key configuration returns an operational 503 for review/confirmation, never an
+accepted ballot. Up to eight retired verification keys may be configured through
+`BALLOT_INTEGRITY_VERIFICATION_KEYS`, a JSON object mapping IDs to old hex keys.
+Retain old verification keys through rotation; back them up separately from SQLite.
 
-Submission envelopes bind election, voter, a 256-bit session binding, candidate
-membership digest, ordered candidate IDs, random nonce, issuance and expiry. The
-maximum lifetime is five minutes, future issuance permits up to 30 seconds of
-clock skew, and expiry itself is exclusive. Canonical payloads are bounded to
-64 KiB and 1,000 candidates. Candidate membership digests bind election ID and
-candidate IDs; display order, names and descriptions are not part of membership.
-Storage evidence uses a distinct purpose/subkey and binds record ID, voter,
-election, first choice, ordered ranking, nonce digest and acceptance timestamp.
+Stop the app, back up the database, and initialize the two new additive tables:
 
-These primitives do not authorize acceptance or consume nonces. The next increment
-must add server-side review state, atomic one-use acceptance and independent
-candidate/eligibility validation; the following tally gate must reconstruct actual
-rows before verification. A valid HMAC proves server issuance, not voter intent,
-anonymity, encryption or protection from a compromised server/key holder. Neither
-plain checksums nor frontend validation provide equivalent authenticity.
+```bash
+python -m flask --app evp init-db
+```
+
+This creates `ballot_review` and `ballot_integrity`; no ALTER/reset or automatic
+re-signing is performed. Docker startup initializes them after rebuilding with
+`docker compose up --build`. Elections with existing unsigned ballots remain readable
+under the current legacy results path but cannot accept new protected ballots.
+Create a new election to demonstrate SEC08 submissions; do not certify old ballots
+by signing them retrospectively. Pending reviews are not votes and contain only
+nonce/payload digests, session binding, expiry and consumption state, not rankings.
+
+### Failure responses and bounds
+
+- Invalid/missing/modified/stale review: HTTP 400, generic explanation and a sanitized
+  `integrity.submission_rejected` audit event. No voter identity, source IP, ballot
+  choices, payload, tag or nonce is included in that event. Invalid unsigned ranking
+  input at preparation still displays the ordinary validation message.
+- Closed election, already accepted ballot or acceptance constraint conflict: HTTP
+  409 with no new accepted ballot.
+- Missing key or storage failure: HTTP 503 with no raw database error or false success.
+- Voter POST bodies are limited to 256 KiB before form parsing. The authentication
+  service additionally bounds canonical payloads to 64 KiB and 1,000 candidates.
+- Reviews expire at five minutes; up to 30 seconds of future clock skew is allowed.
+  Ranked choices are read from the verified payload, and review pages use no-store.
+
+The authentication primitives retain strict canonical JSON, purpose-separated
+HMAC-SHA256 subkeys for submission/storage, constant-time tag comparison and strict
+schema/version/key checks. Context comes from server state, not unsigned form values.
+A valid MAC proves application issuance, not human voter intent; a compromised
+browser before review, stolen session or compromised application key remains outside
+this guarantee. This feature does not replace general CSRF protection or HTTPS.
+
+Tests cover the new review/confirmation flow, valid-shape tampering, superseded
+reviews/old cookies, context changes, expiry, direct-call bypass, failed commits,
+evidence creation and concurrent confirmation. Existing regression helpers now
+perform both review and confirmation rather than bypassing the new gate.

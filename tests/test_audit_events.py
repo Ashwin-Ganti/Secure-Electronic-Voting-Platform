@@ -1,3 +1,4 @@
+from tests.ballot_helpers import post_ballot
 """SEC12 tests: security events from the app are written to the audit log."""
 import json
 
@@ -124,9 +125,9 @@ def test_rejected_status_changes_are_logged_as_failures(app, client, login):
 def test_voting_writes_no_ballot_choice_to_the_audit_log(app, client, login):
     """AC3: casting votes adds nothing that reveals what anyone voted for."""
     login()
-    client.post("/voter/elections/1", data={"rank_1": "2", "rank_2": "1", "rank_3": "3"})
+    post_ballot(client, "/voter/elections/1", data={"rank_1": "2", "rank_2": "1", "rank_3": "3"})
     login("demo-voter2", "DEMO-ONLY-voter2")
-    client.post("/voter/elections/1", data={"rank_1": "3", "rank_2": "2", "rank_3": "1"})
+    post_ballot(client, "/voter/elections/1", data={"rank_1": "3", "rank_2": "2", "rank_3": "1"})
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 2
         assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 6

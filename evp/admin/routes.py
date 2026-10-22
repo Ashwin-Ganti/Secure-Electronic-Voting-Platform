@@ -48,6 +48,13 @@ def manage_election(election_id):
 @role_required("admin")
 def create_candidate(election_id):
     election = db.get_or_404(Election, election_id)
+    if request.method == "POST":
+        # SEC08: serialize the candidate-freeze check with reviewed acceptance.
+        # A check made before acquiring the write lock could miss a concurrent vote.
+        db.session.execute(db.update(Election).where(Election.id == election_id)
+                           .values(status=Election.status)
+                           .execution_options(synchronize_session=False))
+        db.session.refresh(election)
     if election.votes:
         flash("Candidates cannot be added after voting has begun.", "danger")
         return redirect(url_for("admin.manage_election", election_id=election.id))

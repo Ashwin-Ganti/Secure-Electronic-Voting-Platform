@@ -1,7 +1,7 @@
 from evp import create_app
 from evp.extensions import db
 from evp.models import Candidate, Election, User, Vote
-from evp.services.voting import cast_vote
+from tests.ballot_helpers import cast_vote
 
 
 def test_models_relationships_and_persistence(app):

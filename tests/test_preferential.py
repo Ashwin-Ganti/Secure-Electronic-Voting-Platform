@@ -1,3 +1,4 @@
+from tests.ballot_helpers import post_ballot
 """Full preferential requirements: validation, transfers, ties and compatibility."""
 import re
 import sqlite3
@@ -8,7 +9,8 @@ from werkzeug.datastructures import MultiDict
 from evp import create_app
 from evp.extensions import db
 from evp.models import Candidate, Election, User, Vote, VotePreference
-from evp.services.voting import cast_vote, count_preferences, election_result
+from evp.services.voting import count_preferences, election_result
+from tests.ballot_helpers import cast_vote
 
 
 @pytest.mark.parametrize("form", [
@@ -25,7 +27,7 @@ from evp.services.voting import cast_vote, count_preferences, election_result
 ])
 def test_invalid_form_saves_nothing(app, client, login, form):
     login()
-    response = client.post("/voter/elections/1", data=form)
+    response = post_ballot(client, "/voter/elections/1", data=form)
     assert response.status_code == 200
     assert b"confirmation" not in response.data
     with app.app_context():
@@ -35,7 +37,7 @@ def test_invalid_form_saves_nothing(app, client, login, form):
 
 def test_ranking_persists_in_preference_order(app, client, login):
     login()
-    response = client.post("/voter/elections/1", data={"rank_1": "3", "rank_2": "1", "rank_3": "2"})
+    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "3", "rank_2": "1", "rank_3": "2"})
     assert response.status_code == 302
     with app.app_context():
         db.session.remove()
@@ -119,7 +121,7 @@ def test_no_votes_and_one_candidate():
 
 def test_candidates_frozen_after_first_ballot(app, client, login):
     login()
-    client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
+    post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     login("demo-admin", "DEMO-ONLY-admin")
     for status in ("open", "closed", "draft"):
         client.post("/admin/elections/1/status", data={"status": status})
@@ -136,7 +138,7 @@ def test_legacy_election_preserved_but_not_mixed(app, client, login):
         db.session.commit()
     login("demo-voter2", "DEMO-ONLY-voter2")
     assert b"legacy single-choice" in client.get("/voter/elections/1").data
-    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
+    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     assert b"legacy single-choice" in response.data
     login("demo-admin", "DEMO-ONLY-admin")
     response = client.get("/admin/elections/1/results")
@@ -225,11 +227,11 @@ def test_invalid_stored_preferences_stop_counting(app, client, login, damage):
 
 def test_tie_results_and_preserved_invalid_input(app, client, login):
     login()
-    response = client.post("/voter/elections/1", data={"rank_1": "3", "rank_2": "3", "rank_3": "1"})
+    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "3", "rank_2": "3", "rank_3": "1"})
     assert b'value="3" selected' in response.data
-    client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
+    post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     login("demo-voter2", "DEMO-ONLY-voter2")
-    client.post("/voter/elections/1", data={"rank_1": "2", "rank_2": "1", "rank_3": "3"})
+    post_ballot(client, "/voter/elections/1", data={"rank_1": "2", "rank_2": "1", "rank_3": "3"})
     login("demo-admin", "DEMO-ONLY-admin")
     response = client.get("/admin/elections/1/results")
     assert b"Round 2" in response.data
@@ -240,7 +242,7 @@ def test_tie_results_and_preserved_invalid_input(app, client, login):
 
 def test_partial_submission_preserves_entered_rank(client, login):
     login()
-    response = client.post("/voter/elections/1", data={"rank_1": "3"})
+    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "3"})
     assert b"Rank every candidate exactly once" in response.data
     assert b'value="3" selected' in response.data
 
@@ -303,10 +305,10 @@ def test_dynamic_candidate_count_full_workflow(app, client, login, candidate_cou
     form = {f"rank_{candidate_id}": str(rank) for rank, candidate_id in enumerate(ranking, 1)}
     invalid = dict(form)
     invalid[f"rank_{ranking[0]}"] = str(candidate_count + 1)
-    assert client.post(voter_url, data=invalid).status_code == 200
+    assert post_ballot(client, voter_url, data=invalid).status_code == 200
     with app.app_context():
         assert db.session.scalar(db.select(Vote).where(Vote.election_id == election_id)) is None
-    response = client.post(voter_url, data=form, follow_redirects=True)
+    response = post_ballot(client, voter_url, data=form, follow_redirects=True)
     assert response.request.path == voter_url + "/confirmation"
     with app.app_context():
         db.session.remove()

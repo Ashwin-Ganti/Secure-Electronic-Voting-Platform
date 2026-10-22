@@ -1,0 +1,36 @@
+"""Explicit two-step ballot helpers for existing functional regression tests."""
+from html.parser import HTMLParser
+
+from evp.services.ballot_integrity import new_nonce
+from evp.services.ballot_submission import prepare_ballot
+from evp.services.voting import cast_vote as accept_vote
+
+
+def review_fields(response):
+    class Inputs(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.fields = {}
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == 'input' and attrs.get('name') in ('payload', 'tag'):
+                self.fields[attrs['name']] = attrs['value']
+
+    parser = Inputs()
+    parser.feed(response.data.decode())
+    return parser.fields
+
+
+def post_ballot(client, url, *, data, follow_redirects=False):
+    review = client.post(url, data=data, follow_redirects=follow_redirects)
+    fields = review_fields(review)
+    if set(fields) == {'payload', 'tag'}:
+        return client.post(url + '/confirm', data=fields, follow_redirects=follow_redirects)
+    return review
+
+
+def cast_vote(user, election, ranking):
+    binding = new_nonce()
+    envelope, _ = prepare_ballot(user.id, election.id, ranking, binding)
+    return accept_vote(user, election, **envelope, session_binding=binding)

@@ -107,7 +107,7 @@ def _get_head_for_update(key):
 
 
 def record(action, outcome="success", *, actor=_CURRENT_USER, target_type=None,
-           target_id=None, details=None, commit=False):
+           target_id=None, details=None, commit=False, include_source_ip=True):
     """Add an audit entry. Call it before db.session.commit() so the action and
     its log entry are saved together. Use commit=True when nothing else is saved
     (for example a failed login)."""
@@ -132,7 +132,7 @@ def record(action, outcome="success", *, actor=_CURRENT_USER, target_type=None,
         target_type=target_type,
         target_id=target_id,
         details=details_json,
-        source_ip=request.remote_addr if has_request_context() else None,
+        source_ip=request.remote_addr if include_source_ip and has_request_context() else None,
         prev_hash=head.entry_hash,
     )
     entry.entry_hash = compute_entry_hash(entry, key)

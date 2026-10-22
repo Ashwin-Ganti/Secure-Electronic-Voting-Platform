@@ -3,7 +3,7 @@ from random import SystemRandom
 from sqlalchemy.dialects.sqlite import insert
 
 from ..extensions import db
-from ..models import Candidate, ElectionTieDraw, Vote, VotePreference
+from ..models import ElectionTieDraw, Vote
 
 LEGACY_MESSAGE = (
     "This election contains legacy single-choice votes. Create a new election "
@@ -33,46 +33,13 @@ def has_legacy_votes(election_id):
     )
 
 
-def cast_vote(user, election, candidate_ids):
-    """Save a complete ranking, highest preference first, in one transaction.
-
-    The sequential duplicate check remains baseline business logic, not
-    concurrency protection. Ballot choices must never be passed to audit logging.
-    """
-    if user.role != "voter":
-        raise ValueError("Only voters can cast a vote.")
-    if election.status != "open":
-        raise ValueError("This election is not open.")
-    if existing_vote(user.id, election.id) is not None:
-        raise ValueError("You have already voted in this election.")
-    if has_legacy_votes(election.id):
-        raise ValueError(LEGACY_MESSAGE)
-    candidates = db.session.scalars(
-        db.select(Candidate).where(Candidate.election_id == election.id)
-    ).all()
-    expected = {candidate.id for candidate in candidates}
-    if (
-        not expected
-        or not isinstance(candidate_ids, (list, tuple))
-        or any(type(value) is not int for value in candidate_ids)
-        or len(candidate_ids) != len(expected)
-        or set(candidate_ids) != expected
-    ):
-        raise ValueError(
-            "Rank every candidate exactly once, using candidates from this election."
-        )
-    vote = Vote(user=user, election=election, candidate_id=candidate_ids[0])
-    vote.preferences = [
-        VotePreference(candidate_id=candidate_id, rank=rank)
-        for rank, candidate_id in enumerate(candidate_ids, 1)
-    ]
-    db.session.add(vote)
-    try:
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
-    return vote
+def cast_vote(user, election, candidate_ids=None, *, payload=None, tag=None, session_binding=None):
+    """SEC08 acceptance gate: unsigned calls cannot bypass review verification."""
+    from .ballot_submission import accept_ballot
+    from .ballot_integrity import BallotIntegrityError
+    if candidate_ids is not None or payload is None or tag is None:
+        raise BallotIntegrityError()
+    return accept_ballot(user.id, election.id, payload, tag, session_binding)
 
 
 def count_preferences(candidate_ids, ballots, draw_order=None):

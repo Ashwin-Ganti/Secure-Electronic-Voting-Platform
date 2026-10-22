@@ -1,0 +1,124 @@
+"""SEC08 reviewed submission and atomic acceptance. Tally gate is a later increment."""
+import hashlib
+import hmac
+import json
+import time
+
+from ..extensions import db
+from ..models import BallotIntegrity, BallotReview, Candidate, Election, User, Vote, VotePreference
+from . import ballot_integrity as integrity
+from .voting import LEGACY_MESSAGE, existing_vote, has_legacy_votes
+
+
+class BallotConflict(ValueError):
+    pass
+
+
+def _digest(value):
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+
+def _lock_and_check(user_id, election_id):
+    # SQLite write lock before eligibility reads serializes acceptance, review
+    # supersession and admin writes. Refresh identity-map objects after locking.
+    db.session.execute(db.update(Election).where(Election.id == election_id)
+                       .values(status=Election.status).execution_options(synchronize_session=False))
+    user = db.session.get(User, user_id, populate_existing=True)
+    election = db.session.get(Election, election_id, populate_existing=True)
+    if user is None or user.role != 'voter':
+        raise BallotConflict('Only voters can cast a vote.')
+    if election is None or election.status != 'open':
+        raise BallotConflict('This election is not open.')
+    if existing_vote(user_id, election_id) is not None:
+        raise BallotConflict('You have already voted in this election.')
+    if has_legacy_votes(election_id):
+        raise BallotConflict(LEGACY_MESSAGE)
+    unsigned = db.session.scalar(db.select(Vote.id).outerjoin(
+        BallotIntegrity, BallotIntegrity.vote_id == Vote.id).where(
+            Vote.election_id == election_id, BallotIntegrity.vote_id.is_(None)).limit(1))
+    if unsigned is not None:
+        raise BallotConflict('This election contains unsigned ballots. Create a new election for verified submissions.')
+    candidates = list(db.session.scalars(db.select(Candidate.id).where(
+        Candidate.election_id == election_id)).all())
+    return user, election, candidates
+
+
+def _ranking(candidate_ids, candidates):
+    if (not candidates or not isinstance(candidate_ids, (list, tuple))
+            or any(type(candidate) is not int for candidate in candidate_ids)
+            or len(candidate_ids) != len(candidates) or set(candidate_ids) != set(candidates)):
+        raise ValueError('Rank every candidate exactly once, using candidates from this election.')
+
+
+def prepare_ballot(user_id, election_id, candidate_ids, session_binding):
+    """Validate and sign review; replace older server state without accepting a vote."""
+    try:
+        _, _, candidates = _lock_and_check(user_id, election_id)
+        _ranking(candidate_ids, candidates)
+        now = int(time.time())
+        envelope = integrity.seal_submission(dict(
+            election_id=election_id, voter_id=user_id,
+            candidate_set_digest=integrity.candidate_set_digest(election_id, candidates),
+            ranking=list(candidate_ids), session_binding=session_binding,
+            nonce=integrity.new_nonce(), issued_at=now,
+            expires_at=now + integrity.MAX_LIFETIME_SECONDS))
+        # Render only the authenticated content, not a separate copy of form ranks.
+        verified = integrity.verify_submission(**envelope, election_id=election_id,
+            voter_id=user_id, session_binding=session_binding,
+            candidate_digest=integrity.candidate_set_digest(election_id, candidates), now=now)
+        review = db.session.get(BallotReview, (user_id, election_id), populate_existing=True)
+        if review is None:
+            review = BallotReview(user_id=user_id, election_id=election_id)
+            db.session.add(review)
+        review.nonce_digest = _digest(verified.nonce)
+        review.session_binding = session_binding
+        review.payload_digest = _digest(envelope['payload'])
+        review.expires_at = verified.expires_at
+        review.consumed = False
+        db.session.commit()
+        return envelope, verified
+    except Exception:
+        db.session.rollback()
+        raise
+
+
+def accept_ballot(user_id, election_id, payload, tag, session_binding):
+    """Verify independently, consume current review and save all accepted rows together."""
+    try:
+        _, _, candidates = _lock_and_check(user_id, election_id)
+        now = int(time.time())
+        digest = integrity.candidate_set_digest(election_id, candidates)
+        verified = integrity.verify_submission(payload, tag, election_id=election_id,
+            voter_id=user_id, session_binding=session_binding, candidate_digest=digest, now=now)
+        _ranking(verified.ranking, candidates)
+        nonce_digest = _digest(verified.nonce)
+        review = db.session.get(BallotReview, (user_id, election_id), populate_existing=True)
+        if (review is None or review.consumed or review.expires_at <= now
+                or not hmac.compare_digest(review.nonce_digest, nonce_digest)
+                or not hmac.compare_digest(review.session_binding, session_binding)
+                or not hmac.compare_digest(review.payload_digest, _digest(payload))):
+            raise integrity.BallotIntegrityError()
+        consumed = db.session.execute(db.update(BallotReview).where(
+            BallotReview.user_id == user_id, BallotReview.election_id == election_id,
+            BallotReview.nonce_digest == nonce_digest, BallotReview.consumed.is_(False),
+            BallotReview.expires_at > now).values(consumed=True))
+        if consumed.rowcount != 1:
+            raise integrity.BallotIntegrityError()
+        vote = Vote(user_id=user_id, election_id=election_id, candidate_id=verified.ranking[0])
+        vote.preferences = [VotePreference(candidate_id=candidate, rank=rank)
+                            for rank, candidate in enumerate(verified.ranking, 1)]
+        db.session.add(vote)
+        db.session.flush()
+        fields = dict(vote_id=vote.id, voter_id=user_id, election_id=election_id,
+                      first_choice_id=vote.candidate_id, ranking=list(verified.ranking),
+                      nonce_digest=nonce_digest, candidate_set_digest=digest, accepted_at=now)
+        evidence = integrity.seal_storage(fields)
+        metadata = json.loads(evidence['payload'])
+        db.session.add(BallotIntegrity(vote_id=vote.id, user_id=user_id, election_id=election_id,
+            nonce_digest=nonce_digest, candidate_set_digest=digest, accepted_at=now,
+            version=metadata['version'], key_id=metadata['key_id'], **evidence))
+        db.session.commit()
+        return vote
+    except Exception:
+        db.session.rollback()
+        raise
