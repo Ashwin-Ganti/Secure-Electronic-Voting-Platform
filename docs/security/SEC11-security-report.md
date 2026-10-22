@@ -6,8 +6,10 @@ Configuration, key validation and real SQLCipher connections are implemented for
 both application and registry stores. Explicit plaintext development remains
 available. Encrypted mode validates both stores at startup and refuses wrong keys,
 plaintext files, unavailable encryption or missing stores without explicit
-creation permission. Only isolated synthetic test stores were encrypted; existing
-local databases were not migrated, reset or re-signed.
+creation permission. The explicit `encrypt-storage` command now verifies current
+plaintext sources and optionally creates a separate encrypted pair. Only isolated
+synthetic test stores were converted; existing local databases were not migrated,
+reset or re-signed.
 
 See the [implementation plan](../SEC11-implementation-plan.md) for the five manual
 commits, proposed SQLCipher architecture, attack tree and STRIDE assessment.
@@ -31,7 +33,7 @@ Database encryption does not itself provide ballot secrecy or rollback detection
 | AC1 | Component evidence passed | Both test databases reject ordinary SQLite; raw sensitive markers are absent from database, WAL and rollback-journal page content. Deployment/export/backup coverage remains pending. |
 | AC2 | Component evidence passed | Both binds retrieve original Unicode/NULL/large values after restart; login GET works. Full authorised workflows remain pending. |
 | AC3 | Component evidence passed | Wrong/swapped keys, missing driver, non-cipher driver and corrupted headers fail; existing files remain unchanged. Configuration tests cover missing/malformed keys. |
-| AC4 | Partial | ORM persistence, rollback, foreign keys and restart tests pass. Offline conversion and ballot/tally/audit equivalence still require evidence. |
+| AC4 | Conversion evidence passed; workflow coverage pending | Copies preserve every table row, schema objects, IDs, receipts, relationships, original signatures/audit head and tally outputs. Full authorised workflow/recovery integration remains pending. |
 
 ## Implementation and verification record
 
@@ -40,7 +42,7 @@ Database encryption does not itself provide ballot secrecy or rollback detection
 | Configuration and key handling | Implemented; selected tests pass |
 | Driver/platform compatibility | macOS ARM64 and Linux ARM64 Docker exercised; Linux x86_64 wheel availability verified only |
 | Encrypted connections for both binds | Implemented; real encrypted-file tests pass |
-| Verified offline conversion | Pending |
+| Verified offline conversion | Implemented; local and Linux conversion tests pass |
 | Application, Docker/CI and operational integration | Pending |
 | Full regression/manual acceptance evidence | Pending |
 
@@ -112,8 +114,71 @@ Compatibility checks completed:
 
 Docker checks used temporary synthetic keys and databases inside an ephemeral
 container. No existing service, volume or host database was changed. Secure
-Compose key mounts, complete encrypted workflows, offline conversion and backup
-restore/rotation remain subsequent increments.
+Compose key mounts, complete encrypted workflows and backup restore/rotation
+remain subsequent increments. Offline conversion is covered below.
+
+### Verified offline conversion increment
+
+`encrypt-storage --destination NEW_DIRECTORY` defaults to checks only. Apply
+additionally requires `--apply --writers-stopped`. It runs from plaintext mode
+with the original Flask/SEC08/SEC12 key configuration and independent storage keys.
+The command does not change configuration, replace source files or start services.
+
+Both source stores are writer-reserved before cross-store verification. Source
+connections use query-only mode and memory temporary storage, restored when
+released. They never execute source data/DDL updates. An explicit read-only ORM
+Session uses the existing SEC12 chain verifier and SEC08 stored-ballot verifier;
+there is no alternate signing/repair path. Registry references and participation
+must agree, and pure tally calculations use existing saved tie priorities.
+
+SQLCipher exports committed plaintext data from read-only attachments into private
+encrypted staging files. Before publication, encrypted page HMACs, current schema,
+all rows, database metadata, foreign keys, evidence and tallies are verified.
+Verification reopens the copies through the actual secured application factory.
+Supported sources are the current UTF-8 managed schema, known registry view and
+SEC12 append-only triggers; unrelated objects and legacy schemas are refused.
+
+Publication reserves a new directory exclusively and links in owner-only encrypted
+files. A fully written/fsynced `VERIFIED.json` is linked last. It contains only a
+format/state and filenames, without keys or ballot/identity metadata. This marker
+indicates completed initial publication; it is not an independent tamper proof.
+Caught failures clean owned artifacts; abrupt termination can leave incomplete
+encrypted artifacts that must not be used for cutover.
+
+No original records or schema are rewritten. SQLite can still maintain WAL/SHM
+or checkpoint data when connections close, so physical byte identity is not
+promised for WAL databases. Source backups remain plaintext until separately
+protected. Cutover is manual and requires both URLs, encrypted mode and disabled
+new-store creation. Source locks end with the command; operators must keep writers
+stopped through cutover. Rollback to originals is safe only before new writes.
+See the [operations guide](SEC11-operations.md).
+
+Selected local command, Python 3.14.7:
+
+```bash
+python -m pytest -q tests/test_storage_migration.py tests/test_audit_chain.py tests/test_audit_events.py tests/test_audit_page.py tests/test_storage_configuration.py tests/test_storage_encryption.py tests/test_sec07_migration.py
+```
+
+Final selected run: **179 passed**, with the existing SQLAlchemy warning. Full
+regression before the final export-authorizer/directory-fsync hardening:
+**1,520 passed, 21 skipped**, no failures/errors. The final selected run includes
+the hardened export implementation and **21 conversion tests**, including a
+modified schema attempting an additional plaintext file attachment. A SQLite
+authorizer forbids extra attachments, export-time PRAGMAs, source/temp data writes
+and unapproved functions while executing stored schema SQL. Publication fsyncs
+the output directory and its parent after linking the completion marker.
+
+The final **21 conversion tests passed** inside the refreshed disposable Linux
+ARM64 Python 3.14.9 development image. Docker used no host key/database mounts
+and made no changes to existing services.
+
+Tests cover default no-copy checks, exact data/signature/tally preservation,
+ordinary-SQLite rejection of copies, source/header preservation for rollback-mode
+fixtures, writer locks on both stores, denied source writes, memory temporary
+storage, committed WAL data, metadata, tampering (ballot/candidate/audit), missing
+evidence, orphan rows, unsupported schemas, duplicate stores, malformed key errors,
+export failure, corrupted copies, partial publication and failed completion-marker
+creation. Original SEC08 signatures are never recomputed during conversion.
 
 ### Implemented key handling
 
@@ -149,6 +214,6 @@ Never commit keys, database files or sensitive test data as evidence.
 
 ## Release decision
 
-SEC11 is not ready to be marked complete. New isolated stores are verified as
-encrypted on the platforms recorded above. Complete offline-conversion,
-authorised-workflow and recovery evidence before claiming full AC1–AC4 coverage.
+SEC11 is not ready to be marked complete. New stores and converted copies are
+verified on the recorded platforms. Complete authorised-workflow, secure deployment
+and recovery evidence before claiming full operational AC1–AC4 coverage.

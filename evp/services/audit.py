@@ -151,14 +151,17 @@ def record(action, outcome="success", *, actor=_CURRENT_USER, target_type=None,
     return entry
 
 
-def verify_chain(key=None):
+def verify_chain(key=None, *, session=None):
     """Recalculate every hash and return a list of problems found."""
     key = key or audit_key()
+    # SEC11 — Offline verification may bind a read-only Session to held source
+    # locks; use the same verifier without mutating the live scoped session.
+    session = session if session is not None else db.session
     problems = []
     expected_seq = 1
     expected_prev = GENESIS_HASH
     last = None
-    entries = db.session.scalars(
+    entries = session.scalars(
         db.select(AuditLog).order_by(AuditLog.sequence).execution_options(populate_existing=True)
     ).all()
 
@@ -173,7 +176,7 @@ def verify_chain(key=None):
         expected_prev = entry.entry_hash
         last = entry
 
-    head = db.session.execute(
+    head = session.execute(
         db.select(AuditChainHead).where(AuditChainHead.id == 1)
         .execution_options(populate_existing=True)
     ).scalar_one_or_none()

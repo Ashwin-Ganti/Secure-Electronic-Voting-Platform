@@ -15,7 +15,7 @@ SEC11 supports SQLCipher encryption for both SQLite stores when
 development behaviour and does not satisfy encrypted-storage requirements.
 Encrypted mode has no plaintext fallback; wrong keys, unavailable encryption or
 ordinary SQLite files reject startup. Existing plaintext databases need explicit
-offline conversion, which is the next increment and is not available yet.
+offline conversion using the `encrypt-storage` command described below.
 `STORAGE_APPLICATION_KEY_FILE` and `STORAGE_REGISTRY_KEY_FILE` specify absolute
 paths to separate operator-managed files. Each contains an independently generated
 32-byte key encoded as 64 lowercase hex characters, optionally one newline.
@@ -52,8 +52,50 @@ when handling sensitive data. Storage keys are absent from connection URLs.
 
 Ordinary SQLite viewers cannot read these encrypted files. Do not enable
 encrypted mode against existing plaintext stores or reset them to bypass an
-error. Offline conversion and full encrypted workflow/recovery validation remain
-later steps. Normal HTTP/TLS launch configuration is independent of storage mode.
+error. Full encrypted workflow/recovery integration remains a later step.
+Normal HTTP/TLS launch configuration is independent of storage mode.
+
+### SEC11 offline conversion of existing plaintext stores
+
+Stop all writers and make consistent, protected backups of **both** stores first.
+Keep the existing Flask, ballot-integrity and audit keys unchanged, and configure
+the two independent storage key files. Run from the plaintext source configuration;
+SQL echo/statement logging must be disabled. The current schema, valid ballot/audit
+evidence and consistent registry references are required. Legacy SEC07 schemas
+must undergo their own explicit verified upgrade first.
+
+Check without creating copies; the destination must be a new directory beneath
+an existing parent (replace this example path):
+
+```bash
+python -m flask --app evp encrypt-storage --destination /absolute/path/to/new-encrypted-pair
+```
+
+After a successful check, with backups made and writers still stopped:
+
+```bash
+python -m flask --app evp encrypt-storage --destination /absolute/path/to/new-encrypted-pair --apply --writers-stopped
+```
+
+The command holds writer-reservation locks on both sources, prohibits source
+data writes, exports into private encrypted staging files and verifies schema,
+rows, relationships, SEC08 signatures, SEC12 chain and tallies. It never re-signs
+ballots, invents receipts or updates original records. Source WAL content is read
+as committed SQLite data; normal SQLite WAL/SHM maintenance may still occur.
+
+A successful output directory contains `application.sqlite`, `registry.sqlite`
+and a final `VERIFIED.json` completion marker. Existing destinations are refused.
+The command does not update `.env`, switch either database or start services.
+Only a successful command **and** the completed pair/marker permit manual cutover.
+An interrupted command may leave partial encrypted artifacts without a marker;
+do not use them or enable new-store creation to fill a missing companion file.
+
+Keep writers stopped. Set **both** database URLs to the verified pair, select
+`STORAGE_ENCRYPTION_MODE=sqlcipher` and `STORAGE_ALLOW_CREATE=false`, and keep
+storage keys separate. Run `verify-ballots` and `audit-verify` against that
+configuration before restarting services. Retain protected source backups.
+See the [SEC11 conversion/cutover guide](docs/security/SEC11-operations.md) for
+verification, rollback boundaries and Docker path considerations.
 
 This repository currently contains the initial functional prototype of the
 Electronic Voting Platform. It is intentionally not the final secure
