@@ -1655,3 +1655,66 @@ Enforces strict server-side access control preventing premature exposure of elec
   - Added a "Completed elections" section to `voter/dashboard.html` that exposes results only once published.
 - **Automated Verification (`tests/test_results_release.py`):**
   - Unit tests covering AC1 (blocking unreleased view), AC3 (authorized admin publication), and AC4 (unauthorized voter rejection).
+
+## SEC10: Transport policy (increment 1)
+
+The reusable `evp/security/transport.py` module provides transport admission policy.
+`SEC10_TRANSPORT_MODE=development` is the default and preserves existing local HTTP
+workflows. `secured` requires `SEC10_HTTPS_ORIGIN` to be a fixed HTTPS origin, such
+as `https://evp.test:5443`, and rejects invalid configuration or debug mode.
+
+In secured mode, plaintext GET/HEAD requests redirect to the configured HTTPS
+root, discarding the original path/query. Other plaintext methods return 403.
+Invalid hosts return 400. These responses occur before Flask opens sessions or
+runs authentication, CSRF or database handlers, and do not refresh session cookies.
+HTTPS requests must match the configured host and port; existing application
+permissions still apply. Forwarded headers alone never establish HTTPS authority.
+
+Secured mode enforces Secure and HttpOnly session cookies while preserving other
+cookie defaults. Admitted HTTPS responses receive HSTS with
+`SEC10_HSTS_MAX_AGE=300` by default (configurable from 1 to 31536000 seconds), without
+includeSubDomains or preload. Use a dedicated test hostname: browsers apply HSTS
+to a hostname across ports. Runtime debug/cookie downgrades return 503.
+
+This increment does not create a TLS listener or provision certificates. Keep
+local `.env` in development mode until the TLS server and gateway increments are
+installed. The secured deployment must supply the actual encrypted socket scheme
+and disable forwarded-header scheme rewriting; do not add an unrestricted
+ProxyFix. Browser-to-gateway and gateway-to-application TLS remain deployment work.
+No database migration is needed.
+
+### Staging and production configuration
+
+Both staging and production should use `secured` mode after the TLS server,
+certificates and gateway are configured. Replace these example origins with the
+actual hostname for each environment.
+
+Staging:
+
+```dotenv
+SEC10_TRANSPORT_MODE=secured
+SEC10_HTTPS_ORIGIN=https://staging.example.com
+SEC10_HSTS_MAX_AGE=300
+```
+
+Production:
+
+```dotenv
+SEC10_TRANSPORT_MODE=secured
+SEC10_HTTPS_ORIGIN=https://vote.example.com
+SEC10_HSTS_MAX_AGE=300
+```
+
+Use separate configuration, certificates, secrets and databases for each
+environment. Increase the production HSTS duration after validating HTTPS
+deployment. Local development can continue using `development` mode.
+
+These settings enforce transport policy; they do not encrypt connections by
+themselves. Both browser-to-gateway and gateway-to-application traffic require
+TLS before enabling secured mode in staging or production. Completing these
+deployment steps does not by itself make this prototype production ready.
+
+Run policy checks with `python -m pytest -q tests/test_transport.py`. These use
+synthetic WSGI schemes to check admission behavior; they do not demonstrate a real
+TLS handshake. SEC10 acceptance requires the subsequent TLS deployment and live
+certificate/connection checks.

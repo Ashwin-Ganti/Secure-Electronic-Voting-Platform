@@ -13,6 +13,9 @@ def create_app(test_config=None):
         app.config.update(test_config)
     if not app.config.get("SECRET_KEY"):
         raise RuntimeError("Set SECRET_KEY in your environment or .env; see README.md.")
+    # SEC10: intercept plaintext before Flask session/authentication/DB handlers.
+    from .security.transport import init_app as init_transport
+    init_transport(app)
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     db.init_app(app)
 
