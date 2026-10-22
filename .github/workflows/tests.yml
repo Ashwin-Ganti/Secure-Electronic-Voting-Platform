@@ -10,9 +10,10 @@ permissions:
   contents: read
 
 jobs:
+  # Keep the OS release explicit while ubuntu-latest migrates to Ubuntu 26.04.
   tests:
     name: Pytest
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Check out repository
@@ -35,7 +36,7 @@ jobs:
 
   transport_tls:
     name: SEC10 TLS integration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Check out repository
@@ -65,7 +66,7 @@ jobs:
 
   encrypted_storage:
     name: SEC11 encrypted storage integration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
         uses: actions/checkout@v7

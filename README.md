@@ -828,7 +828,10 @@ never opt those tests into a shared development instance. Load figures are scope
 to their recorded workloads, not national-scale voting or DDoS capacity.
 
 [EVP Tests](.github/workflows/tests.yml) runs on push, pull request, merge group and
-manual dispatch, using Ubuntu/Python 3.14:
+manual dispatch, using Ubuntu 24.04 and Python 3.14. All three jobs pin
+`ubuntu-24.04` to avoid an automatic OS release change through `ubuntu-latest`;
+moving to another Ubuntu release requires an explicit workflow update and CI
+verification.
 
 | Stable job name | What it runs |
 | --- | --- |
