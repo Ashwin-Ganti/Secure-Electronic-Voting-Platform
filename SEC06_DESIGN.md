@@ -5,34 +5,49 @@ must be separated from stored choices so a stored ballot does not directly
 identify its voter. Selected Part Two solution: separate identity/participation
 from ballot content using a single-use voting authorization.
 
-## Scope through checkpoint 2 and deployment state
+## Scope through checkpoint 3 and deployment state
 
 Checkpoint 1 added target models and a read-only migration preflight. Checkpoint
-2 adds authenticated identity-separated preparation/acceptance service entry
-points and target stored-integrity verification. HTTP routes, dashboard and
-result handlers still use the legacy path pending checkpoint 3. No persistent
-migration is executed, and existing identifiable ballots have not become private.
-Normal HTTP acceptance still creates legacy `Vote` rows; target tables stay empty
-unless the new service is explicitly invoked by a trusted caller. There is no
-unsigned ballot submission API or automatic storage-mode fallback.
+2 added authenticated identity-separated persistence and stored verification.
+Checkpoint 3 makes this the production HTTP preparation/acceptance path, integrates
+participation-based dashboard/confirmation, and connects verified results and
+publication to the separated ballot domain. No persistent migration is executed;
+existing identifiable ballots have not become private.
 
 `prepare_identity_separated_ballot` and `accept_identity_separated_ballot` in
-`services/ballot_submission.py` are not HTTP endpoints or client-selectable flags.
-They reuse the existing SEC08 envelope/review checks, SEC-01 eligibility and
-SEC-02 transaction lock. The current checkout's existing role restrictions
-remain intact; internal service callers must supply an authenticated identity.
+`services/ballot_submission.py` reuse the existing SEC08 envelope/review checks,
+SEC-01 eligibility and SEC-02 transaction lock. They are not client-selectable
+storage flags. Existing role, MFA, password and session checks remain intact.
+Successful acceptance deletes review metadata atomically with the participation,
+ballot, preferences and integrity proof writes. No ballot ID enters the response
+or the participation record.
 
-Until workflow integration, storage modes cannot mix in one election. A legacy
-writer rejects existing separated participation/content; a separated writer
-rejects any legacy accepted votes pending reviewed migration. A legacy tally
-reader rejects separated content instead of returning an incomplete/zero tally.
-An unchanged old store without the additive target tables still supports legacy
-voting and verification. A partially installed target schema fails closed. These
-are transition guards, not a persistent migration/version readiness mechanism.
+Dashboard and confirmation ownership use `VoterParticipation`. Before migration,
+legacy participation is projected using only user/election IDs; no choice or
+ballot ID is retrieved for that purpose. Confirmation verifies election content
+and shows participation status and candidate information without finding a
+personal ballot. Candidate creation remains frozen after either format records
+accepted content.
 
-Normal `create_all()` can add the new empty tables; it does not transform old
+The shared tally gate verifies one storage domain per election. It supports
+historical SEC08 verification pending migration, verifies separated content with
+identity-free proofs, and rejects mixed domains, corrupt metadata or missing
+proofs. Admin results, SEC17 publication/public results and the verification CLI
+all use this gate; counting has no voter/participation join or raw-count fallback.
+
+New HTTP writes require the complete target schema and an election without
+identity-linked history. Such historical elections retain their existing status,
+confirmation and verified results, while new ballots are blocked with a temporary
+unavailability message pending reviewed migration. Neither the UI nor a request
+parameter can select the legacy writer. The internal legacy APIs remain solely
+for historical fixture/compatibility coverage and reject separated state.
+An unchanged store without target tables remains readable by the legacy verifier;
+new HTTP submission fails closed. A partial target schema also fails closed.
+
+Normal `create_all()` can add empty target tables; it does not transform old
 records. There is no automatic SEC-06 migration at startup, seeding or init-db.
-Do not deploy the later cutover code until its reviewed migration is ready.
+This transitional checkout is not ready for deployment over elections containing
+historical votes until the reviewed migration in later checkpoints is ready.
 
 ## Inspected baseline
 
@@ -164,8 +179,8 @@ from the actual ballot/preferences and current candidate metadata in one locked
 snapshot. Missing, moved, orphaned or modified content/evidence blocks output.
 It never queries account/session/participation records. It works without the
 identity ledger table, independently of the acceptance layer's schema checks.
-No raw-count fallback is added. This verifies new service storage; connecting
-the shared result/release handlers remains checkpoint 3.
+No raw-count fallback is added. The shared result/release gate now dispatches
+to this verifier for separated elections and rejects mixed-format content.
 
 ## Read-only migration preflight
 
@@ -256,9 +271,17 @@ metadata is removed only on success. Verification is exercised without access
 to identity records. `tests/test_sec06_integrity.py` checks the storage field
 allowlist, MAC purpose binding, key rotation and tamper/orphan detection.
 
+`tests/test_sec06_integration.py` exercises the actual HTTP review/confirmation
+path, participation ownership, duplicate denial, admin/voter boundaries,
+two-voter tallying and controlled publication, candidate freezing, and tampered
+or mixed-format rejection. SQL observation verifies that the dashboard does not
+read separated ballots and counting does not read account/participation data.
+Existing HTTP regressions assert the new storage and attack its proof/ranking
+rows; historical-format fixtures are explicit and keep testing the old verifier.
+
 These results are not proof of executed migration or final AC1–AC12 completion.
-UI/shared tally integration, migration implementation, comprehensive privacy
-regressions and final verification remain in checkpoints 3–5. The new MAC
+Migration implementation, comprehensive privacy regressions and final
+verification remain in checkpoints 4–5. The new MAC
 preserves the existing stored-integrity boundary; it adds no blind credentials,
 voter receipts or broader SEC-09 protocol.
 

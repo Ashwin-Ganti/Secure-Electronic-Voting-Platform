@@ -9,7 +9,7 @@ import pytest
 
 from evp.extensions import db
 from evp.models import (
-    Candidate, Election, ElectionEligibility, SyntheticElector, User, Vote,
+    Candidate, Election, ElectionEligibility, SyntheticElector, User, Ballot, VoterParticipation,
     VoterRegistryLink,
 )
 from evp.voter import routes as voter_routes
@@ -22,7 +22,7 @@ def _assert_denied_without_ballot(app, response, status=403):
     assert b"Alex Example" not in response.data
     assert b"Vote recorded" not in response.data
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 0
 
 
 # SEC-01 AC5–AC7 — Client hints cannot replace the account mapping or registry.
@@ -125,9 +125,11 @@ def test_voter_can_be_ineligible_for_sample_but_eligible_for_another_election(ap
     response = post_ballot(client, f"/voter/elections/{other_id}", data={f"rank_{option_id}": "1"}, follow_redirects=True)
     assert b"Vote recorded" in response.data
     with app.app_context():
-        [vote] = db.session.scalars(db.select(Vote)).all()
+        [vote] = db.session.scalars(db.select(Ballot)).all()
         assert vote.election_id == other_id
-        assert vote.user.username == "demo-voter2"
+        voter_id = db.session.scalar(db.select(User.id).where(User.username == "demo-voter2"))
+        assert db.session.get(VoterParticipation, (voter_id, other_id)) is not None
+        assert not hasattr(vote, "user_id")
 
 
 def test_registration_cannot_self_assign_registry_authority(app, client, login, submit_registration):
@@ -161,7 +163,7 @@ def test_invalid_credentials_cannot_reach_eligibility_protected_ballot(app, clie
         assert response.status_code == 302
         assert response.headers["Location"] == "/login"
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 0
 
 
 @pytest.mark.parametrize("method", ["GET", "POST"])

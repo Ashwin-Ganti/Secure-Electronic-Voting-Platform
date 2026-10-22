@@ -8,7 +8,7 @@ from sqlalchemy.exc import OperationalError
 
 from evp.extensions import db
 from evp.models import (
-    ApprovalRequest, AuthenticatedSession, BallotIntegrity, BallotReview,
+    ApprovalRequest, AuthenticatedSession, Ballot, BallotEvidence, BallotPreference, VoterParticipation, BallotIntegrity, BallotReview,
     Candidate, Election, User, Vote, VotePreference, VoterElectionApproval,
     VoterRegistryLink,
 )
@@ -46,7 +46,8 @@ def business_state(app):
                 db.select(model.__table__).order_by(*model.__table__.primary_key.columns)
             )]
             for model in (User, Election, Candidate, Vote, VotePreference, BallotReview,
-                          BallotIntegrity, ApprovalRequest, VoterElectionApproval, VoterRegistryLink)
+                          BallotIntegrity, ApprovalRequest, VoterElectionApproval, VoterRegistryLink,
+                          Ballot, BallotEvidence, BallotPreference, VoterParticipation)
         }
 
 

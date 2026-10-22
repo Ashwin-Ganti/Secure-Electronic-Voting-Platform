@@ -52,7 +52,7 @@ def verify_stored_ballot(vote, evidence, candidates):
         raise StoredBallotIntegrityError() from None
 
 
-def load_verified_election_ballots(election_id):
+def load_verified_legacy_ballots(election_id):
     """Lock a coherent SQLite snapshot and refresh ORM state before verification.
 
     The caller commits/rolls back; this same transaction protects creation of a
@@ -92,6 +92,33 @@ def load_verified_election_ballots(election_id):
             raise StoredBallotIntegrityError()
         ballots.append(verify_stored_ballot(vote, by_vote.get(vote.id), snapshot))
     return candidates, ballots
+
+
+def has_identity_linked_ballots(election_id):
+    """Legacy presence only; never expose a voter/ballot/choice mapping."""
+    return any(db.session.scalar(db.select(db.exists().where(model.election_id == election_id)))
+               for model in (Vote, BallotIntegrity))
+
+
+def load_verified_election_ballots(election_id):
+    """SEC-06 shared read gate: verify one domain, never omit or mix history.
+
+    Historical verification remains available until an approved migration. All
+    new HTTP writes use separated storage; neither branch is a raw-count fallback.
+    """
+    db.session.execute(db.update(Election).where(Election.id == election_id)
+                       .values(status=Election.status).execution_options(synchronize_session=False))
+    separated = identity_separated_schema_exists()
+    old_content = has_identity_linked_ballots(election_id)
+    new_content = separated and (
+        db.session.scalar(db.select(Ballot.id).where(Ballot.election_id == election_id).limit(1)) is not None
+        or db.session.scalar(db.select(BallotEvidence.ballot_id).where(
+            BallotEvidence.election_id == election_id).limit(1)) is not None)
+    if old_content and new_content:
+        raise StoredBallotIntegrityError()
+    if old_content or not separated:
+        return load_verified_legacy_ballots(election_id)
+    return load_verified_identity_separated_ballots(election_id)
 
 
 def verify_identity_separated_ballot(ballot, evidence, candidates):

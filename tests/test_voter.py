@@ -2,7 +2,7 @@ from tests.ballot_helpers import post_ballot
 import re
 
 from evp.extensions import db
-from evp.models import Candidate, Election, User, Vote
+from evp.models import Ballot, Candidate, Election, User, Vote, VoterParticipation
 
 
 def test_voter_workflow_and_results(app, client, login, grant_eligibility):
@@ -22,9 +22,12 @@ def test_voter_workflow_and_results(app, client, login, grant_eligibility):
     assert b"You have voted" in client.get("/voter/").data
     with app.app_context():
         db.session.remove()
-        vote = db.session.scalar(db.select(Vote))
-        assert vote.user.username == "demo-voter1"
-        assert vote.candidate.name == "Alex Example"
+        vote = db.session.scalar(db.select(Ballot))
+        voter = db.session.scalar(db.select(User).where(User.username == 'demo-voter1'))
+        assert db.session.get(VoterParticipation, (voter.id, 1)) is not None
+        assert not hasattr(vote, 'user_id')
+        assert db.session.get(Candidate, vote.candidate_id).name == "Alex Example"
+        assert db.session.scalar(db.select(Vote)) is None
     # SEC-01 — This tally regression requires two authorised voters. The seeded
     # ineligible scenario is retained and tested separately by the denial tests.
     grant_eligibility("demo-voter2")
@@ -43,7 +46,7 @@ def test_repeat_submission_shows_existing_vote(app, client, login):
     response = post_ballot(client, "/voter/elections/1", data={"rank_1": "2", "rank_2": "1", "rank_3": "3"}, follow_redirects=True)
     assert b"already voted" in response.data
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
+        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 1
 
 
 def test_closed_election_and_missing_selection(app, client, login):
@@ -56,7 +59,7 @@ def test_closed_election_and_missing_selection(app, client, login):
     assert b"Demo: Student Representative" not in client.get("/voter/").data
     assert b"This election is not open" in post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}).data
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 0
 
 
 def test_candidate_must_belong_to_election(app, client, login):
@@ -72,7 +75,7 @@ def test_candidate_must_belong_to_election(app, client, login):
         response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", f"rank_{value}": "3"})
         assert b"Rank every candidate" in response.data
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 0
 
 
 def test_missing_election_and_unrecorded_confirmation(client, login):

@@ -4,7 +4,10 @@ import json
 import pytest
 
 from evp.extensions import db
-from evp.models import AuditLog, BallotIntegrity, BallotReview, User, Vote, VotePreference, VoterElectionApproval
+from evp.models import (
+    AuditLog, Ballot, BallotEvidence, BallotPreference, BallotReview, User,
+    VoterElectionApproval, VoterParticipation,
+)
 from evp.services import audit
 from evp.services.ballot_submission import AlreadyVoted, BallotBusy
 from tests.ballot_helpers import review_fields
@@ -26,10 +29,10 @@ def reviewed(client, login):
 
 def assert_ballots(app, expected):
     with app.app_context():
-        for model, count in ((Vote, expected), (VotePreference, 3 * expected),
-                             (BallotIntegrity, expected)):
+        for model, count in ((Ballot, expected), (BallotPreference, 3 * expected),
+                             (BallotEvidence, expected), (VoterParticipation, expected)):
             assert db.session.scalar(db.select(db.func.count()).select_from(model)) == count
-        assert db.session.scalar(db.select(BallotReview.consumed)) is bool(expected)
+        assert db.session.scalar(db.select(BallotReview.consumed)) is (None if expected else False)
 
 
 @pytest.mark.parametrize('duplicate_path', [URL, URL + '/confirm'])
@@ -119,7 +122,7 @@ def test_sec02_busy_response_is_retryable_and_does_not_accept(app, client, revie
 def test_sec02_unrelated_constraint_failure_is_not_called_duplicate(app, client, reviewed):
     with app.app_context(), db.engine.begin() as connection:
         connection.exec_driver_sql(
-            "CREATE TRIGGER sec02_route_fail BEFORE INSERT ON ballot_integrity "
+            "CREATE TRIGGER sec02_route_fail BEFORE INSERT ON ballot_evidence "
             "BEGIN SELECT RAISE(ABORT, 'private constraint detail'); END"
         )
     response = client.post(URL + '/confirm', data=reviewed)

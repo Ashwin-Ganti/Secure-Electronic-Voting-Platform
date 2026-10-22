@@ -14,11 +14,11 @@ from evp.models import (
 )
 from evp.services import ballot_integrity as integrity
 from evp.services.ballot_submission import (
-    AlreadyVoted, BallotConflict, accept_ballot, accept_identity_separated_ballot,
+    AlreadyVoted, BallotConflict, BallotMigrationRequired, accept_ballot, accept_identity_separated_ballot,
     ElectionIntegrityConflict, prepare_ballot, prepare_identity_separated_ballot,
 )
 from evp.services.ballot_verification import (
-    StoredBallotIntegrityError, load_verified_election_ballots,
+    StoredBallotIntegrityError, load_verified_election_ballots, load_verified_legacy_ballots,
     load_verified_identity_separated_ballots,
 )
 from evp.services.eligibility import EligibilityDenied
@@ -220,7 +220,7 @@ def test_storage_modes_cannot_mix_acceptance_or_silently_omit_ballots(app, grant
         with pytest.raises(BallotConflict, match='identity-separated'):
             prepare_ballot(voter_id('demo-voter2'), 1, [1, 2, 3], integrity.new_nonce())
         with pytest.raises(StoredBallotIntegrityError):
-            load_verified_election_ballots(1)
+            load_verified_legacy_ballots(1)
         db.session.rollback()
 
 
@@ -252,7 +252,7 @@ def test_legacy_election_requires_reviewed_migration_before_separated_acceptance
         binding = integrity.new_nonce()
         envelope, _ = prepare_ballot(identifier, 1, [1, 2, 3], binding)
         accept_ballot(identifier, 1, **envelope, session_binding=binding)
-        with pytest.raises(BallotConflict, match='reviewed migration'):
+        with pytest.raises(BallotMigrationRequired):
             prepare(voter_id('demo-voter2'))
         assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation)) == 0
         assert len(load_verified_election_ballots(1)[1]) == 1

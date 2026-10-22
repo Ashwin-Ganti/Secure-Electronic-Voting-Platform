@@ -3,7 +3,7 @@ import pytest
 
 from evp.cli import DEMO_ACCOUNTS
 from evp.extensions import db
-from evp.models import User, Vote
+from evp.models import User, Ballot, VoterParticipation
 
 
 def test_registration_page_and_login_link(client):
@@ -50,8 +50,10 @@ def test_registered_voter_login_and_vote(app, client, login, grant_eligibility, 
     response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True)
     assert b"Vote recorded" in response.data
     with app.app_context():
-        vote = db.session.scalar(db.select(Vote))
-        assert vote.user.username == "Amelia Patel"
+        vote = db.session.scalar(db.select(Ballot))
+        voter_id = db.session.scalar(db.select(User.id).where(User.username == "Amelia Patel"))
+        assert db.session.get(VoterParticipation, (voter_id, 1)) is not None
+        assert not hasattr(vote, "user_id")
 
 
 @pytest.mark.parametrize("data,message", [

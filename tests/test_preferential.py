@@ -8,7 +8,7 @@ from werkzeug.datastructures import MultiDict
 
 from evp import create_app
 from evp.extensions import db
-from evp.models import Candidate, Election, User, Vote, VotePreference
+from evp.models import Ballot, Candidate, Election, User, Vote, VotePreference
 from evp.services.voting import count_preferences, election_result
 from tests.ballot_helpers import cast_vote
 
@@ -41,10 +41,10 @@ def test_ranking_persists_in_preference_order(app, client, login):
     assert response.status_code == 302
     with app.app_context():
         db.session.remove()
-        vote = db.session.scalar(db.select(Vote))
+        vote = db.session.scalar(db.select(Ballot))
         assert vote.candidate_id == 2
         assert [(p.candidate_id, p.rank) for p in vote.preferences] == [(2, 1), (3, 2), (1, 3)]
-        assert election_result(vote.election)["winner"] == 2
+        assert election_result(db.session.get(Election, vote.election_id))["winner"] == 2
 
 
 @pytest.mark.parametrize("ranking", [[1], [1, 1, 3], [1, 2, 999], [], 1, [True, 2, 3]])
@@ -141,7 +141,7 @@ def test_legacy_election_preserved_but_not_mixed(app, client, login, grant_eligi
     login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     assert b"legacy single-choice" in client.get("/voter/elections/1").data
     response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
-    assert b"legacy single-choice" in response.data
+    assert response.status_code == 409 and b"temporarily unavailable" in response.data
     login("demo-admin", "TEST-ONLY-long-admin-pass")
     response = client.get("/admin/elections/1/results")
     assert response.status_code == 409
@@ -320,7 +320,7 @@ def test_dynamic_candidate_count_full_workflow(app, client, login, change_status
     with app.app_context():
         db.session.remove()
         election = db.session.get(Election, election_id)
-        [ballot] = election.votes
+        [ballot] = db.session.scalars(db.select(Ballot).where(Ballot.election_id == election_id)).all()
         assert [preference.candidate_id for preference in ballot.preferences] == ranking
         assert [preference.rank for preference in ballot.preferences] == list(range(1, candidate_count + 1))
         assert election_result(election)["winner"] == ranking[0]

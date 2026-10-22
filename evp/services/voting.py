@@ -3,7 +3,10 @@ from random import SystemRandom
 from sqlalchemy.dialects.sqlite import insert
 
 from ..extensions import db
-from ..models import Candidate, ElectionTieDraw, Vote, VotePreference, utc_now
+from ..models import (
+    Ballot, BallotEvidence, BallotIntegrity, Candidate, ElectionTieDraw,
+    Vote, VotePreference, VoterParticipation, utc_now,
+)
 from .eligibility import EligibilityDenied, check_eligibility
 
 
@@ -14,9 +17,38 @@ LEGACY_MESSAGE = (
 
 
 def existing_vote(user_id, election_id):
-    return db.session.scalar(
-        db.select(Vote).where(Vote.user_id == user_id, Vote.election_id == election_id)
-    )
+    """Legacy participation projection only; never return choices or a ballot ID."""
+    return db.session.execute(db.select(Vote.user_id, Vote.election_id).where(
+        Vote.user_id == user_id, Vote.election_id == election_id)).first()
+
+
+def has_participated(user_id, election_id):
+    from .ballot_verification import identity_separated_schema_exists
+    if identity_separated_schema_exists() and db.session.get(
+            VoterParticipation, (user_id, election_id), populate_existing=True) is not None:
+        return True
+    # Historical identity projection preserves duplicate/status behavior before
+    # migration without selecting a candidate, legacy ballot ID or preferences.
+    return existing_vote(user_id, election_id) is not None
+
+
+def participated_election_ids(user_id):
+    from .ballot_verification import identity_separated_schema_exists
+    query = db.select(Vote.election_id).where(Vote.user_id == user_id)
+    if identity_separated_schema_exists():
+        query = query.union(db.select(VoterParticipation.election_id).where(
+            VoterParticipation.user_id == user_id))
+    return set(db.session.scalars(query))
+
+
+def has_recorded_ballots(election_id):
+    """Freeze candidate metadata for historical or separated accepted content."""
+    from .ballot_verification import identity_separated_schema_exists
+    models = [Vote, BallotIntegrity]
+    if identity_separated_schema_exists():
+        models.extend([Ballot, BallotEvidence])
+    return any(db.session.scalar(db.select(db.exists().where(model.election_id == election_id)))
+               for model in models)
 
 
 def has_legacy_votes(election_id):
@@ -37,11 +69,11 @@ def has_legacy_votes(election_id):
 
 def cast_vote(user, election, candidate_ids=None, *, payload=None, tag=None, session_binding=None):
     """SEC08 acceptance gate: unsigned calls cannot bypass review verification."""
-    from .ballot_submission import accept_ballot
+    from .ballot_submission import accept_identity_separated_ballot
     from .ballot_integrity import BallotIntegrityError
     if candidate_ids is not None or payload is None or tag is None:
         raise BallotIntegrityError()
-    return accept_ballot(user.id, election.id, payload, tag, session_binding)
+    return accept_identity_separated_ballot(user.id, election.id, payload, tag, session_binding)
 
 
 def count_preferences(candidate_ids, ballots, draw_order=None):

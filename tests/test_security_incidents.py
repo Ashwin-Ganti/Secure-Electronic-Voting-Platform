@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from evp.extensions import db
-from evp.models import AuditLog, Vote
+from evp.models import AuditLog, Ballot
 from evp.security.events import emit
 from evp.services import audit
 from tests.ballot_helpers import post_ballot
@@ -28,10 +28,10 @@ def accepted(client, login):
 
 @pytest.mark.parametrize('statement', [
     "UPDATE candidate SET name='TAMPERED-PRIVATE-CANARY' WHERE id=1",
-    "UPDATE ballot_integrity SET tag='TAMPERED-PRIVATE-CANARY'",
-    'UPDATE vote SET candidate_id=3',
-    'DELETE FROM vote_preference WHERE rank=3',
-    'DELETE FROM ballot_integrity',
+    "UPDATE ballot_evidence SET tag='deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef'",
+    'UPDATE ballot SET candidate_id=3',
+    'DELETE FROM ballot_preference WHERE rank=3',
+    'DELETE FROM ballot_evidence',
 ])
 @pytest.mark.parametrize('suffix', ['', '/confirmation'])
 def test_post_vote_tampering_creates_private_timestamped_audit(app, client, accepted, caplog, statement, suffix):
@@ -50,16 +50,18 @@ def test_post_vote_tampering_creates_private_timestamped_audit(app, client, acce
         assert json.loads(entry.details) == {'reason': 'verification_failed'}
         assert audit.verify_chain().ok
         assert 'TAMPERED-PRIVATE-CANARY' not in entry.details
-        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
+        assert 'deadbeef' * 8 not in entry.details
+        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 1
     [event] = [item for item in events(caplog) if item['action'] == 'integrity.stored_ballot_failed']
     assert event['election_id'] == 1 and event['status'] == 409
     assert datetime.fromisoformat(event['detected_at']).utcoffset().total_seconds() == 0
     assert 'TAMPERED-PRIVATE-CANARY' not in json.dumps(events(caplog))
+    assert 'deadbeef' * 8 not in json.dumps(events(caplog))
 
 
 def test_failed_audit_keeps_incident_in_server_log_and_blocks_success(app, client, accepted, monkeypatch, caplog):
     with app.app_context():
-        db.session.execute(db.text("UPDATE ballot_integrity SET tag='bad'"))
+        db.session.execute(db.text("UPDATE ballot_evidence SET tag='deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef'"))
         db.session.commit()
     def broken(*args, **kwargs):
         raise SQLAlchemyError('DO-NOT-LOG-private-driver-details')

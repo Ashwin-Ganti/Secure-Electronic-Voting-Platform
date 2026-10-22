@@ -83,7 +83,7 @@ def test_full_protected_workflow_over_verified_tls(workflow):
     status, headers, _ = workflow.request(url, method='POST', encrypted=False, data=ranking,
                                          extra=f'Cookie: {voter.cookie}\r\nX-Forwarded-Proto: https\r\n')
     assert status == 403 and 'Set-Cookie' not in headers and 'Location' not in headers
-    assert rows(workflow, 'SELECT count(*) FROM vote') == [(0,)]
+    assert rows(workflow, 'SELECT count(*) FROM ballot') == [(0,)]
     for name in ('voter2', 'voter3'):
         denied = Browser(workflow)
         login(denied, 'demo-' + name, f'TEST-ONLY-long-{name}-pass')
@@ -105,12 +105,12 @@ def test_full_protected_workflow_over_verified_tls(workflow):
     fields = review_fields(SimpleNamespace(data=body))
     assert set(fields) == {'payload', 'tag'}
     assert voter.request(url + '/confirm', data={**fields, 'tag': '00' * 32})[0] == 400
-    assert rows(workflow, 'SELECT count(*) FROM vote') == [(0,)]
+    assert rows(workflow, 'SELECT count(*) FROM ballot') == [(0,)]
     assert voter.request(url + '/confirm', data=fields)[1]['Location'] == url + '/confirmation'
     assert b'Vote recorded' in voter.request(url + '/confirmation')[2]
     assert voter.request(url + '/confirm', data=fields)[0] == 409
-    assert rows(workflow, 'SELECT count(*) FROM vote') == [(1,)]
-    assert rows(workflow, 'SELECT count(*) FROM ballot_integrity') == [(1,)]
+    assert rows(workflow, 'SELECT count(*) FROM ballot') == [(1,)]
+    assert rows(workflow, 'SELECT count(*) FROM ballot_evidence') == [(1,)]
     assert voter.request(url + '/results')[1]['Location'] == '/voter/'
     assert voter.request('/admin/elections/1/release', data={})[0] == 403
     admin = Browser(workflow)
@@ -132,7 +132,7 @@ def test_full_protected_workflow_over_verified_tls(workflow):
     # must not depend on cross-OS Docker Desktop bind-mount synchronization.
     workflow.compose('exec', '-T', 'app', 'python', '-c',
                      "import sqlite3\nwith sqlite3.connect('/app/instance/evp.sqlite') as c:\n"
-                     "    c.execute(\"UPDATE ballot_integrity SET tag='tampered'\")\n")
+                     "    c.execute(\"UPDATE ballot_evidence SET tag='deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef'\")\n")
     for browser, path in ((voter, url + '/results'), (second, '/admin/elections/1/results')):
         status, _, body = browser.request(path)
         assert status == 409 and b'Blair Example' not in body and b'Alex Example' not in body, path

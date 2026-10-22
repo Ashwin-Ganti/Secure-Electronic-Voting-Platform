@@ -15,8 +15,9 @@ from ..models import (
 )
 from . import ballot_integrity as integrity
 from .ballot_verification import (
-    StoredBallotIntegrityError, load_verified_election_ballots,
+    StoredBallotIntegrityError, load_verified_legacy_ballots,
     load_verified_identity_separated_ballots, identity_separated_schema_exists,
+    has_identity_linked_ballots,
 )
 from .voting import LEGACY_MESSAGE, existing_vote, has_legacy_votes
 from .eligibility import EligibilityDenied, check_eligibility
@@ -36,6 +37,11 @@ class AcceptedParticipation:
 
 class BallotConflict(ValueError):
     pass
+
+
+class BallotMigrationRequired(BallotConflict):
+    def __init__(self):
+        super().__init__('Voting in this election is temporarily unavailable. Contact the administrator.')
 
 
 class AlreadyVoted(BallotConflict):
@@ -90,7 +96,8 @@ def _lock_and_check(user_id, election_id, *, identity_separated=False):
     # Hold it until commit/rollback, serializing acceptance across connections
     # and processes, including review supersession and application admin writes.
     # SQLite waits up to the connection's busy timeout; exhaustion fails safely.
-    # The Vote unique index is the final guard even outside this service.
+    # The participation primary key (legacy Vote unique index for old callers)
+    # is the final duplicate guard even outside this service.
     db.session.execute(db.update(Election).where(Election.id == election_id)
                        .values(status=Election.status).execution_options(synchronize_session=False))
     user = db.session.get(User, user_id, populate_existing=True)
@@ -115,8 +122,8 @@ def _lock_and_check(user_id, election_id, *, identity_separated=False):
                 VoterParticipation, (user_id, election_id), populate_existing=True) is not None):
         raise AlreadyVoted()
     if identity_separated:
-        if db.session.scalar(db.select(Vote.id).where(Vote.election_id == election_id).limit(1)) is not None:
-            raise BallotConflict('This election contains identity-linked votes. A reviewed migration is required.')
+        if has_identity_linked_ballots(election_id):
+            raise BallotMigrationRequired()
         try:
             candidate_rows, _ = load_verified_identity_separated_ballots(election_id)
         except StoredBallotIntegrityError:
@@ -142,7 +149,7 @@ def _lock_and_check(user_id, election_id, *, identity_separated=False):
     # A fresh review must not certify changed metadata while previously accepted
     # ballots fail verification. Recheck on confirmation too, under this same lock.
     try:
-        candidate_rows, _ = load_verified_election_ballots(election_id)
+        candidate_rows, _ = load_verified_legacy_ballots(election_id)
     except StoredBallotIntegrityError:
         raise ElectionIntegrityConflict() from None
     candidates = [candidate.integrity_data() for candidate in candidate_rows]
@@ -163,7 +170,7 @@ def prepare_ballot(user_id, election_id, candidate_ids, session_binding):
 
 
 def prepare_identity_separated_ballot(user_id, election_id, candidate_ids, session_binding):
-    """SEC-06 service entry point; HTTP integration follows in checkpoint 3."""
+    """Prepare the SEC08 review used by the identity-separated HTTP workflow."""
     return _prepare_ballot(user_id, election_id, candidate_ids, session_binding, identity_separated=True)
 
 

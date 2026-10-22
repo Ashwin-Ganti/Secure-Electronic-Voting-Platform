@@ -2,7 +2,7 @@ from tests.ballot_helpers import post_ballot
 """SEC-01 integration with preferential ballots, MFA, SEC13 and SEC17."""
 
 from evp.extensions import db
-from evp.models import Election, User, Vote, VotePreference
+from evp.models import Election, User, Ballot, BallotPreference, VoterParticipation
 from evp.services import audit
 
 
@@ -38,10 +38,12 @@ def test_verified_registration_approval_ranked_vote_and_controlled_publication(
     response = post_ballot(client, "/voter/elections/1", data=RANKING, follow_redirects=True)
     assert response.request.path == "/voter/elections/1/confirmation"
     with app.app_context():
-        ballot = db.session.scalar(db.select(Vote).where(Vote.user_id == user_id))
+        ballot = db.session.scalar(db.select(Ballot))
+        assert db.session.get(VoterParticipation, (user_id, 1)) is not None
+        assert not hasattr(ballot, "user_id")
         assert ballot.candidate_id == 2
         assert [p.candidate_id for p in ballot.preferences] == [2, 3, 1]
-        assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 3
+        assert db.session.scalar(db.select(db.func.count()).select_from(BallotPreference)) == 3
 
     # Closing requires SEC13; closure alone must not publish SEC17 results.
     change_status(1, "closed")
@@ -62,7 +64,7 @@ def test_verified_registration_approval_ranked_vote_and_controlled_publication(
     change_status(1, "open")
     with app.app_context():
         assert db.session.get(Election, 1).results_released is False
-        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
+        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 1
         assert audit.verify_chain().ok
     login("Amelia Patel", PASSWORD)
     assert client.get("/voter/elections/1/results").headers["Location"] == "/voter/"
@@ -91,5 +93,5 @@ def test_revocation_after_ranked_ballot_display_blocks_submission(
     response = post_ballot(client, "/voter/elections/1", data=RANKING)
     assert response.status_code == 403 and b'name="rank_1"' not in response.data
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
-        assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 0
+        assert db.session.scalar(db.select(db.func.count()).select_from(BallotPreference)) == 0

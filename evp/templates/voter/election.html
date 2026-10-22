@@ -10,7 +10,8 @@
     confirmation</a>
 {% elif election.status != 'open' %}<div class="alert alert-info">This election is not open.</div>{% endif %}
 {% if legacy %}<div class="alert alert-warning">{{ legacy_message }}</div>{% endif %}
-{% set can_vote = election.status == 'open' and not vote and not legacy %}
+{% if migration_required %}<div class="alert alert-warning">Voting in this election is temporarily unavailable. Contact the administrator.</div>{% endif %}
+{% set can_vote = election.status == 'open' and not vote and not legacy and not migration_required %}
 <form method="post" id="preferential-ballot">
     <fieldset {% if not can_vote %}disabled{% endif %}>
         <legend class="h4">Candidates / options</legend>
