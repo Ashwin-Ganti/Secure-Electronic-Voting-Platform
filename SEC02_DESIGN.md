@@ -166,6 +166,13 @@ workers use separate Flask test clients with copies of one legitimate login
 cookie to model tabs and duplicate requests. No acceptance function is mocked.
 There are no sleeps; barrier/future timeouts bound a failed test's runtime.
 
+The different-voter HTTP race authenticates each voter, including real MFA, in
+a separate test client. When combined with SEC-05, reusing one browser for both
+logins would revoke its first server-side session: that request would exit
+before acceptance and leave the other request waiting at the barrier. Separate
+clients preserve both sessions without bypassing authentication or changing
+the barrier timeout.
+
 Each same-voter race must return one success and reject all other submissions.
 Post-race checks verify one consumed review, one Vote, complete preferences,
 one integrity record, SQLite integrity/foreign-key consistency, a valid audit

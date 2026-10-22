@@ -21,6 +21,7 @@ from evp.services import audit, ballot_integrity as integrity
 from evp.services.ballot_submission import AlreadyVoted, accept_ballot, prepare_ballot
 from evp.services.voting import election_result, get_election_tally
 from tests.ballot_helpers import post_ballot, review_fields
+from tests.conftest import complete_mfa
 
 
 URL = '/voter/elections/1'
@@ -186,19 +187,28 @@ def test_sec02_rapid_double_submit_and_retries_do_not_increase_results(app, clie
     assert b'Total votes recorded: <strong>1</strong>' in results.data
 
 
-def test_sec02_different_eligible_voters_can_race_in_same_election(app, client, login, grant_eligibility):
+def test_sec02_different_eligible_voters_can_race_in_same_election(app, grant_eligibility):
     grant_eligibility('demo-voter2')
     submissions = []
     for name in ('voter1', 'voter2'):
-        login(f'demo-{name}', f'TEST-ONLY-long-{name}-pass')
-        envelope = review_fields(client.post(URL, data=RANKS))
+        # SEC-05 retires a browser's previous session on its next login. Keep
+        # each voter's real login/MFA in a separate browser, so neither request
+        # is rejected before it can reach the acceptance coordination barrier.
+        browser = app.test_client()
+        username = f'demo-{name}'
+        response = browser.post('/login', data={
+            'username': username, 'password': f'TEST-ONLY-long-{name}-pass',
+        }, follow_redirects=True)
+        if response.request.path in ('/mfa', '/mfa/setup'):
+            response = complete_mfa(app, browser, username)
+        assert response.status_code == 200
+        assert response.request.path == '/voter/'
+        envelope = review_fields(browser.post(URL, data=RANKS))
         assert set(envelope) == {'payload', 'tag'}
-        submissions.append((client.get_cookie('session').value, envelope))
+        submissions.append((browser, envelope))
 
     def submit(index):
-        cookie, envelope = submissions[index]
-        browser = app.test_client()
-        browser.set_cookie('session', cookie)
+        browser, envelope = submissions[index]
         return browser.post(URL + '/confirm', data=envelope).status_code
 
     with coordinated_acceptance(app, 2):
