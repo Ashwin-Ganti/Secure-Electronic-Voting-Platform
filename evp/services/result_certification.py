@@ -15,7 +15,7 @@ from ..models import Election, ElectionResultCertificate, utc_now
 from .voting import election_result
 
 
-class ResultIntegrityError(Exception):
+class ResultIntegrityError(ValueError):
     """Raised when an election result package fails cryptographic integrity verification."""
     pass
 

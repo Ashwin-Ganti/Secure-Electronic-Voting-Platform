@@ -350,6 +350,16 @@ def results(election_id):
             flash("Results for this election are not yet available to the public.", "warning")
             return redirect(url_for("voter.dashboard"))
 
+        # SEC16 — Verify digital certificate before exposing results to public/voter
+        from ..services.result_certification import verify_result_certificate, ResultIntegrityError
+        cert = getattr(election, "certificate", None)
+        if cert is not None:
+            try:
+                verify_result_certificate(election)
+            except ResultIntegrityError:
+                db.session.rollback()
+                abort(409)
+
         # Integration: Fetch Preferential Voting (FEA-002) results
         from ..services.voting import election_result
         result = None
