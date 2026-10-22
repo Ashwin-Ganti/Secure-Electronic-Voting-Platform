@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..extensions import db
 from ..models import User
-from ..services import audit, mfa, passwords
+from ..services import audit, mfa, passwords, sessions
 from ..services.forms import protected_form
 from ..services.registry import RegistryValidationError, link_voter_card
 
@@ -34,6 +34,8 @@ def role_required(role):
                 session.clear()
                 return redirect(url_for("auth.login"))
             return view(*args, **kwargs)
+        # SEC-05 — Let the central guard recognize role-protected endpoints.
+        wrapped.required_session_role = role
         return wrapped
     return decorate
 
@@ -80,8 +82,16 @@ def _start_session(user, *, mfa_verified=False):
     session["credential_version"] = passwords.credential_digest(user)
     if mfa_verified:
         session["mfa_verified"] = True
-    audit.record("auth.login", actor=user, details={"mfa": True} if mfa_verified else None)
-    db.session.commit()
+    try:
+        # SEC-05 — Existing password/MFA authentication must finish before an
+        # authoritative inactivity record is created. Pending MFA has no row.
+        session["auth_session_token"] = sessions.start_session(user.id)
+        audit.record("auth.login", actor=user, details={"mfa": True} if mfa_verified else None)
+        db.session.commit()
+    except (SQLAlchemyError, sessions.SessionPolicyConfigurationError):
+        db.session.rollback()
+        session.clear()
+        return "Your session could not be established. Please try again later.", 503
     if passwords.needs_password_change(user):
         return redirect(url_for("auth.change_password"))
     return redirect(url_for(f"{user.role}.dashboard"))

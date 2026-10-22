@@ -1,8 +1,8 @@
 """SEC-05 — Server-managed role-aware inactivity policy and session records.
 
-Checkpoint 1 provides lifecycle primitives only; login and request enforcement
-are connected in later checkpoints. Callers supply an already authenticated user
-ID, never a submitted role or timestamp. Mutations are staged in the caller's
+Login creates records after authentication; session_guard enforces protected
+requests. Callers supply an already authenticated user ID, never a submitted
+role or timestamp. Mutations are staged in the caller's
 transaction, so later audit integration can commit or roll back with them.
 """
 
