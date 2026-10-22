@@ -6,7 +6,9 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..auth.routes import role_required
 from ..extensions import db
-from ..models import ApprovalRequest, AuditLog, Candidate, Election, User, Vote, VoterRegistryLink
+from ..models import (
+    ApprovalRequest, AuditLog, Candidate, Election, SecurityAlert, User, Vote, VoterRegistryLink, utc_now,
+)
 from ..services import approvals, audit
 from ..services.eligibility import check_eligibility
 from ..services.forms import protected_form
@@ -108,7 +110,10 @@ def dashboard():
     elections = db.session.scalars(db.select(Election).order_by(Election.id.desc())).all()
     pending_count = db.session.scalar(
         db.select(db.func.count(ApprovalRequest.id)).where(ApprovalRequest.state == "pending"))
-    return render_template("admin/dashboard.html", elections=elections, pending_count=pending_count)
+    open_alert_count = db.session.scalar(
+        db.select(db.func.count(SecurityAlert.id)).where(SecurityAlert.acknowledged_at.is_(None)))
+    return render_template("admin/dashboard.html", elections=elections, pending_count=pending_count,
+                           open_alert_count=open_alert_count)
 
 
 @bp.route("/elections/new", methods=["GET", "POST"])
@@ -324,3 +329,30 @@ def decide_approval(request_id, action):
                     "cancel": "Request cancelled."}
         flash(messages[action], "success")
     return redirect(url_for("admin.approval_list"))
+
+
+@bp.get("/alerts")
+@role_required("admin")
+def alert_list():
+    # SEC14: open alerts first, then the most recent acknowledged ones.
+    open_alerts = db.session.scalars(db.select(SecurityAlert).where(SecurityAlert.acknowledged_at.is_(None))
+                                     .order_by(SecurityAlert.id.desc())).all()
+    reviewed = db.session.scalars(db.select(SecurityAlert).where(SecurityAlert.acknowledged_at.is_not(None))
+                                  .order_by(SecurityAlert.acknowledged_at.desc()).limit(20)).all()
+    return render_template("admin/alerts.html", open_alerts=open_alerts, reviewed=reviewed)
+
+
+@bp.post("/alerts/<int:alert_id>/acknowledge")
+@role_required("admin")
+def acknowledge_alert(alert_id):
+    alert = db.get_or_404(SecurityAlert, alert_id)
+    if alert.acknowledged_at is not None:
+        flash("This alert was already acknowledged.", "info")
+    else:
+        alert.acknowledged_by = g.user.id
+        alert.acknowledged_at = utc_now()
+        audit.record("alert.acknowledge", target_type="security_alert", target_id=alert.id,
+                     details={"rule": alert.rule})
+        db.session.commit()
+        flash("Alert acknowledged.", "success")
+    return redirect(url_for("admin.alert_list"))
