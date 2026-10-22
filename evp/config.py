@@ -15,6 +15,9 @@ class Config:
     # SEC-19 — Bound each read-only SQLite readiness probe's lock wait.
     # This does not change application transaction/busy-timeout behavior.
     AVAILABILITY_PROBE_TIMEOUT_SECONDS = 1.0
+    # SEC-19 — Enable only behind our single header-replacing proxy. Local
+    # Python runs directly and does not trust client forwarding headers.
+    TRUST_PROXY_HEADERS = os.environ.get("TRUST_PROXY_HEADERS", "0") == "1"
     # SEC-05 — Trusted role selects these server-side inactivity limits.
     ADMIN_INACTIVITY_TIMEOUT_SECONDS = 180
     VOTER_INACTIVITY_TIMEOUT_SECONDS = 600

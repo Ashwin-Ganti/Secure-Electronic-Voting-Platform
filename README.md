@@ -135,7 +135,7 @@ containers. **Python does not need to be installed on your computer.**
    docker compose up --build
    ```
 
-6. Open <http://localhost:5056> after the startup log shows Flask is running.
+6. Open <http://localhost:5056> once `docker compose ps` reports healthy services.
 
 The first startup creates the SQLite tables and seeds the existing demo data.
 Use these **DEMO-ONLY** accounts:
@@ -157,17 +157,29 @@ For this election, `demo-voter1` is eligible, `demo-voter2` is ineligible, and
 
 ### How the Docker option works
 
-One service, `web`, uses the official `python:3.14-slim` image, matching the
+The `web` service uses the official `python:3.14-slim` image, matching the
 baseline's tested Python minor version. Runtime dependencies are installed from
 `requirements.txt`. Compose builds the Dockerfile's `development` target, which
-also installs `requirements-dev.txt` and copies the existing tests. There are no
-extra OS packages, database servers, or production web servers.
+also installs `requirements-dev.txt` and copies the existing tests. SEC-19 adds
+an Nginx proxy and Gunicorn with two synchronous worker processes. Only Nginx
+publishes host port 5056; the application port remains internal to Docker.
 
-Startup runs the existing `init-db` and `seed-demo` commands, followed by Flask
-bound to `0.0.0.0:5056`, with debug mode off. Repeated startup preserves existing
+Startup runs the existing `init-db` and `seed-demo` commands once before starting
+Gunicorn on internal port 5056, with debug mode off. Repeated startup preserves existing
 demo records and votes. Compose reads `SECRET_KEY` from the local `.env` (or shell
 environment); the file itself is not copied into the image. A blank or missing
 secret produces a clear Compose configuration error.
+
+Nginx starts after application readiness succeeds. General traffic defaults to
+20 requests/second per socket client with a burst of 40. Authentication POSTs and
+ballot POSTs also have separate limits of 5 requests/second with a burst of 10.
+Excess requests receive HTTP 429 before application execution. Both health
+endpoints bypass these buckets. See [proxy configuration](docker/nginx/README.md)
+for settings, forwarding trust, error behavior and limitations. These are local
+prototype controls, **not national-scale volumetric DDoS protection**.
+
+The local Python option below still runs Flask directly, without Nginx or Docker
+rate limits. Gunicorn installation is skipped on native Windows.
 
 Compose sets `DATABASE_URL=sqlite:///evp.sqlite` to keep SQLite at
 `/app/instance/evp.sqlite`, using Flask's existing path behavior. The host folder

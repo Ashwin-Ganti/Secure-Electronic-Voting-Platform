@@ -8,8 +8,9 @@ COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY evp/ ./evp/
+COPY gunicorn.conf.py ./
 EXPOSE 5056
-CMD ["python", "-m", "flask", "--app", "evp", "run", "--host=0.0.0.0", "--port=5056"]
+CMD ["python", "-m", "gunicorn", "--config", "gunicorn.conf.py", "evp:create_app()"]
 
 # Compose uses this development target so the existing pytest suite is available.
 FROM runtime AS development

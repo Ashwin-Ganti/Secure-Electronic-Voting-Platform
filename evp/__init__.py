@@ -15,6 +15,12 @@ def create_app(test_config=None):
         raise RuntimeError("Set SECRET_KEY in your environment or .env; see README.md.")
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     db.init_app(app)
+    if app.config["TRUST_PROXY_HEADERS"]:
+        # SEC-19 — Compose keeps Gunicorn internal; Nginx overwrites these two
+        # headers. Preserve real-client audit/SEC14 attribution through one hop.
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=0,
+                                x_port=0, x_prefix=0)
 
     from .models import User
     from .auth.routes import bp as auth_bp

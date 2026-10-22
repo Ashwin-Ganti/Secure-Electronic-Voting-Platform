@@ -65,6 +65,9 @@ Docker Compose runs the existing baseline on localhost:5056 with the host folder
 instance/docker mounted at /app/instance. Open instance/docker/evp.sqlite in a
 VS Code SQLite viewer to inspect Docker data. Local Python uses instance/evp.sqlite
 and keeps Flask's default port 5000.
+SEC-19 publishes only the Nginx `proxy`; `web` runs two Gunicorn worker processes
+on the internal network. Preserve the header-replacing proxy boundary and keep
+TRUST_PROXY_HEADERS disabled for direct local Python. See docker/nginx/README.md.
 See README.md for the local .env setup. Source files are copied during build;
 rebuild after source or dependency changes. No host virtual environment is mounted.
 

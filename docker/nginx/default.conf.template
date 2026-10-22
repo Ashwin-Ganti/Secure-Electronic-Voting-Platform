@@ -1,0 +1,93 @@
+# SEC-19 — Local request filtering, not national-scale volumetric DDoS protection.
+# The rate key is the socket peer; never trust incoming X-Forwarded-For/Real-IP.
+limit_req_zone $binary_remote_addr zone=general:10m rate=${EVP_GENERAL_RATE};
+map $request_method $post_client {
+    default "";
+    POST $binary_remote_addr;
+}
+limit_req_zone $post_client zone=authentication:10m rate=${EVP_AUTH_RATE};
+limit_req_zone $post_client zone=ballot:10m rate=${EVP_BALLOT_RATE};
+
+# SEC-19 — Docker DNS tracks a recreated web container without a stale upstream.
+resolver 127.0.0.11 valid=10s ipv6=off;
+upstream evp_app {
+    zone evp_app 64k;
+    server web:5056 resolve;
+}
+
+# SEC-19 — Operational evidence without query strings, cookies or request bodies.
+log_format availability '$remote_addr "$request_method $uri $server_protocol" '
+                        '$status $request_time limit=$limit_req_status';
+
+server {
+    listen 5056;
+    server_name _;
+    access_log /dev/stdout availability;
+    error_log /dev/stderr warn;
+    limit_req_log_level notice;
+    limit_req_status 429;
+    client_max_body_size ${EVP_MAX_BODY_SIZE};
+    client_header_timeout 10s;
+    client_body_timeout 10s;
+    send_timeout 30s;
+    keepalive_timeout 15s;
+
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $http_host;
+    # SEC-19 — Replace forwarding headers rather than append untrusted claims.
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-Host "";
+    proxy_set_header X-Forwarded-Port "";
+    proxy_set_header X-Forwarded-Prefix "";
+    proxy_connect_timeout 3s;
+    proxy_send_timeout 30s;
+    proxy_read_timeout 35s;
+    proxy_request_buffering on;
+    proxy_buffering on;
+    # SEC-19 — Never automatically replay a ballot/admin POST after an error.
+    proxy_next_upstream off;
+    proxy_intercept_errors off;
+
+    error_page 429 = @throttled;
+    error_page 413 = @too_large;
+    error_page 502 504 = @unavailable;
+
+    # Monitoring is independent of user traffic's rate buckets.
+    location = /health/live { proxy_pass http://evp_app; }
+    location = /health/ready { proxy_pass http://evp_app; }
+
+    location ~ ^/(login|register|password|mfa(/setup)?)$ {
+        limit_req zone=general burst=${EVP_GENERAL_BURST} nodelay;
+        limit_req zone=authentication burst=${EVP_AUTH_BURST} nodelay;
+        proxy_pass http://evp_app;
+    }
+    location ~ ^/voter/elections/[0-9]+(/confirm)?$ {
+        limit_req zone=general burst=${EVP_GENERAL_BURST} nodelay;
+        limit_req zone=ballot burst=${EVP_BALLOT_BURST} nodelay;
+        proxy_pass http://evp_app;
+    }
+    location / {
+        limit_req zone=general burst=${EVP_GENERAL_BURST} nodelay;
+        proxy_pass http://evp_app;
+    }
+
+    location @throttled {
+        default_type application/json;
+        add_header Retry-After 1 always;
+        add_header Cache-Control no-store always;
+        return 429 '{"status":"throttled"}';
+    }
+    location @too_large {
+        default_type application/json;
+        return 413 '{"status":"request_too_large"}';
+    }
+    location @unavailable {
+        default_type application/json;
+        add_header Cache-Control no-store always;
+        return 503 '{"status":"unavailable"}';
+    }
+}
