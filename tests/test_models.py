@@ -9,7 +9,7 @@ def test_models_relationships_and_persistence(app):
         voter = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
         election = db.session.get(Election, 1)
         candidate = election.candidates[0]
-        cast_vote(voter, election, candidate.id)
+        cast_vote(voter, election, [c.id for c in election.candidates])
         db.session.remove()
         election = db.session.get(Election, 1)
         assert len(election.candidates) == 3
@@ -47,7 +47,7 @@ def test_cli_initialization_and_repeatable_seed(app):
         assert db.session.scalar(db.select(db.func.count(Candidate.id))) == 3
         voter = db.session.scalar(db.select(User).where(User.role == "voter"))
         election = db.session.get(Election, 1)
-        cast_vote(voter, election, election.candidates[0].id)
+        cast_vote(voter, election, [c.id for c in election.candidates])
         election.status = "closed"
         db.session.commit()
     assert runner.invoke(args=["seed-demo"]).exit_code == 0

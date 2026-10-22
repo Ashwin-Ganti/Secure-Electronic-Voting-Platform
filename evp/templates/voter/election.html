@@ -1,23 +1,47 @@
 {% extends 'base.html' %}
 {% block content %}
-<h1>{{ election.title }}</h1><p>{{ election.description }}</p><p>Status: {{ election.status }}</p>
+<h1>{{ election.title }}</h1>
+<p>{{ election.description }}</p>
+<p>Status: {{ election.status }}</p>
+
 {% if vote %}
 <div class="alert alert-success">You have already voted in this election.</div>
-<a class="btn btn-outline-primary mb-3" href="{{ url_for('voter.confirmation', election_id=election.id) }}">View confirmation</a>
+<a class="btn btn-outline-primary mb-3" href="{{ url_for('voter.confirmation', election_id=election.id) }}">View
+    confirmation</a>
 {% elif election.status != 'open' %}<div class="alert alert-info">This election is not open.</div>{% endif %}
-{% set can_vote = election.status == 'open' and not vote %}
-<form method="post">
-<fieldset {% if not can_vote %}disabled{% endif %}>
-<legend class="h4">Candidates / options</legend>
-{% for candidate in election.candidates %}
-<div class="card mb-2"><div class="card-body">
-<div class="form-check"><input class="form-check-input" type="radio" name="candidate_id" value="{{ candidate.id }}" id="candidate-{{ candidate.id }}" required>
-<label class="form-check-label fw-bold" for="candidate-{{ candidate.id }}">{{ candidate.name }}</label></div>
-<p class="mb-0 mt-1">{{ candidate.description }}</p>
-</div></div>
-{% else %}<p>No candidates have been added.</p>{% endfor %}
-{% if can_vote and election.candidates %}<button class="btn btn-primary my-3">Submit vote</button>{% endif %}
-</fieldset>
+{% if legacy %}<div class="alert alert-warning">{{ legacy_message }}</div>{% endif %}
+{% set can_vote = election.status == 'open' and not vote and not legacy %}
+<form method="post" id="preferential-ballot">
+    <fieldset {% if not can_vote %}disabled{% endif %}>
+        <legend class="h4">Candidates / options</legend>
+        {% if election.candidates|length == 1 %}
+        <p id="ranking-help">Full preferential voting: there is one candidate. Assign rank 1 to cast your ballot.</p>
+        {% elif election.candidates %}
+        <p id="ranking-help">Full preferential voting: rank every candidate from 1 to {{ election.candidates|length }}.
+            Rank 1 is your first choice. Use each number exactly once. To move a rank to another candidate,
+            first change its current selection to Choose rank.</p>
+        {% endif %}
+        {% for candidate in election.candidates %}
+        <div class="card mb-2">
+            <div class="card-body">
+                <div><label class="form-label fw-bold" for="candidate-{{ candidate.id }}">{{ candidate.name
+                        }}</label>
+                    <select class="form-select w-auto" name="rank_{{ candidate.id }}" id="candidate-{{ candidate.id }}"
+                        aria-describedby="ranking-help" required>
+                        <option value="">Choose rank</option>
+                        {% for rank in range(1, election.candidates|length + 1) %}
+                        <option value="{{ rank }}" {% if ranks.get(candidate.id)==rank|string %}selected{% endif %}>{{
+                            rank }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <p class="mb-0 mt-1">{{ candidate.description }}</p>
+            </div>
+        </div>
+        {% else %}<p>No candidates have been added.</p>{% endfor %}
+        {% if can_vote and election.candidates %}<button class="btn btn-primary my-3">Submit vote</button>{% endif %}
+    </fieldset>
 </form>
+<script src="{{ url_for('static', filename='js/voting.js') }}" defer></script>
 <a href="{{ url_for('voter.dashboard') }}">Back to dashboard</a>
 {% endblock %}
