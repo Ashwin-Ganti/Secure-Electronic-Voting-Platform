@@ -64,6 +64,11 @@ def approve(request, user):
     if request.to_status == "open" and not election.candidates:
         raise ApprovalError("Add at least one candidate before opening the election.")
     election.status = request.to_status
+    # SEC17: if an election is reopened or moved to draft, its released results are hidden again.
+    if request.to_status != "closed" and election.results_released:
+        election.results_released = False
+        election.results_released_at = None
+        election.results_released_by = None
     _decide(request, user, "approved")
     audit.record("election.status_change", actor=user, target_type="election", target_id=election.id,
                  details={"from": request.from_status, "to": request.to_status, "request_id": request.id,

@@ -125,3 +125,20 @@ def test_every_step_is_audited(app, admins):
             ("approval.request", "demo-admin2"), ("approval.cancel", "demo-admin2"),
             ("approval.request", "demo-admin"), ("election.status_change", "demo-admin2"),
         ]
+
+
+def test_reopening_by_approval_hides_released_results(app, admins):
+    """SEC17 rule still applies when the status change goes through SEC13 approval."""
+    with app.app_context():
+        election = _election()
+        election.status = "closed"
+        election.results_released = True
+        election.results_released_by = _user("demo-admin").id
+        db.session.commit()
+        request = approvals.request_status_change(election, "open", _user("demo-admin"))
+        assert _election().results_released  # still released while only requested
+        approvals.approve(request, _user("demo-admin2"))
+        election = _election()
+        assert election.status == "open"
+        assert not election.results_released
+        assert election.results_released_at is None and election.results_released_by is None
