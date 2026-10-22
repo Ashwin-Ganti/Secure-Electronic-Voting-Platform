@@ -6,7 +6,7 @@ from ..auth.routes import role_required
 from ..extensions import db
 from ..models import AuditLog, Candidate, Election, Vote
 from ..services import audit
-from ..services.voting import release_election_results
+from ..services.voting import LEGACY_MESSAGE, election_result, has_legacy_votes
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -48,6 +48,9 @@ def manage_election(election_id):
 @role_required("admin")
 def create_candidate(election_id):
     election = db.get_or_404(Election, election_id)
+    if election.votes:
+        flash("Candidates cannot be added after voting has begun.", "danger")
+        return redirect(url_for("admin.manage_election", election_id=election.id))
     if request.method == "POST":
         name = request.form.get("name", "").strip()
         if not name or len(name) > 200:
@@ -123,11 +126,22 @@ def results(election_id):
         .where(Candidate.election_id == election.id)
         .group_by(Candidate.id).order_by(Candidate.display_order, Candidate.id)
     ).all()
+    result = None
+    counting_error = None
+    if has_legacy_votes(election.id):
+        counting_error = LEGACY_MESSAGE
+    else:
+        try:
+            result = election_result(election)
+        except ValueError as error:
+            counting_error = str(error)
     # SEC12: viewing results is logged because it matters while an election is still open.
     audit.record("election.results_view", target_type="election", target_id=election.id,
                  details={"status": election.status}, commit=True)
     return render_template("admin/results.html", election=election, rows=rows,
-                           total=sum(count for _, count in rows))
+                           total=sum(count for _, count in rows), result=result,
+                           counting_error=counting_error,
+                           candidate_names={candidate.id: candidate.name for candidate in election.candidates})
 
 
 AUDIT_PAGE_SIZE = 100

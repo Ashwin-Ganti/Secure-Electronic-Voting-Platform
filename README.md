@@ -6,7 +6,7 @@ Secure software systems_Secure Electronic Voting Platform - Assignment 3 Group 2
 
 A small local Flask application providing the common functional foundation for
 future security work. Voters can participate in open elections; administrators
-can create elections, add options, change status, and view vote counts.
+can create elections, add options, change status, and view full preferential voting results.
 
 ## BASELINE STATUS
 
@@ -55,6 +55,7 @@ No Bootstrap JavaScript is needed.
 │   ├── voter/                # Dashboard, selection, confirmation
 │   ├── services/voting.py     # Small vote submission operation
 │   ├── services/audit.py      # SEC12 tamper-evident audit log
+│   ├── services/mfa.py        # SEC03 authenticator codes for admins
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
 ├── tests/                    # Isolated SQLite functional tests
@@ -150,7 +151,8 @@ Local Python still uses `instance/evp.sqlite`; Docker uses the separate
 1. Run `docker compose up --build` and open <http://localhost:5056>.
 2. In VS Code Explorer, open `instance/docker/evp.sqlite` with your SQLite viewer.
 3. Select the `user` table to see registered voters. Elections, candidates and
-   votes are stored in the `election`, `candidate`, and `vote` tables.
+   ballots are stored in the `election`, `candidate`, `vote`, and
+   `vote_preference` tables.
 4. Refresh/reopen the viewer after registration or another form submission;
    viewers may cache results instead of automatically updating.
 
@@ -320,6 +322,9 @@ It identifies the demo election by its title and creator; use a database reset
 if you need a pristine demo. Demo passwords are stored as hashes, not plaintext.
 Public password strings in the seeding code are intentionally demo-only.
 
+Since SEC03, every demo account needs an authenticator app. The first login of
+each account shows a QR code to scan; see the SEC03 section below.
+
 ## Run the application
 
 For local Python, with `SSSA3` active:
@@ -345,7 +350,7 @@ not perform real-world identity or voter-eligibility verification.
    log in as either existing demo voter.
 3. View the voter dashboard listing currently open elections.
 4. Open an election and read its candidate descriptions.
-5. Select one candidate and submit the vote.
+5. Rank every candidate from 1 to N, using each rank once, and submit the ballot.
 6. Receive the confirmation page and return to the dashboard.
 
 The dashboard marks elections already voted in. A simple application-level
@@ -360,11 +365,11 @@ business logic, not a concurrency-safe duplicate-voting security control.
 4. Add candidates/options and descriptions.
 5. Change its status to open when it has at least one candidate.
 6. Log out, demonstrate voting as a voter, then log back in as the admin.
-7. View results showing each candidate's vote count, total votes, and status.
+7. View first-choice totals, instant-runoff rounds, eliminations, winner or unresolved tie, and status.
 8. Change the status to closed to remove it from the open-election listing.
 
 The baseline allows all changes between draft, open, and closed, including
-reopening. Candidate additions are allowed in any status. Status changes do not
+reopening. Candidate additions are allowed in any status until the first ballot is recorded; afterwards the candidate set is fixed. Status changes do not
 clear existing votes. There are no scheduled opening times, candidate editing or
 deleting, election deletion, or account-management screens.
 
@@ -375,14 +380,38 @@ deleting, election deletion, or account-management screens.
 | User | ID, unique username, password hash, voter/admin role, creation time; created elections and votes |
 | Election | ID, title, description, draft/open/closed status, creator, creation time; candidates and votes |
 | Candidate | ID, election, name, description, display order; recorded votes |
-| Vote | ID, voter, election, selected candidate, creation time |
+| Vote | ID, voter, election, first-choice candidate (retained for compatibility), creation time; ordered preferences |
+| VotePreference | ID, ballot, candidate, rank; unique candidate and rank per ballot |
 | AuditLog | SEC12: sequence, time, actor, action, outcome, target, details, source IP, previous hash, entry hash |
 | AuditChainHead | SEC12: single row with the latest sequence, latest hash and its MAC |
+| MfaCredential | SEC03: user, authenticator secret, confirmed flag, last used time step |
 
-All voters can participate in all open elections. Each ballot selects one
-candidate. The voting service checks that the candidate belongs to the election
-and the election is open. Results aggregate stored votes and include candidates
-with zero votes. Admin results are available in every election status.
+All voters can participate in open elections accepting full preferential ballots.
+Every candidate must be ranked exactly once from 1 to N. The voting service checks
+complete candidate coverage and that the election is open. Instant-runoff counting
+transfers ballots from the lowest candidate until someone receives more than half
+the votes. If candidates tie for lowest, compare their original rank-2 totals
+across all ballots and eliminate the candidate with the fewest second preferences.
+If still tied, closed elections use a saved random elimination priority among the
+remaining tied candidates. Open/draft results remain unresolved when a draw is
+needed. Each round explains its tiebreak; refreshing results reuses the saved draw.
+This is the project's chosen second-preference tiebreak, not a claim to implement
+a jurisdiction's statutory counting rules.
+
+After updating, run `python -m flask --app evp init-db` before restarting local
+Python to create `election_tie_draw`. Docker creates it during initialization after
+rebuilding. Existing votes are preserved; no reset is needed for this update.
+Results include zero counts and each round. Admin results remain available in every
+status, with results labelled provisional until closed.
+
+See [the full preferential SDLC record](docs/full-preferential-sdlc.md) for
+requirements, design, tests, rollout and maintenance. For an existing local database,
+stop the app, back it up, then run `python -m flask --app evp init-db` to create the
+new `vote_preference` table before restarting. Docker initializes it on startup
+after `docker compose up --build`. Existing single-choice votes are preserved:
+their elections show stored counts but cannot accept preferential ballots or
+produce a preferential winner. Create a new election; missing preferences cannot
+be inferred. No reset is required.
 
 Vote records directly link voter identities to their selections. This is
 intentional for the baseline and must be revisited if ballot secrecy is selected
@@ -396,6 +425,8 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | GET | `/` | Redirect to login or the user's dashboard |
 | GET, POST | `/login` | Provisional login |
 | GET, POST | `/register` | Create a demonstration voter account |
+| GET, POST | `/mfa` | SEC03 admin verification code after the password |
+| GET, POST | `/mfa/setup` | SEC03 first-time authenticator setup (QR code) |
 | POST | `/logout` | Logout |
 | GET | `/admin/` | Admin dashboard |
 | GET, POST | `/admin/elections/new` | Create election |
@@ -429,6 +460,122 @@ tests; they do not establish completion of future SEC-XX security requirements.
 SEC12 security tests are in `tests/test_audit_chain.py` (hash chain and tamper
 detection), `tests/test_audit_events.py` (events written by the app) and
 `tests/test_audit_page.py` (admin page and `audit-verify`).
+
+SEC03 tests are in `tests/test_mfa_service.py` (code checking), `tests/test_mfa_login.py`
+(login flow) and `tests/test_mfa_reset.py` (reset command). The shared `login`
+fixture in `tests/conftest.py` completes MFA automatically for admin accounts.
+
+## Continuous integration with GitHub Actions
+
+`.github/workflows/tests.yml` defines the **EVP Tests** workflow. It runs on
+pushes to any branch, pull requests when opened or updated, merge-queue checks
+(if a queue is enabled), and manual runs from the Actions tab. PR runs test
+GitHub's proposed merge result, while push runs test the pushed commit. A push
+with an open PR can produce both runs.
+
+The **Pytest** job uses Ubuntu and Python 3.14, installs
+`requirements-dev.txt`, and runs:
+
+```bash
+python -m pytest tests/ -vv --tb=short
+```
+
+The existing fixtures create temporary SQLite databases and test configuration.
+CI does not need Docker, a local `.env`, GitHub secrets, or the development
+SQLite database. This workflow tests Python functionality; it does not build the
+Docker image, deploy the app, or generate tests.
+
+### Adding tests for a feature
+
+Include tests in the same change as the feature. Put them under `tests/`, using
+filenames such as `test_feature_name.py` and functions named `test_*`. Use the
+shared `app`, `client`, and `login` fixtures where appropriate. Check successful
+behavior and meaningful rejected/error cases without using the real database.
+
+Pytest automatically discovers new matching tests on each run, so there is no
+per-feature workflow edit. Existing tests also run to catch regressions.
+
+### Enable CI and require it before merging (maintainer setup)
+
+1. Review, commit and push the workflow through the maintainer's normal process,
+   and merge it into `main`. Branches need the workflow file for push runs.
+2. On GitHub, open **Actions → EVP Tests**, select a run, then open **Pytest →
+   Run all tests** to inspect the test names and failures. Confirm a successful
+   run before selecting the check in branch protection. If Actions is disabled
+   by repository or organization policy, a maintainer must enable it first.
+3. In repository **Settings → Branches**, add or edit the protection rule for
+   `main` (or use an equivalent branch ruleset).
+4. Enable **Require a pull request before merging** and **Require status checks
+   to pass before merging**. Select this workflow's **Pytest** check.
+5. Enable **Require branches to be up to date before merging**. If the rule
+   should apply to administrators too, enable **Do not allow bypassing the above
+   settings**. Save the rule. Availability depends on the GitHub plan and
+   repository visibility.
+
+The workflow produces a pass/fail check; branch protection separately enforces
+it. Without that GitHub setting, a failed workflow alone does not block merges.
+Keep the job name **Pytest** stable after making it required. Fix the feature or
+its tests and push again to rerun checks. Manual **Run workflow** is available
+when the workflow exists on the default branch. `merge_group` support does not
+itself enable a merge queue.
+
+## SEC03 Multi-Factor Authentication for Privileged Users
+
+Issue #10. Every user (administrators and voters) must enter a 6-digit code from
+an authenticator app (Google Authenticator, Microsoft Authenticator or similar)
+after their password. The first version (PR #30) covered administrators only;
+the scope was then extended to voter accounts.
+
+### Login flow
+
+1. The user enters a correct username and password. They are **not** logged in
+   yet; the session only remembers that the password step passed.
+2. First time: `/mfa/setup` shows a QR code (and the key for manual entry). The
+   user scans it and enters a code to confirm the app works. Newly registered
+   voters do this at their first login.
+3. Later logins: `/mfa` asks for the current code.
+4. A valid code starts a new session marked as MFA verified and opens the admin
+   or voter dashboard. Admin and voter pages also check this flag, so a session
+   without it is sent back to the login page.
+
+### Rules
+
+- Codes use TOTP (RFC 6238) through the `pyotp` library: 6 digits, 30 seconds.
+- One 30-second step either side is accepted for small clock differences.
+- A code that was already accepted cannot be used again (replay protection).
+- 5 wrong codes, or 5 minutes without a code, cancel the login and the password
+  must be entered again.
+- MFA applies to every role in `MFA_REQUIRED_ROLES` in `evp/services/mfa.py`
+  (`admin` and `voter`).
+- The shared `login` test fixture completes MFA for any account, so tests that
+  log in as a voter or admin keep working.
+- Audit log entries (SEC12): `auth.password`, `auth.mfa_enrol`, `auth.mfa`
+  failures, `auth.login` with `mfa=True`, and `mfa.reset`. Secrets and codes are
+  never logged.
+
+### Demo and reset
+
+Install the new dependencies first (`docker compose up --build`, or
+`python -m pip install -r requirements-dev.txt`). Log in as `demo-admin` or a
+demo voter, scan the QR code with a phone, and enter the code. Each account gets
+its own entry in the authenticator app.
+
+To remove a user's authenticator (lost phone, or to show the setup again):
+
+```bash
+python -m flask --app evp mfa-reset demo-admin
+docker compose run --rm web python -m flask --app evp mfa-reset demo-admin
+```
+
+### Known limitations
+
+- The TOTP secret is stored in the database without encryption (encryption at
+  rest is SEC11).
+- The first setup trusts whoever passes the password step. In production the
+  setup link would be sent separately to the verified account holder.
+- There are no backup codes; a lost phone needs `mfa-reset`.
+- The wrong-code counter lives in the signed session cookie, so restarting the
+  login resets it. Account lockout is a separate requirement.
 
 ## SEC12 Tamper-Evident Audit Logging
 
@@ -532,7 +679,7 @@ This modifies demo data permanently. Reset the demo database afterwards
 - Election status and candidate management are deliberately permissive.
 - There are no schema migrations yet.
 
-Intentionally deferred controls include MFA, password policies and recovery,
+Intentionally deferred controls include password policies and recovery,
 lockout, rate limiting, advanced session management and RBAC, CSRF protection,
 security headers, security monitoring, ballot secrecy/anonymity,
 encrypted ballots or storage, vote signatures, cryptographic integrity,

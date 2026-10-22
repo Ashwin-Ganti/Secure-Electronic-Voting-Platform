@@ -4,7 +4,7 @@ import json
 import pytest
 
 from evp.extensions import db
-from evp.models import AuditLog, Election
+from evp.models import AuditLog, Election, Vote, VotePreference
 from evp.services import audit
 
 ADMIN = ("demo-admin", "DEMO-ONLY-admin")
@@ -96,7 +96,7 @@ def test_admin_actions_are_logged(app, client, login):
     client.post(base + "/status", data={"status": "open"})
     client.get(base + "/results")
 
-    actions = [e.action for e in _entries(app) if e.action != "auth.login"]
+    actions = [e.action for e in _entries(app) if not e.action.startswith("auth.")]
     assert actions == ["election.create", "candidate.create", "election.status_change",
                        "election.results_view"]
     for entry in _entries(app):
@@ -124,11 +124,14 @@ def test_rejected_status_changes_are_logged_as_failures(app, client, login):
 def test_voting_writes_no_ballot_choice_to_the_audit_log(app, client, login):
     """AC3: casting votes adds nothing that reveals what anyone voted for."""
     login()
-    client.post("/voter/elections/1", data={"candidate_id": "2"})
+    client.post("/voter/elections/1", data={"rank_1": "2", "rank_2": "1", "rank_3": "3"})
     login("demo-voter2", "DEMO-ONLY-voter2")
-    client.post("/voter/elections/1", data={"candidate_id": "3"})
+    client.post("/voter/elections/1", data={"rank_1": "3", "rank_2": "2", "rank_3": "1"})
+    with app.app_context():
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 2
+        assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 6
     actions = {e.action for e in _entries(app)}
-    assert actions == {"auth.login"}
+    assert actions == {"auth.password", "auth.mfa_enrol", "auth.login"}
     text = _all_audit_text(app)
     for name in ("Alex Example", "Blair Example", "Casey Example"):
         assert name not in text

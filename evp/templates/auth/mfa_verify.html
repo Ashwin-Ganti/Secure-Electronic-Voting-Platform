@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block title %}Verification code · EVP{% endblock %}
+{% block content %}
+<div class="card form-card"><div class="card-body">
+<h1 class="h3">Enter verification code</h1>
+<p>Your account needs a second step. Open your authenticator app and enter the 6-digit code for EVP Group 24.</p>
+<form method="post">
+  <div class="mb-3"><label class="form-label" for="code">6-digit code</label>
+    <input class="form-control" id="code" name="code" inputmode="numeric" autocomplete="one-time-code"
+           pattern="[0-9]{6}" maxlength="6" required autofocus></div>
+  <button class="btn btn-primary">Verify</button>
+</form>
+<p class="mt-3 mb-0"><a href="{{ url_for('auth.login') }}">Cancel and return to login</a></p>
+</div></div>
+{% endblock %}

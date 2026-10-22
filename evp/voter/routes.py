@@ -3,7 +3,7 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, request
 from ..auth.routes import role_required
 from ..extensions import db
 from ..models import Election, Vote
-from ..services.voting import cast_vote, existing_vote, are_results_public, get_election_tally
+from ..services.voting import LEGACY_MESSAGE, cast_vote, existing_vote, has_legacy_votes
 
 bp = Blueprint("voter", __name__, url_prefix="/voter")
 
@@ -21,20 +21,30 @@ def dashboard():
 @role_required("voter")
 def election_detail(election_id):
     election = db.get_or_404(Election, election_id)
+    legacy = has_legacy_votes(election.id)
+    ranks = {}
     if request.method == "POST":
+        ranks = {candidate.id: request.form.get(f"rank_{candidate.id}", "")
+                 for candidate in election.candidates}
         try:
-            candidate_id = int(request.form.get("candidate_id", ""))
-        except ValueError:
-            flash("Select a candidate.", "danger")
-        else:
+            fields = {f"rank_{candidate.id}" for candidate in election.candidates}
+            submitted = {key for key in request.form if key.startswith("rank_")}
+            if submitted != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+                raise ValueError("Rank every candidate exactly once, from 1 to the number of candidates.")
             try:
-                cast_vote(g.user, election, candidate_id)
-            except ValueError as error:
-                flash(str(error), "danger")
-            else:
-                return redirect(url_for("voter.confirmation", election_id=election.id))
+                ranked = [(int(rank), candidate_id) for candidate_id, rank in ranks.items()]
+            except ValueError:
+                raise ValueError("Enter a whole-number rank for every candidate.") from None
+            if sorted(rank for rank, _ in ranked) != list(range(1, len(fields) + 1)):
+                raise ValueError("Use each rank from 1 to the number of candidates exactly once.")
+            cast_vote(g.user, election, [candidate_id for _, candidate_id in sorted(ranked)])
+        except ValueError as error:
+            flash(str(error), "danger")
+        else:
+            return redirect(url_for("voter.confirmation", election_id=election.id))
     return render_template("voter/election.html", election=election,
-                           vote=existing_vote(g.user.id, election.id))
+                           vote=existing_vote(g.user.id, election.id), ranks=ranks,
+                           legacy=legacy, legacy_message=LEGACY_MESSAGE)
 
 
 @bp.get("/elections/<int:election_id>/confirmation")

@@ -3,50 +3,25 @@
 <h1>{{ election.title }}</h1>
 <p>{{ election.description }}</p>
 <p>Current status: <strong>{{ election.status }}</strong></p>
-
-<form method="post" action="{{ url_for('admin.change_status', election_id=election.id) }}" class="d-flex gap-2 align-items-center mb-4">
-  <label for="status">Status</label>
-  <select name="status" id="status" class="form-select w-auto">
-    {% for status in ['draft', 'open', 'closed'] %}
-      <option value="{{ status }}" {% if election.status == status %}selected{% endif %}>{{ status }}</option>
-    {% endfor %}
-  </select>
-  <button class="btn btn-primary">Update status</button>
+<form method="post" action="{{ url_for('admin.change_status', election_id=election.id) }}"
+    class="d-flex gap-2 align-items-center mb-4">
+    <label for="status">Status</label>
+    <select name="status" id="status" class="form-select w-auto">
+        {% for status in ['draft', 'open', 'closed'] %}<option value="{{ status }}" {% if election.status==status
+            %}selected{% endif %}>{{ status }}</option>{% endfor %}
+    </select><button class="btn btn-primary">Update status</button>
 </form>
 
 <h2 class="h4">Candidates / options</h2>
 <ul class="list-group mb-3">
-  {% for candidate in election.candidates %}
-    <li class="list-group-item">
-      <strong>{{ candidate.name }}</strong>
-      <p class="mb-0">{{ candidate.description }}</p>
+    {% for candidate in election.candidates %}<li class="list-group-item"><strong>{{ candidate.name }}</strong>
+        <p class="mb-0">{{ candidate.description }}</p>
     </li>
-  {% else %}
-    <li class="list-group-item">No candidates yet.</li>
-  {% endfor %}
+    {% else %}<li class="list-group-item">No candidates yet.</li>{% endfor %}
 </ul>
-<a class="btn btn-primary mb-3" href="{{ url_for('admin.create_candidate', election_id=election.id) }}">Add candidate</a>
-
-<div class="card mb-4">
-  <div class="card-body">
-    <h3 class="h5">Results & Publication Control</h3>
-    <p>Results Status: 
-      {% if election.results_released %}
-        <span class="badge bg-success">Published</span>
-      {% else %}
-        <span class="badge bg-secondary">Unpublished</span>
-      {% endif %}
-    </p>
-    {% if election.status == 'closed' and not election.results_released %}
-    <form method="post" action="{{ url_for('admin.release_results', election_id=election.id) }}" class="mb-2">
-      <button class="btn btn-success" type="submit">Publish Results</button>
-    </form>
-    {% endif %}
-    <a class="btn btn-outline-primary" href="{{ url_for('admin.results', election_id=election.id) }}">View internal tally</a>
-  </div>
-</div>
-
-<div>
-  <a class="btn btn-link ps-0" href="{{ url_for('admin.dashboard') }}">Back to dashboard</a>
-</div>
+{% if not election.votes %}
+<a class="btn btn-primary" href="{{ url_for('admin.create_candidate', election_id=election.id) }}">Add candidate</a>
+{% else %}<p>Candidates cannot be added after voting has begun.</p>{% endif %}
+<a class="btn btn-outline-primary" href="{{ url_for('admin.results', election_id=election.id) }}">View results</a>
+<a class="btn btn-link" href="{{ url_for('admin.dashboard') }}">Back to dashboard</a>
 {% endblock %}

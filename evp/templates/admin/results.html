@@ -1,44 +1,74 @@
 {% extends 'base.html' %}
 {% block content %}
-<h1>Election internal tally</h1><h2 class="h4">{{ election.title }}</h2>
-<p>
-  Status: <strong>{{ election.status }}</strong> | 
-  Results Released: 
-  {% if election.results_released %}
-    <span class="badge bg-success">Published</span>
-  {% else %}
-    <span class="badge bg-secondary">Unpublished</span>
-  {% endif %}
-</p>
+<h1>Election results</h1>
+<h2 class="h4">{{ election.title }}</h2>
+<p>Status: <strong>{{ election.status }}</strong></p>
+{% if election.status != 'closed' %}<p class="alert alert-info">Provisional results: the election is not closed.</p>{%
+endif %}
 <p>Total votes recorded: <strong>{{ total }}</strong></p>
-
+{% if counting_error %}<div class="alert alert-warning">{{ counting_error }}</div>{% endif %}
+<h3 class="h5">First-choice counts{% if counting_error %} (stored selections){% endif %}</h3>
 <table class="table">
-  <thead>
-    <tr>
-      <th>Candidate / option</th>
-      <th>Vote count</th>
-    </tr>
-  </thead>
-  <tbody>
-    {% for candidate, count in rows %}
-      <tr>
-        <td>{{ candidate.name }}</td>
-        <td>{{ count }}</td>
-      </tr>
-    {% else %}
-      <tr><td colspan="2">No candidates.</td></tr>
-    {% endfor %}
-  </tbody>
+    <thead>
+        <tr>
+            <th>Candidate / option</th>
+            <th>Vote count</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for candidate, count in rows %}<tr>
+            <td>{{ candidate.name }}</td>
+            <td>{{ count }}</td>
+        </tr>
+        {% else %}<tr>
+            <td colspan="2">No candidates.</td>
+        </tr>{% endfor %}
+    </tbody>
 </table>
-
-<div class="mt-4 d-flex gap-2 align-items-center">
-  {% if election.status == 'closed' and not election.results_released %}
-    <form method="post" action="{{ url_for('admin.release_results', election_id=election.id) }}">
-      <button class="btn btn-success" type="submit">Publish Results</button>
-    </form>
-  {% elif election.status != 'closed' %}
-    <div class="alert alert-info py-2 mb-0">Election must be closed before results can be published.</div>
-  {% endif %}
-  <a class="btn btn-outline-secondary" href="{{ url_for('admin.manage_election', election_id=election.id) }}">Back to election</a>
-</div>
+{% if result %}
+{% if result.winner is not none %}
+<p class="alert alert-success">{% if election.status != 'closed' %}Provisional winner{% else %}Winner{% endif %}:
+    <strong>{{ candidate_names[result.winner] }}</strong></p>
+{% elif result.tied %}
+<p class="alert alert-warning">Unresolved tie for elimination:
+    {% for candidate_id in result.tied %}{{ candidate_names[candidate_id] }}{% if not loop.last %}, {% endif %}{% endfor
+    %}.
+    No winner declared yet. Second-preference totals are also tied. Close the election
+    to resolve the remaining tie using a saved draw.</p>
+{% else %}<p>No ballots recorded. No winner declared.</p>{% endif %}
+{% for round in result.rounds %}
+<h3 class="h5">Round {{ loop.index }}</h3>
+<table class="table">
+    <thead>
+        <tr>
+            <th>Remaining candidate</th>
+            <th>Votes</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for candidate_id, count in round.counts.items() %}<tr>
+            <td>{{ candidate_names[candidate_id] }}</td>
+            <td>{{ count }}</td>
+        </tr>{% endfor %}
+    </tbody>
+</table>
+{% if round.tie_break is defined %}
+<p>Tiebreak: compare original second-preference totals across all ballots for the candidates tied for elimination.</p>
+<ul>
+{% for candidate_id, count in round.tie_break.second_preferences.items() %}
+<li>{{ candidate_names[candidate_id] }}: {{ count }} second preference(s)</li>
+{% endfor %}
+</ul>
+{% if round.tie_break.method == 'second_preferences' %}
+<p>The candidate with the fewest second preferences is eliminated.</p>
+{% elif round.tie_break.method == 'saved_draw' %}
+<p>Second preferences remain tied. The saved draw selects {{ candidate_names[round.eliminated] }} for elimination.
+The same draw is reused when results are viewed again.</p>
+{% endif %}
+{% endif %}
+{% if round.eliminated is not none %}<p>Eliminated: {{ candidate_names[round.eliminated] }}. Ballots transfer to their
+    next remaining preference.</p>{% endif %}
+{% endfor %}
+{% endif %}
+<a href="{{ url_for('admin.manage_election', election_id=election.id) }}">Back to election</a>
 {% endblock %}

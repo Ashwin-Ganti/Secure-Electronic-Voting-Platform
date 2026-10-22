@@ -1,0 +1,21 @@
+{% extends 'base.html' %}
+{% block title %}Set up MFA · EVP{% endblock %}
+{% block content %}
+<div class="card form-card"><div class="card-body">
+<h1 class="h3">Set up two-step verification</h1>
+<p>All accounts must use an authenticator app (for example Google Authenticator or Microsoft Authenticator).</p>
+<ol>
+  <li>Scan this QR code with the app.</li>
+  <li>If you cannot scan it, enter this key manually: <code class="mfa-secret">{{ secret }}</code></li>
+  <li>Enter the 6-digit code the app shows to finish setup.</li>
+</ol>
+<div class="mfa-qr mb-3">{{ qr_svg|safe }}</div>
+<form method="post">
+  <div class="mb-3"><label class="form-label" for="code">6-digit code</label>
+    <input class="form-control" id="code" name="code" inputmode="numeric" autocomplete="one-time-code"
+           pattern="[0-9]{6}" maxlength="6" required></div>
+  <button class="btn btn-primary">Confirm and log in</button>
+</form>
+<p class="mt-3 mb-0"><a href="{{ url_for('auth.login') }}">Cancel and return to login</a></p>
+</div></div>
+{% endblock %}

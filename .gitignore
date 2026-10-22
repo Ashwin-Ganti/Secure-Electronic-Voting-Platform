@@ -219,3 +219,8 @@ __marimo__/
 
 # Group project local Python virtual environment
 SSSA3/
+
+# Ignore documentation markdown files and other system files
+/docs/*.md
+/.vscode/
+.DS_Store
