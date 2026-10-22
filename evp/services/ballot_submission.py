@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
 from ..extensions import db
-from ..models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference
+from ..models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference, VoterParticipation
 from . import ballot_integrity as integrity
 from .ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
 from .voting import LEGACY_MESSAGE, existing_vote, has_legacy_votes
@@ -50,11 +50,13 @@ def _sqlite_busy(error):
 
 def _duplicate_vote_constraint(error):
     # SQLite exposes the unique columns in its diagnostic, not the index name.
-    # Match only the permanent participation constraint; other integrity errors
+    # Match only the legacy/new participation constraints; other integrity errors
     # must remain failures rather than being misreported as an accepted vote.
     return (isinstance(error.orig, sqlite3.IntegrityError)
             and getattr(error.orig, 'sqlite_errorcode', None) == sqlite3.SQLITE_CONSTRAINT_UNIQUE
-            and str(error.orig) == 'UNIQUE constraint failed: vote.user_id, vote.election_id')
+            and str(error.orig) in (
+                'UNIQUE constraint failed: vote.user_id, vote.election_id',
+                'UNIQUE constraint failed: voter_participation.user_id, voter_participation.election_id'))
 
 
 class ElectionIntegrityConflict(BallotConflict):
@@ -85,7 +87,10 @@ def _lock_and_check(user_id, election_id):
     decision = check_eligibility(user, election)
     if not decision.allowed:
         raise EligibilityDenied(decision)
-    if existing_vote(user_id, election_id) is not None:
+    # SEC07 — Participation has no ballot reference. Keep the legacy guard until
+    # the explicit storage upgrade accounts for all previously accepted ballots.
+    if (db.session.get(VoterParticipation, (user_id, election_id)) is not None
+            or existing_vote(user_id, election_id) is not None):
         raise AlreadyVoted()
     if has_legacy_votes(election_id):
         raise BallotConflict(LEGACY_MESSAGE)
@@ -187,6 +192,9 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
             BallotReview.expires_at > now).values(consumed=True))
         if consumed.rowcount != 1:
             raise integrity.BallotIntegrityError()
+        # SEC07 — Claim participation in the SAME transaction as acceptance.
+        # No vote ID, review nonce, time or payload digest belongs in this row.
+        db.session.add(VoterParticipation(user_id=user_id, election_id=election_id))
         vote = Vote(user_id=user_id, election_id=election_id, candidate_id=verified.ranking[0])
         vote.preferences = [VotePreference(candidate_id=candidate, rank=rank)
                             for rank, candidate in enumerate(verified.ranking, 1)]

@@ -128,6 +128,18 @@ class Candidate(db.Model):
                 "description": self.description, "display_order": self.display_order}
 
 
+class VoterParticipation(db.Model):
+    """SEC07 participation state without a reference to any accepted ballot.
+
+    Transitional foundation: existing Vote identity/evidence is removed in the
+    subsequent SEC07 storage upgrade. This table alone does not provide secrecy.
+    """
+    __tablename__ = "voter_participation"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), primary_key=True)
+
+
 class Vote(db.Model):
     # SEC-02 — The accepted row is permanent participation state in this
     # identifiable baseline. BallotReview.consumed is the atomic single-use

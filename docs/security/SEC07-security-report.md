@@ -1,0 +1,152 @@
+# SEC07 — Ballot Metadata Minimisation: Security Report
+
+Project: Electronic Voting Platform, Assignment 3, Group 24.
+Assessment date: 22 October 2026.
+Scope: first SEC07 implementation checkpoint, participation foundation.
+Status: **partial implementation; SEC07 is not satisfied yet**.
+
+Related design: [SEC07 implementation plan](../SEC07-implementation-plan.md).
+This is a source review and automated regression report for the coursework
+prototype, not a penetration test or production security certification.
+
+## Requirement and assessment
+
+Stored ballots shall exclude unnecessary metadata that could be used to
+correlate a ballot with an individual voter.
+
+| Acceptance criterion | Current assessment | Evidence or remaining gap |
+| --- | --- | --- |
+| AC1: Ballot record contains no voter identity | Not met | `Vote.user_id` and `BallotIntegrity.user_id` still identify the voter. The authenticated storage payload also includes `voter_id`. |
+| AC2: No unnecessary source IP/session/device identifiers | Partially addressed; not established across storage | The new participation table has none. Ballot/evidence tables have no dedicated IP/device columns, but retained review session bindings and shared nonce/payload digests still create correlation paths. |
+| AC3: Only election-processing fields remain | Not met | Ballot creation time, evidence acceptance time and identifying review/evidence links remain. The new participation table contains only the required voter/election pair. |
+| AC4: Removing metadata does not break tallying | Pending final implementation | Existing verification and acceptance regressions pass with the new participation write. Metadata has not yet been removed, so this does not establish AC4 for the final design. |
+
+## Changes implemented
+
+`VoterParticipation` in `evp/models.py` stores only `user_id` and `election_id`.
+Together these fields form its composite primary key. Its foreign keys reference
+the user and election tables; there is no ballot reference, timestamp, nonce,
+session binding, device identifier, IP address or payload digest.
+
+`accept_ballot` in `evp/services/ballot_submission.py` now writes participation
+within the existing acceptance transaction. Review consumption, participation,
+ballot, preferences and integrity evidence either commit together or roll back.
+The duplicate check recognizes both the new participation record and historical
+Vote records. Constraint-error translation recognizes only the known duplicate
+participation constraints; unrelated integrity failures remain errors.
+
+The old Vote unique index remains active. Dashboard and confirmation lookups
+still use the existing identifiable Vote path. The new table is a foundation for
+separation, not evidence that ballots are anonymous.
+
+## Data flow and trust boundaries
+
+```text
+Authenticated voter + current server session
+    -> SEC01 eligibility and election checks under acceptance lock
+    -> SEC08 submission envelope and current review verification
+    -> conditional single-use review claim
+    -> one database transaction:
+         participation (voter ID, election ID; no ballot reference)
+         existing identifiable Vote and full preferences
+         existing identifiable SEC08 evidence
+    -> commit, or rollback all acceptance changes
+    -> existing generic confirmation
+```
+
+The browser's rankings and envelope remain untrusted inputs. Server-issued
+authentication does not replace current eligibility checks. The application
+server observes identity and choices during submission. The database still
+contains persistent identity-to-choice links in this checkpoint.
+
+## Findings and treatment
+
+| ID | Finding | Impact | State / required treatment |
+| --- | --- | --- | --- |
+| SEC07-F01 | Ballot and integrity evidence contain voter identity, including inside authenticated JSON. | Database readers can associate an individual with preferences. | Open. Remove identity from both physical records and storage payloads in a coordinated SEC08 format upgrade. |
+| SEC07-F02 | Accepted evidence and consumed review share `nonce_digest`; review includes voter identity and session binding. | A hashed nonce remains a join key; hashing does not remove the relationship. | Open. Remove accepted-review join keys and remove identifying review state on successful acceptance. |
+| SEC07-F03 | `Vote.created_at`, evidence `accepted_at` and sequential identifiers expose timing/order information. | Other records or observations may help correlate voter activity and ballots. | Open. Remove unnecessary ballot timestamps and use an independent opaque ballot identifier in the target format. |
+| SEC07-F04 | Participation must survive identity removal without partial acceptance or duplicate voting. | A non-atomic split could block a voter without recording a ballot, or permit repeat voting. | Foundation implemented. Minimal participation is atomic with current acceptance; retain concurrency/rollback tests through the final transition. |
+| SEC07-F05 | Existing schemas, evidence and backups retain legacy identifying data. | New model definitions alone do not anonymize existing SQLite tables or copies. | Open. Provide explicit verified migration or a documented manual disposable-data reset; never silently re-sign or delete ballots. |
+| SEC07-F06 | Identity can leak through logs, errors, receipts or post-voting lookup paths. | Storage minimisation could be defeated by another persistent join. | Review remains required during final implementation. No new identifying acceptance event or ballot receipt was added here. |
+
+## STRIDE review
+
+| Category | Relevant threat | Current control and remaining work |
+| --- | --- | --- |
+| Spoofing | A client impersonates another voter or reuses a foreign review. | Existing authenticated identity, session-bound SEC08 review and SEC01 checks remain; preserve them when storage is separated. |
+| Tampering | Rankings or evidence are modified. | Existing SEC08 verification remains. Future minimal storage must authenticate independently reconstructed semantic ballot fields. |
+| Repudiation | Participation and ballot acceptance disagree after an error. | One acceptance transaction includes both stores; rollback is tested. Confirmation must stay generic after identity removal. |
+| Information disclosure | A database reader links identity to a ranking. | Main risk remains open through F01–F03 and F05–F06. Minimal participation alone does not close it. |
+| Denial of service | A failed acceptance consumes participation without a ballot. | Storage failure rollback is tested; final migration and new format need additional failure-path tests. |
+| Elevation of privilege | Valid integrity evidence bypasses eligibility or election authorization. | Existing authority checks remain in `_lock_and_check`; preserve MFA, session restrictions and admin approval workflows. |
+
+## Attack tree
+
+```text
+Goal: correlate an individual with an accepted ballot (OR)
+|-- Read Vote.user_id or evidence voter_id directly             [OPEN]
+|-- Join consumed review to evidence using nonce_digest         [OPEN]
+|-- Correlate acceptance times or sequential insertion order    [OPEN]
+|-- Read identity/choices from an auxiliary log or response     [REVIEW]
+|-- Recover identifying legacy data from old copies or journals [OPEN]
+`-- Join the new participation table directly by ballot ID      [NO SUCH FIELD]
+```
+
+Absence of a ballot ID in participation prevents that direct schema join only.
+It does not prevent correlation through the legacy records or database activity.
+
+## Automated evidence
+
+The first-checkpoint verification run completed with **73 passed, one warning**:
+
+```bash
+python -m pytest -q tests/test_sec07_participation.py tests/test_ballot_submission.py tests/test_sec02_security.py tests/test_participation_schema.py tests/test_models.py
+```
+
+The run used the existing Python environment at
+`/private/tmp/evp-preferential-venv/bin/python`. Tests isolate application and
+registry databases. The warning is the existing SQLAlchemy reserved-name warning.
+The full suite was not run for this checkpoint; this report does not claim it was.
+
+| New test in `tests/test_sec07_participation.py` | Verified behavior |
+| --- | --- |
+| `test_physical_participation_schema_has_no_ballot_link_or_metadata` | Actual SQLite columns, composite primary key and foreign-key targets match the minimal boundary. |
+| `test_acceptance_persists_minimal_participation_with_verified_ballot` | Participation persists after acceptance and existing stored-ballot verification returns the submitted ranking. |
+| `test_evidence_failure_rolls_back_participation_and_ballot` | Evidence-generation failure leaves no participation, ballot, preferences or evidence and does not consume the review. |
+| `test_participation_alone_blocks_another_review` | Participation prevents a new review without needing an identifiable ballot lookup to succeed. |
+| `test_database_rejects_duplicate_participation` | The database rejects a duplicate voter/election pair. |
+| `test_normal_initialization_preserves_existing_ballots_and_participation` | Non-destructive initialization preserves participation and the existing evidence payload. |
+
+Existing SEC02 tests additionally exercise current concurrent acceptance behavior.
+This is regression evidence for the transitional transaction, not validation of
+the future anonymous schema, full migration or all final acceptance criteria.
+
+## Deployment and upgrade implications
+
+Run the existing non-destructive initialization before using the updated model
+against an existing database:
+
+```bash
+python -m flask --app evp init-db
+```
+
+It adds the participation table. It does not anonymize historical ballots,
+backfill participation, remove old columns or re-sign integrity evidence. The
+legacy duplicate lookup remains necessary until the explicit upgrade is ready.
+No live database reset or migration was performed for this checkpoint.
+
+## Remaining work and residual risks
+
+Complete the coordinated model, storage authentication, lookup and migration
+changes in the implementation plan. Test rejected and concurrent submissions,
+legacy upgrade success/failure, physical schemas and payload allowlists,
+preferential rounds/ties and SEC17 verified publication after metadata removal.
+Review audit/error outputs and retained review/session state for indirect joins.
+
+Even the target design does not protect against a compromised application server,
+transaction-level observation, traffic timing, identifying backups or inference
+from small elections and distinctive preference patterns. Logical deletion does
+not guarantee physical erasure from SQLite journals, WAL files or old copies.
+Encryption at rest, receipts and broader recovery/monitoring requirements remain
+separate issues. This checkpoint must not be described as complete ballot secrecy.
