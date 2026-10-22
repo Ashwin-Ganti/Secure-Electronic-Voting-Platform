@@ -2379,3 +2379,10 @@ or retained consumed reviews. Checked-in original measurements describe the
 pre-integration SEC-19 branch; fresh integration evidence is recorded separately.
 
 **THIS PROTOTYPE DOES NOT DEMONSTRATE NATIONAL-SCALE DDoS CAPACITY.**
+
+
+### SEC15 - Independent Tally Validation
+Before any election result is officially published by an administrator, the system independently recalculates the tally directly from the verified ballot subset.
+- **Validation:** Compares the primary counting engine's output against the raw recalculation.
+- **Enforcement:** If a mismatch is detected, a `ValueError` is raised, permanently blocking publication.
+- **Auditing:** Every validation attempt (success or failure) generates a tamper-evident audit log under the `integrity.tally_validation` event type.
