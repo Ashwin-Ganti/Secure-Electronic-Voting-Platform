@@ -636,6 +636,152 @@ itself enable a merge queue.
 
 ## SEC-01 — Voter Authentication and Eligibility Validation
 
+### Implementation summary
+
+This section describes the SEC-01 implementation on this branch. It retains the
+baseline single-choice ballot; preferential counting and SEC17 result publishing
+must be integrated separately rather than assumed to be included here.
+
+| Component | Implemented behavior |
+| --- | --- |
+| Synthetic citizens registry | Separate `citizen_registry.sqlite` with 25 fictional profiles, full name, DOB, calculated exact age, citizenship, active/enrolled status and election-specific decisions |
+| Verified registration | Requires a compliant password, unclaimed card reference and valid verification code; username must match the citizen's full name after NFC, case and whitespace normalization |
+| Card linking | Existing voters can verify/link their own card; admins can assist using the same card credentials; one card cannot be shared between accounts |
+| Election approval | Admin can approve or revoke a linked voter for one election, recording the card, reviewer and review time |
+| Demographic rules | Voting and positive admin approval require citizenship and age 18+, alongside active/enrolled status |
+| Ballot enforcement | Current server-side authority is checked before ballot display, before processing a submission, and within the vote service; missing data or registry errors deny access |
+| Password policy | 15–128 characters, offline common-password rejection, salted password hashing, required updates for weak existing passwords and rejection of sessions tied to old credentials |
+| Supporting controls | CSRF protection on the new registration, card, review and password forms; integration with existing SEC03 admin MFA and SEC12 audit logging |
+
+**Registration is not permission to vote.** A minor or non-citizen can register
+with a valid synthetic card and matching name, but cannot receive positive
+election approval or access a ballot. DOB and citizenship come from the registry,
+not user-submitted age fields. Existing seeded account names are preserved; the
+citizen-name requirement applies to new registration.
+
+### Registration, card linking and approval flow
+
+GitHub renders the following Mermaid diagrams directly in this README.
+
+```mermaid
+flowchart TD
+    A[New voter submits registration] --> B{Username available and password compliant?}
+    B -->|No| X[Reject registration]
+    B -->|Yes| C[Look up synthetic card and hashed verification credential]
+    C --> D{Code valid and card unclaimed?}
+    D -->|No| X
+    D -->|Yes| E{Username matches registered citizen name?}
+    E -->|No| X
+    E -->|Yes| F[Create account and card link together]
+    F --> G[Await approval for selected election]
+
+    H[Existing voter without card link] --> I[Voter or admin submits card credentials]
+    I --> J{Card verified and unclaimed?}
+    J -->|No| K[Reject linking]
+    J -->|Yes| G
+
+    G --> L[Admin reviews voter for one election]
+    L --> M{Active, enrolled, citizen and age 18 or older?}
+    M -->|No| N[Positive approval denied]
+    M -->|Yes| O[Admin chooses approval or revocation]
+    O --> P[Store election decision and review record]
+```
+
+Revocation remains possible even after a record becomes inactive or its
+demographic eligibility changes. Card linking alone never creates approval.
+
+### Login and voting flow
+
+```mermaid
+flowchart TD
+    A[Enter username and password] --> B{Credentials valid?}
+    B -->|No| C[Reject login]
+    B -->|Yes| D{Admin account?}
+    D -->|Yes| E[Complete existing MFA]
+    D -->|No| F{Password meets policy?}
+    E -->|Success| F
+    E -->|Failure| Z[No authenticated access]
+    F -->|No| G[Require password update and another login]
+    F -->|Yes| H[Open role dashboard]
+
+    H --> I[Voter requests selected election ballot]
+    I --> J[Read current account link, registry data and election approval]
+    J --> K{All eligibility checks pass?}
+    K -->|No or registry error| L[Deny ballot access]
+    K -->|Yes| M[Display ballot]
+    M --> N[Submit selected candidate]
+    N --> O[Recheck eligibility in route and vote service]
+    O --> P{Eligible, election open, candidate valid and no previous vote?}
+    P -->|No| Q[Reject submission]
+    P -->|Yes| R[Save vote and show confirmation]
+```
+
+The eligibility decision requires a linked card, active/enrolled elector,
+verified citizen profile aged 18+, positive registry permission for the selected
+election, and admin approval matching that voter, election and current card.
+
+### Integration pointers for other developers
+
+- **Keep both databases configured.** Application accounts, links, approvals,
+  passwords, votes, MFA and audits live in `evp.sqlite`. Registry electors,
+  profiles, card-code hashes and election eligibility live in the `registry`
+  SQLAlchemy bind. Docker files are under `instance/docker/`; local Python files
+  are under `instance/`. Never commit either database or `.env`.
+- **Preserve both ballot gates when merging voting changes.** Retain the
+  `check_eligibility()` guard in `evp/voter/routes.py` and the submission-time
+  check in `evp/services/voting.py`. If merging preferential voting, adapt the
+  ballot payload while retaining these guards and the `EligibilityDenied`
+  handling. Do not replace the decision with a client flag or cached session value.
+- **Reuse registry services.** Call `link_voter_card()` and
+  `review_voter_eligibility()` in `evp/services/registry.py` rather than writing
+  links or approvals directly from new routes. Preserve authenticated ownership,
+  admin role checks, CSRF protection, rollback handling and existing MFA checks.
+- **Approval belongs to an election and card.** New elections do not inherit
+  approval from another election. Admins can change the synthetic election grant
+  and approval, but cannot use approval to bypass age, citizenship or
+  active/enrolled checks. Resolve real persisted IDs instead of assuming election 1.
+- **Preserve password handling.** Use `User.set_password()` and the password
+  service rather than storing plaintext. Keep the central password-update and
+  credential-version checks in the application factory. MFA currently applies
+  to admins on this branch; broader MFA changes must be integrated separately.
+- **Initialize without erasing developer data.** Normal startup runs `init-db`
+  and `seed-demo`; seeding preserves existing edits. `create_all()` creates
+  missing tables but does not migrate changed columns. Back up both databases
+  before schema work. `init-db --reset` intentionally clears both managed stores;
+  use it only for disposable data. Docker source changes require a rebuild.
+- **Adapt tests to the actual access rules.** Use isolated `app`, `client` and
+  `login` fixtures. For authorized voting in a newly created election, use
+  `grant_eligibility(username, election_id=...)`. Use `form_post` or
+  `submit_registration` for CSRF-protected forms; successful registration tests
+  must use an unclaimed card and its matching citizen name. Shared login fixtures
+  use compliant TEST-ONLY passwords, distinct from public demo credentials.
+- **Test denials as well as success.** Cover missing/invalid cards, duplicate
+  claims, name mismatch, minors, non-citizens, inactive/unenrolled records,
+  absent/revoked approval, another election, direct GET/POST attempts and registry
+  outages. Existing eligibility tests must continue passing after integration.
+- **Keep audit details free of secrets and ballot choices.** Reuse the existing
+  audit service; do not include passwords, verification codes, MFA secrets or
+  candidate selections in audit payloads.
+
+Run the complete regression suite before handing off an integration:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+Or use Docker after rebuilding the source image:
+
+```bash
+docker compose build web
+docker compose run --rm web python -m pytest -q
+```
+
+The existing GitHub Actions workflow discovers new `tests/test_*.py` files
+automatically. Add tests alongside each feature; no per-feature workflow edit is
+needed. Consult the detailed sections below for demo records, acceptance-criteria
+traceability and security boundaries.
+
 ### Requirement and selected solution
 
 **Requirement:** The platform shall authenticate a voter and independently verify
@@ -1065,12 +1211,13 @@ This modifies demo data permanently. Reset the demo database afterwards
 - The application is for local development/demonstration only.
 - It must not be treated as a production voting system.
 - The duplicate submission check does not prevent concurrent submissions.
-- Forms do not have CSRF protection at this stage.
+- CSRF protection covers SEC-01 registration, card-linking, review and password
+  forms; other baseline state-changing forms still need broader CSRF coverage.
 - Election status and candidate management are deliberately permissive.
 - There are no schema migrations yet.
 
 Intentionally deferred controls include password recovery,
-lockout, rate limiting, advanced session management and RBAC, CSRF protection,
+lockout, rate limiting, advanced session management and RBAC, application-wide CSRF protection,
 security headers, security monitoring, ballot secrecy/anonymity,
 encrypted ballots or storage, vote signatures, cryptographic integrity,
 ballot anti-replay mechanisms, secure token architecture, and
