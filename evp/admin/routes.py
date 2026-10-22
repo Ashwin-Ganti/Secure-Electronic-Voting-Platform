@@ -6,7 +6,12 @@ from ..auth.routes import role_required
 from ..extensions import db
 from ..models import ApprovalRequest, AuditLog, Candidate, Election, Vote
 from ..services import approvals, audit
-from ..services.voting import LEGACY_MESSAGE, election_result, has_legacy_votes
+from ..services.voting import (
+    LEGACY_MESSAGE,
+    election_result,
+    has_legacy_votes,
+    release_election_results,
+)
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -89,12 +94,32 @@ def change_status(election_id):
         flash("Add at least one candidate before opening the election.", "danger")
     else:
         # SEC13: the status is not changed here. A second admin has to approve it.
+        # SEC17's "revoke released results when reopened" rule now runs in approvals.approve().
         try:
             approvals.request_status_change(election, status, g.user)
         except approvals.ApprovalError as error:
             flash(str(error), "danger")
         else:
             flash(f"Status change to {status} requested. Another administrator must approve it.", "info")
+    return redirect(url_for("admin.manage_election", election_id=election.id))
+
+
+# SEC17: Admin route to explicitly release closed election results
+@bp.post("/elections/<int:election_id>/release")
+@role_required("admin")
+def release_results(election_id):
+    election = db.get_or_404(Election, election_id)
+    try:
+        release_election_results(g.user, election)
+    except (ValueError, PermissionError) as error:
+        audit.record("election.release_results", "failure", target_type="election", target_id=election.id,
+                     details={"reason": str(error)}, commit=True)
+        flash(str(error), "danger")
+    else:
+        audit.record("election.release_results", "success", target_type="election", target_id=election.id,
+                     details={"released_by": g.user.username}, commit=True)
+        db.session.commit()
+        flash("Election results have been successfully released to the public.", "success")
     return redirect(url_for("admin.manage_election", election_id=election.id))
 
 

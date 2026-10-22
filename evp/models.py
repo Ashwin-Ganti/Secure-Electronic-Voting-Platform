@@ -18,7 +18,7 @@ class User(db.Model):
     created_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
     __table_args__ = (db.CheckConstraint("role IN ('voter', 'admin')"),)
 
-    elections = db.relationship("Election", back_populates="creator")
+    elections = db.relationship("Election", foreign_keys="Election.created_by", back_populates="creator")
     votes = db.relationship("Vote", back_populates="user")
 
     def set_password(self, password):
@@ -35,9 +35,15 @@ class Election(db.Model):
     status = db.Column(db.String(10), nullable=False, default="draft")
     created_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     created_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
+
+    #SEC17: track explicit authorised release separately from election closure.
+    results_released = db.Column(db.Boolean, nullable=False, default=False)
+    results_released_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    results_released_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
     __table_args__ = (db.CheckConstraint("status IN ('draft', 'open', 'closed')"),)
 
-    creator = db.relationship("User", back_populates="elections")
+    creator = db.relationship("User", foreign_keys=[created_by], back_populates="elections")
+    released_by_user = db.relationship("User", foreign_keys=[results_released_by])
     candidates = db.relationship("Candidate", back_populates="election", order_by="Candidate.display_order, Candidate.id")
     votes = db.relationship("Vote", back_populates="election")
 

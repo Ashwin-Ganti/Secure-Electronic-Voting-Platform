@@ -16,6 +16,7 @@
 {% for status in ['draft', 'open', 'closed'] %}<option value="{{ status }}" {% if election.status == status %}selected{% endif %}>{{ status }}</option>{% endfor %}
 </select><button class="btn btn-primary">Request status change</button>
 </form>
+
 <h2 class="h4">Candidates / options</h2>
 <ul class="list-group mb-3">
     {% for candidate in election.candidates %}<li class="list-group-item"><strong>{{ candidate.name }}</strong>
