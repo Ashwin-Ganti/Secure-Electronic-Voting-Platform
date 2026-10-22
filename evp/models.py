@@ -238,6 +238,23 @@ class ApprovalRequest(db.Model):
     decider = db.relationship("User", foreign_keys=[decided_by])
 
 
+# SEC14: an alert raised by a monitoring rule. It stays open until an admin acknowledges it.
+class SecurityAlert(db.Model):
+    __tablename__ = "security_alert"
+    id = db.Column(db.Integer, primary_key=True)
+    created_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
+    rule = db.Column(db.String(32), nullable=False)
+    severity = db.Column(db.String(10), nullable=False)
+    message = db.Column(db.String(255), nullable=False)
+    username = db.Column(db.String(80), nullable=True)
+    source_ip = db.Column(db.String(45), nullable=True)
+    acknowledged_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
+    acknowledged_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    __table_args__ = (db.CheckConstraint("severity IN ('medium', 'high')"),)
+
+    acknowledger = db.relationship("User", foreign_keys=[acknowledged_by])
+
+
 # SEC12: audit log. Each entry stores an HMAC of its own data plus the previous entry's
 # hash, so editing or deleting any entry breaks the chain (see services/audit.py).
 class AuditLog(db.Model):
