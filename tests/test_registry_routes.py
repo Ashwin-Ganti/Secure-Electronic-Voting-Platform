@@ -26,18 +26,18 @@ def card_data(reference="DEMO-ELECTOR-004"):
 
 
 def registration_data():
-    return {"username": "new-card-voter", "password": "test-only-registration-pass",
+    return {"username": "Amelia Patel", "password": "test-only-registration-pass",
             "confirm_password": "test-only-registration-pass"}
 
 
 def test_registration_creates_verified_link_but_waits_for_admin_approval(app, client, login, submit_registration):
     assert submit_registration(data={**registration_data(), "approved": "true", "is_eligible": "true"}).status_code == 302
     with app.app_context():
-        voter = account("new-card-voter")
+        voter = account("Amelia Patel")
         assert voter.registry_link.elector_reference == "DEMO-ELECTOR-004"
         assert db.session.get(VoterElectionApproval, (voter.id, 1)) is None
         assert audit.verify_chain().ok
-    login("new-card-voter", "test-only-registration-pass")
+    login("Amelia Patel", "test-only-registration-pass")
     assert client.get("/voter/elections/1").status_code == 403
     assert client.post("/voter/elections/1", data={"candidate_id": "1"}).status_code == 403
     response = client.get("/voter/card")
@@ -57,7 +57,7 @@ def test_invalid_registration_card_leaves_no_user_link_or_audit(app, submit_regi
     assert b"could not be verified" in response.data
     assert b"wrong-sensitive-value" not in response.data
     with app.app_context():
-        assert account("new-card-voter") is None
+        assert account("Amelia Patel") is None
         assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
         assert db.session.scalar(db.select(db.func.count(VoterRegistryLink.user_id))) == 2
         assert db.session.scalar(db.select(db.func.count(AuditLog.id))) == 0
@@ -134,12 +134,12 @@ def test_admin_can_make_prelinked_ineligible_voter_eligible_for_only_one_electio
 
 def test_newly_registered_voter_can_vote_after_admin_review(app, client, login, submit_registration, form_post):
     assert submit_registration(data=registration_data()).status_code == 302
-    target = voter_id(app, "new-card-voter")
+    target = voter_id(app, "Amelia Patel")
     login("demo-admin", "TEST-ONLY-long-admin-pass")
     page = f"/admin/voters/{target}"
     form_post(page, action=page + "/eligibility", data={"action": "approve", "election_id": "1"})
     client.post("/logout")
-    login("new-card-voter", "test-only-registration-pass")
+    login("Amelia Patel", "test-only-registration-pass")
     assert client.get("/voter/elections/1").status_code == 200
     response = client.post("/voter/elections/1", data={"candidate_id": "1"}, follow_redirects=True)
     assert b"Vote recorded" in response.data
@@ -191,7 +191,7 @@ def test_registry_state_changes_reject_missing_or_invalid_csrf(app, client, logi
         data["csrf_token"] = token
     assert client.post(path, data=data).status_code == 403
     with app.app_context():
-        assert account("new-card-voter") is None
+        assert account("Amelia Patel") is None
         assert account("demo-voter3").registry_link is None
         assert db.session.get(VoterElectionApproval, (account("demo-voter2").id, 1)) is None
 
@@ -251,7 +251,7 @@ def test_registry_outage_rolls_back_form_without_exposing_errors(app, client, lo
     assert response.status_code == 503
     assert b"OperationalError" not in response.data and b"Traceback" not in response.data
     with app.app_context():
-        assert account("new-card-voter") is None
+        assert account("Amelia Patel") is None
         assert account("demo-voter3").registry_link is None
         assert db.session.get(VoterElectionApproval, (account("demo-voter2").id, 1)) is None
 
@@ -264,7 +264,7 @@ def test_card_claim_conflict_rolls_back_registration(app, submit_registration, m
     response = submit_registration(data=registration_data())
     assert response.status_code == 200 and b"already linked" in response.data
     with app.app_context():
-        assert account("new-card-voter") is None
+        assert account("Amelia Patel") is None
 
 
 def test_registration_commit_failure_rolls_back_link_and_audit(app, submit_registration, monkeypatch):
@@ -274,7 +274,7 @@ def test_registration_commit_failure_rolls_back_link_and_audit(app, submit_regis
     response = submit_registration(data=registration_data())
     assert response.status_code == 503
     with app.app_context():
-        assert account("new-card-voter") is None
+        assert account("Amelia Patel") is None
         assert db.session.scalar(db.select(db.func.count(VoterRegistryLink.user_id))) == 2
         assert db.session.scalar(db.select(db.func.count(AuditLog.id))) == 0
 

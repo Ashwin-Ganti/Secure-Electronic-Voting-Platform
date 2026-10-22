@@ -208,7 +208,7 @@ def register():
                 db.session.flush()
                 passwords.assess_password(user, password)
                 link_voter_card(user, user, request.form.get("elector_reference", ""),
-                                request.form.get("verification_code", ""))
+                                request.form.get("verification_code", ""), require_name_match=True)
                 audit.record("auth.register", actor=user, target_type="user", target_id=user.id)
                 db.session.commit()
             except RegistryValidationError as error:

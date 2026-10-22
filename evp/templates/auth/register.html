@@ -8,8 +8,9 @@
 <p>Your card will be linked after verification. An administrator must then approve you for each election before you can access its ballot.</p>
 <form method="post">
   <input type="hidden" name="csrf_token" value="{{ registry_csrf_token() }}">
-  <div class="mb-3"><label class="form-label" for="username">Username</label>
-    <input class="form-control" id="username" name="username" autocomplete="username" maxlength="80" required value="{{ request.form.get('username', '') }}"></div>
+  <div class="mb-3"><label class="form-label" for="username">Username (full name on your citizen record)</label>
+    <input class="form-control" id="username" name="username" autocomplete="username" aria-describedby="username-help" maxlength="80" required value="{{ request.form.get('username', '') }}">
+    <div id="username-help" class="form-text">Use the full name belonging to your synthetic voter card. Capitalization and extra spaces are ignored when matching the registry. Keep your chosen spelling for login.</div></div>
   <div class="mb-3"><label class="form-label" for="password">Password</label>
     <input class="form-control" id="password" name="password" type="password" autocomplete="new-password"
            aria-describedby="password-help" required></div>

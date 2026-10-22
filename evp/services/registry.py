@@ -7,9 +7,12 @@ is included in audit details. These functions do not create citizens or change
 their active/enrolled status.
 """
 
+from unicodedata import normalize
+
 from ..extensions import db
 from ..models import (
-    Election, ElectionEligibility, ElectorVerificationCredential, SyntheticElector,
+    Election, ElectionEligibility, ElectorVerificationCredential,
+    SyntheticCitizenProfile, SyntheticElector,
     User, VoterElectionApproval, VoterRegistryLink, utc_now,
 )
 from . import audit
@@ -26,7 +29,11 @@ def _stored_user(user):
     return db.session.get(User, user.id, populate_existing=True)
 
 
-def link_voter_card(actor, voter, reference, verification_code):
+def _normalized_name(value):
+    return " ".join(normalize("NFC", value).split()).casefold()
+
+
+def link_voter_card(actor, voter, reference, verification_code, *, require_name_match=False):
     """Verify a synthetic credential and create an initial link, without a grant."""
     actor, voter = _stored_user(actor), _stored_user(voter)
     # SEC-01 — Use persisted roles and authenticated ownership. A voter cannot
@@ -50,6 +57,17 @@ def link_voter_card(actor, voter, reference, verification_code):
     ))
     if elector is None or credential is None or not credential.check_code(verification_code) or claimed is not None:
         raise RegistryValidationError("Card details could not be verified or the card is already linked.")
+
+    if require_name_match:
+        # SEC-01 — New registration must use the linked citizen's full name as
+        # its username. Compare trusted registry data after card verification;
+        # never accept a separate claimed name, bypass flag or client age value.
+        # Unicode NFC, case and whitespace normalization permit cosmetic name
+        # differences, but do not remove accents, punctuation or reorder names.
+        profile = db.session.get(SyntheticCitizenProfile, reference, populate_existing=True)
+        if (profile is None or not profile.full_name.strip()
+                or _normalized_name(voter.username) != _normalized_name(profile.full_name)):
+            raise RegistryValidationError("Username must match the full name on your citizen registry record.")
 
     link = VoterRegistryLink(user_id=voter.id, elector_reference=reference)
     db.session.add(link)

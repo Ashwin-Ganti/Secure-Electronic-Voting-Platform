@@ -429,6 +429,25 @@ Account → Login → Dashboard → Server eligibility check → Ballot or denia
 Self-registration verifies a synthetic card and creates its account link.
 It does not prove real identity or grant election eligibility.
 
+New registrations must use the **full name on the linked citizen record as the
+username**. The server verifies the card/code, then compares the persisted
+username with `SyntheticCitizenProfile.full_name`. Name matching normalizes
+Unicode NFC, capitalization and whitespace; accents, punctuation and word order
+still matter. A mismatch rolls back the new account, policy assessment and link.
+Extra form fields cannot disable this check or substitute another citizen name.
+
+For example, `DEMO-ELECTOR-010` requires a username matching **Chloe Anderson**;
+`testag` with that card is rejected. The chosen username is stored with its
+original case and internal spacing (outer whitespace is trimmed), so use that
+same username when logging in. Login matching itself is unchanged.
+
+This correction applies to **new registration**. Existing/demo usernames, card
+links, approvals and votes are not renamed, deleted or retrospectively rejected.
+Existing account card-link assistance retains its previous workflow. Username
+uniqueness still applies; supporting different citizens with the same full name
+would require a future login-identifier design. Name matching is a synthetic
+registry consistency check, not real-world identity proofing.
+
 1. Register using an unclaimed synthetic card reference and its verification code,
    then log in, or use a seeded demo account. New accounts always receive the
    voter role and require administrator approval for each election.
@@ -732,8 +751,9 @@ admin approval. This is a synthetic demo policy, not legal eligibility advice.
 `evp/services/citizens.py` enforces age/citizenship for both ballot access and
 admin approval. Linking/registration can still verify a minor's or non-citizen's
 card, but this never grants voting permission. Browser-supplied ages and
-citizenship flags are ignored. No new name/DOB fields are collected at signup;
-card reference plus the hashed verification credential remains the linking proof.
+citizenship flags are ignored. Registration uses the username as the citizen
+name and matches it against this profile; no separate DOB field is collected.
+Card reference plus the hashed verification credential remains required.
 
 Age is derived from completed years using the **UTC calendar date**, consistently
 in Python and SQLite ([SQLite date-function reference](https://www.sqlite.org/lang_datefunc.html)).

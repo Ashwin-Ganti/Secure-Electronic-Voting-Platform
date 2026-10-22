@@ -94,6 +94,10 @@ and repository-settings restrictions still apply.
 - Self-registration verifies and links an existing synthetic card without granting
   eligibility. The seeded voter1 is eligible for
   the sample election, voter2 is ineligible, and voter3 has no registry mapping.
+- New registration always calls link_voter_card with require_name_match=True:
+  username must match the verified profile's full name under NFC/case/whitespace
+  normalization. Existing usernames and assisted card-link flows are preserved.
+  Do not accept a client bypass flag or a separate claimed name as authority.
 - Preserve titled SEC-01 comments explaining the reason for authority checks.
 - Card/review service foundation is in evp/services/registry.py. Verify a separate
   hashed synthetic card code before linking; never audit codes or their hashes.

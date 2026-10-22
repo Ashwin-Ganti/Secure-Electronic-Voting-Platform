@@ -225,10 +225,10 @@ def test_registration_rejects_noncompliant_password_before_creating_user(app, su
 
 def test_registration_records_compliance_and_accepts_unicode_passphrase(app, client, submit_registration):
     value = "静かな図書館の中で新しい物語を読む"
-    assert submit_registration(data={"username": "unicode-voter", "password": value, "confirm_password": value}).status_code == 302
+    assert submit_registration(data={"username": "Amelia Patel", "password": value, "confirm_password": value}).status_code == 302
     with app.app_context():
-        assert not passwords.needs_password_change(account("unicode-voter"))
-    assert client.post("/login", data={"username": "unicode-voter", "password": value}).headers["Location"] == "/voter/"
+        assert not passwords.needs_password_change(account("Amelia Patel"))
+    assert client.post("/login", data={"username": "Amelia Patel", "password": value}).headers["Location"] == "/voter/"
 
 
 def test_unicode_normalization_and_legacy_hash_compatibility(app):
