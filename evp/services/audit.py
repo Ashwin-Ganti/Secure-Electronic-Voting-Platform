@@ -31,6 +31,8 @@ FORBIDDEN_DETAIL_KEYS = {
     "preferences", "selection", "vote", "password", "confirm_password", "secret",
     "otp", "totp", "token", "verification_code", "verification_code_hash",
     "current_password", "new_password",
+    # SEC-05 — Session bearer values must never enter audit details.
+    "session_id", "session_token", "auth_session_token",
 }
 
 _CURRENT_USER = object()

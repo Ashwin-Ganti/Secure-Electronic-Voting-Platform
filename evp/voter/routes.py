@@ -231,29 +231,60 @@ def confirmation(election_id):
 def results(election_id):
     election = db.get_or_404(Election, election_id)
 
-    #AC1 & AC2: Block access if the election is not explicitly released
+    # AC1 & AC2: Block access if the election is not explicitly released
     if not are_results_public(election):
         flash("Results for this election are not yet available to the public.", "warning")
         return redirect(url_for("voter.dashboard"))
 
-    #AC3: Allow access because results_released is True
+    # AC3: Allow access because results_released is True
     try:
         rows, total = get_election_tally(election)
+
         # SEC17 — Refresh publication state under the same lock as verification.
         db.session.refresh(election)
         if not are_results_public(election):
             db.session.rollback()
             flash("Results for this election are not yet available to the public.", "warning")
             return redirect(url_for("voter.dashboard"))
+
+        # Integration: Fetch Preferential Voting (FEA-002) results
+        from ..services.voting import election_result
+        result = None
+        counting_error = None
+        if has_legacy_votes(election.id):
+            counting_error = LEGACY_MESSAGE
+        else:
+            try:
+                result = election_result(election)
+            except ValueError as error:
+                counting_error = str(error)
+
+        candidate_names = {candidate.id: candidate.name for candidate in election.candidates}
+
         # SEC08 — Render verified labels before releasing the snapshot lock.
-        response = render_template("voter/results.html", election=election, rows=rows, total=total)
+        response = render_template(
+            "voter/results.html",
+            election=election,
+            rows=rows,
+            total=total,
+            result=result,
+            counting_error=counting_error,
+            candidate_names=candidate_names,
+        )
     except StoredBallotIntegrityError:
         db.session.rollback()
         try:
             # SEC08 — Public tally failures use the same secret-free audit event.
-            audit.record("integrity.tally_blocked", "failure", actor=None,
-                target_type="election", target_id=election_id,
-                details={"reason": "verification_failed"}, include_source_ip=False, commit=True)
+            audit.record(
+                "integrity.tally_blocked",
+                "failure",
+                actor=None,
+                target_type="election",
+                target_id=election_id,
+                details={"reason": "verification_failed"},
+                include_source_ip=False,
+                commit=True,
+            )
         except (audit.AuditLogError, SQLAlchemyError):
             db.session.rollback()
             return _failure_page("Results verification is temporarily unavailable.", 503)
@@ -261,5 +292,6 @@ def results(election_id):
     except (ballot_integrity.BallotIntegrityConfigurationError, SQLAlchemyError):
         db.session.rollback()
         return _failure_page("Results verification is temporarily unavailable.", 503)
+
     db.session.rollback()
     return response, 200, {"Cache-Control": "no-store"}

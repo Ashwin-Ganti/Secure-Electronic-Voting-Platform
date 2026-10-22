@@ -21,6 +21,11 @@ admins, SEC12 audit logging, SEC13 dual authorisation and SEC17 result publishin
 is synthetic, and this prototype must not be described as a production voting
 system or a real electoral-roll integration.
 
+SEC-05 adds server-managed inactivity timeouts: **3 minutes for administrators**
+and **10 minutes for voters**, followed by full re-authentication through the
+existing login/MFA flow. See [SEC-05 implementation and verification](docs/SEC05.md)
+for policy, architecture, acceptance-criteria evidence and demonstration steps.
+
 ## Technology stack
 
 Python, Flask, Flask-SQLAlchemy / SQLAlchemy, SQLite, Jinja templates, Bootstrap
@@ -64,6 +69,8 @@ No Bootstrap JavaScript is needed.
 │   ├── services/registry.py   # SEC-01 verified card links and admin approvals
 │   ├── services/forms.py      # CSRF tokens for the new SEC-01 forms
 │   ├── services/passwords.py  # Password policy and credential assessments
+│   ├── services/sessions.py   # SEC-05 authoritative role-aware session records
+│   ├── services/session_guard.py # SEC-05 request enforcement and activity refresh
 │   ├── data/                  # Licensed offline common-password list
 │   ├── services/audit.py      # SEC12 tamper-evident audit log
 │   ├── services/mfa.py        # SEC03 authenticator codes for voters and admins
@@ -71,6 +78,7 @@ No Bootstrap JavaScript is needed.
 │   ├── services/monitoring.py # SEC14 monitoring rules and security alerts
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
+├── docs/SEC05.md              # Session policy, traceability and verification
 ├── tests/                    # Isolated SQLite functional tests
 └── instance/                 # Generated local SQLite data; Git-ignored
 ```
@@ -532,6 +540,7 @@ deleting, election deletion, or general account editing/deletion screens.
 | ElectorVerificationCredential | SEC-01 registry database: elector reference and salted verification-code hash |
 | VoterElectionApproval | SEC-01 application database: voter/election key, current card reference, approved flag, reviewing admin and review time |
 | PasswordPolicyAssessment | Application database: user key, assessed credential digest, policy version and compliance flag |
+| AuthenticatedSession | SEC-05 application database: token digest, user, credential digest, creation/activity/revocation timestamps |
 | ApprovalRequest | SEC13: election, from/to status, state, requested by/at, decided by/at |
 | SecurityAlert | SEC14: time, rule, severity, message, username or IP, acknowledged by/at |
 | ElectionTieDraw | Saved elimination priority for unresolved closed-election ties |
@@ -621,6 +630,12 @@ an election-specific control, not a full RBAC redesign.
 ```bash
 python -m pytest -q
 ```
+
+SEC-05 tests cover policy boundaries, protected routes, re-authentication and
+audit/workflow regressions in `tests/test_session_policy.py`,
+`tests/test_session_timeouts.py`, `tests/test_session_reauthentication.py` and
+`tests/test_session_security.py`. They control server time without waiting for
+real inactivity periods. See [the SEC-05 guide](docs/SEC05.md) for targeted commands.
 
 Tests use temporary application AND registry SQLite files, independent of the
 development databases. Coverage
@@ -1403,7 +1418,9 @@ This modifies demo data permanently. Reset the demo database afterwards
 - There are no schema migrations yet.
 
 Intentionally deferred controls include password recovery,
-lockout, rate limiting, advanced session management and RBAC, application-wide CSRF protection,
+lockout, rate limiting, session controls beyond the SEC-05 inactivity lifecycle
+(such as an absolute session lifetime and session-management UI), RBAC redesign,
+application-wide CSRF protection,
 security headers, ballot secrecy/anonymity,
 encrypted ballots or storage, vote signatures, cryptographic integrity,
 ballot anti-replay mechanisms, secure token architecture, and
