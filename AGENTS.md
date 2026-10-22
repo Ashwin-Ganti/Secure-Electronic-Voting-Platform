@@ -68,6 +68,12 @@ and keeps Flask's default port 5000.
 SEC-19 publishes only the Nginx `proxy`; `web` runs two Gunicorn worker processes
 on the internal network. Preserve the header-replacing proxy boundary and keep
 TRUST_PROXY_HEADERS disabled for direct local Python. See docker/nginx/README.md.
+SEC-19 bounds SQLite busy waits on both binds without changing journal/isolation
+mode. Use `python -m flask --app evp check-db-integrity` for explicit read-only
+structure/foreign-key checks. The real proxy ballot regression requires the
+isolated docker/compose.sec19-test.yaml project documented in docker/nginx/README.md;
+never opt that test into a development database. Preserve existing SEC-02 locks,
+uniqueness and acceptance transactions; SEC-19 does not introduce duplicate voting controls.
 See README.md for the local .env setup. Source files are copied during build;
 rebuild after source or dependency changes. No host virtual environment is mounted.
 

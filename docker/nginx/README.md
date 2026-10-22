@@ -101,7 +101,67 @@ distributed hostile clients. Managed DDoS mitigation, WAF/CDN, distributed load
 balancing, horizontally scaled application instances and a production database
 architecture are outside scope. Existing SEC-01/SEC-05/MFA/audit/SEC-02 controls
 are reused, not newly implemented by SEC-19. Measured load targets and SQLite
-pressure behavior are addressed in later SEC-19 checkpoints.
+load profiles are addressed in later SEC-19 checkpoints.
+
+## SQLite pressure and explicit integrity checks
+
+`SQLITE_BUSY_TIMEOUT_MS` defaults to **1000 milliseconds** and is applied to new
+SQLAlchemy connections for both stores, in every worker. Optional overrides are
+nonnegative integers; zero means fail immediately on lock contention. This bounds
+individual lock waits, not the duration of an entire transaction. Existing
+transaction/isolation behavior and journal modes are preserved. WAL is not forced
+on existing host-visible databases; the load profiles will provide evidence before
+any additional tuning is considered. No durability setting is weakened.
+
+Existing SEC-02 ballot lock/uniqueness and atomic acceptance behavior is unchanged.
+Other uncaught SQLite BUSY/LOCKED errors roll back pending session work and return
+minimal HTTP 503 with `Retry-After: 1`, without attempting another audit write or
+refreshing SEC-05 activity. Unrelated schema/programming errors are not mislabeled
+as overload. There are no automatic database or ballot retries. Existing handlers
+for registration, eligibility, sessions and voting retain their fail-closed paths.
+
+Run an explicit, read-only structural and foreign-key check on both stores:
+
+```bash
+docker compose exec web python -m flask --app evp check-db-integrity
+```
+
+Local Python equivalent:
+
+```bash
+python -m flask --app evp check-db-integrity
+```
+
+Expected output is `application: ok` and `registry: ok`. Failure exits nonzero and
+prints only store labels, not database records or detailed diagnostics. This full
+scan is not performed by public health endpoints. It does not replace readiness,
+ballot MAC verification or `audit-verify`, and does not repair data.
+
+## Real proxy ballot rejection regression
+
+This opt-in integration test uses the actual Nginx/Gunicorn stack with a fresh
+named volume, no host database mount and no host port publication. It completes
+the existing password/MFA flow and two valid ballot reviews, then proves the
+rate-limited confirmation changes no vote, preference, evidence, audit or activity
+state and leaves the review unconsumed. Spoofed client headers do not bypass the
+bucket; health stays available and database/audit verification passes.
+
+Use the exact separate project and override below. It intentionally creates and
+changes only synthetic disposable test data. The ordinary pytest/CI run skips
+this external integration; deterministic lock/rollback tests still run normally.
+
+```bash
+docker compose -p evp-sec19-test -f compose.yaml -f docker/compose.sec19-test.yaml up --build --wait
+docker compose -p evp-sec19-test -f compose.yaml -f docker/compose.sec19-test.yaml exec -T web python -m pytest -q tests/test_proxy_overload.py
+docker compose -p evp-sec19-test -f compose.yaml -f docker/compose.sec19-test.yaml exec -T web python -m flask --app evp check-db-integrity
+docker compose -p evp-sec19-test -f compose.yaml -f docker/compose.sec19-test.yaml down -v
+```
+
+Run the last cleanup command even if a test fails, and start with a fresh test
+volume on the next run. The override uses Compose `!override`/`!reset` tags,
+supported by recent Docker Desktop/Compose releases (Compose 2.24.4+). It must
+remain an opt-in validation configuration, separate from ordinary development.
 
 References: [Nginx request limiting](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html),
-[Gunicorn settings](https://gunicorn.org/reference/settings/).
+[Gunicorn settings](https://gunicorn.org/reference/settings/),
+[SQLite journal-mode considerations](https://www.sqlite.org/wal.html).

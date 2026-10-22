@@ -6,13 +6,13 @@ checks belong in explicit validation rather than frequent public health requests
 """
 
 import math
-from pathlib import Path
 import sqlite3
 
 from flask import current_app
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..extensions import db
+from .database_resilience import readonly_database
 
 
 def _probe(execute, tables):
@@ -25,25 +25,9 @@ def _probe(execute, tables):
 
 
 def _database_ready(bind, timeout):
-    engine = db.engines[bind]
-    if engine.dialect.name != "sqlite":
-        return False  # This prototype supports SQLite, not an untested backend.
     tables = db.metadatas[bind].tables.values()
-    filename = engine.url.database
-    if filename and filename != ":memory:":
-        # SEC-19 — mode=ro fails for missing files instead of silently creating
-        # an empty database. Separate connections cannot flush pending app work.
-        uri = Path(filename).resolve().as_uri() + "?mode=ro"
-        connection = sqlite3.connect(uri, uri=True, timeout=timeout)
-        try:
-            _probe(connection.execute, tables)
-        finally:
-            connection.close()
-    else:
-        # An independent SQLite connection cannot see a private in-memory DB.
-        # Reuse its engine for local/test compatibility; execute only SELECTs.
-        with engine.connect() as connection:
-            _probe(connection.exec_driver_sql, tables)
+    with readonly_database(bind, timeout) as execute:
+        _probe(execute, tables)
     return True
 
 
