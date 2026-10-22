@@ -9,7 +9,7 @@ from flask import current_app, flash, g, redirect, request, session, url_for
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..extensions import db
-from . import sessions
+from . import audit, mfa, sessions
 
 _ACCOUNT_ENDPOINTS = {"index", "auth.change_password", "auth.logout"}
 
@@ -45,11 +45,21 @@ def enforce_session():
     token = session.get("auth_session_token")
     try:
         decision = sessions.evaluate_session(token, user_id)
+        role = g.user.role  # Evaluation refreshes the trusted database account.
         if not decision.active:
             # SEC-05 — A signed old cookie cannot resurrect this server record.
-            sessions.revoke_session(token, user_id)
+            retired = sessions.revoke_session(token, user_id)
+            if retired and decision.status is sessions.SessionStatus.EXPIRED:
+                # SEC-05 — Reuse SEC12: expiry and revocation commit together.
+                # Record policy/outcome only, never a token or attempted ballot.
+                audit.record("auth.session_expired", actor=g.user,
+                    target_type="user", target_id=user_id,
+                    details={"reason": "inactivity", "role": role,
+                             "timeout_seconds": decision.timeout_seconds,
+                             "reauthentication_required": True,
+                             "mfa_required": mfa.requires_mfa(g.user)})
             db.session.commit()
-    except (SQLAlchemyError, sessions.SessionPolicyConfigurationError):
+    except (SQLAlchemyError, audit.AuditLogError, sessions.SessionPolicyConfigurationError):
         db.session.rollback()
         session.clear()
         g.user = None
