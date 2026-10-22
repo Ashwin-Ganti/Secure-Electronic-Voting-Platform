@@ -127,7 +127,7 @@ def test_voter_can_be_ineligible_for_sample_but_eligible_for_another_election(ap
     with app.app_context():
         [vote] = db.session.scalars(db.select(Vote)).all()
         assert vote.election_id == other_id
-        assert vote.user.username == "demo-voter2"
+        assert not hasattr(vote, "user_id")
 
 
 def test_registration_cannot_self_assign_registry_authority(app, client, login, submit_registration):

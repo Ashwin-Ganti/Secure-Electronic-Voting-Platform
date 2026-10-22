@@ -1,6 +1,7 @@
 from random import SystemRandom
 
 from sqlalchemy.dialects.sqlite import insert
+
 from ..extensions import db
 from ..models import Candidate, ElectionTieDraw, User, Vote, VotePreference, utc_now
 from ..security.permissions import Permission, role_has_permission
@@ -11,11 +12,6 @@ LEGACY_MESSAGE = (
     "This election contains legacy single-choice votes. Create a new election "
     "for full preferential voting; existing votes cannot supply missing preferences."
 )
-
-def existing_vote(user_id, election_id):
-    return db.session.scalar(
-        db.select(Vote).where(Vote.user_id == user_id, Vote.election_id == election_id)
-    )
 
 
 def has_legacy_votes(election_id):
@@ -38,11 +34,17 @@ def cast_vote(user, election, candidate_ids=None, *, payload=None, tag=None, ses
     """SEC08 acceptance gate: unsigned calls cannot bypass review verification."""
     from .ballot_submission import accept_ballot
     from .ballot_integrity import BallotIntegrityError
-    
     if candidate_ids is not None or payload is None or tag is None:
         raise BallotIntegrityError()
-        
     return accept_ballot(user.id, election.id, payload, tag, session_binding)
+
+
+def receipt_election_id(receipt_code):
+    """SEC18 returns election membership only; never expose voter or choices."""
+    import re
+    if not isinstance(receipt_code, str) or re.fullmatch(r'[0-9a-f]{32}', receipt_code) is None:
+        return None
+    return db.session.scalar(db.select(Vote.election_id).where(Vote.receipt_id == receipt_code))
 
 
 def count_preferences(candidate_ids, ballots, draw_order=None):

@@ -106,7 +106,8 @@ def test_full_protected_workflow_over_verified_tls(workflow):
     assert set(fields) == {'payload', 'tag'}
     assert voter.request(url + '/confirm', data={**fields, 'tag': '00' * 32})[0] == 400
     assert rows(workflow, 'SELECT count(*) FROM vote') == [(0,)]
-    assert voter.request(url + '/confirm', data=fields)[1]['Location'] == url + '/confirmation'
+    from urllib.parse import urlsplit
+    assert urlsplit(voter.request(url + '/confirm', data=fields)[1]['Location']).path == url + '/confirmation'
     assert b'Vote recorded' in voter.request(url + '/confirmation')[2]
     assert voter.request(url + '/confirm', data=fields)[0] == 409
     assert rows(workflow, 'SELECT count(*) FROM vote') == [(1,)]

@@ -9,17 +9,14 @@
       <div class="card-body py-5">
         <h3 class="h5 mb-4">{{ election.title }}</h3>
         <p class="lead">Your vote has been recorded. Thank you.</p>
-        
+
         <div class="alert alert-warning mt-4 text-start">
           <h4 class="alert-heading h6"><i class="bi bi-shield-lock"></i> Your Privacy-Preserving Receipt</h4>
-          <p class="mb-2">Please copy and save the receipt code below. It contains no information about who you are or who you voted for.</p>
+          <p class="mb-2">Save the receipt when you first submit your ballot. It cannot be recovered from your account afterward and contains no voter identity or choices.</p>
           <div class="bg-light p-3 border rounded text-center font-monospace fs-5 user-select-all">
-            {% if receipt_id %}
-            {{ receipt_id }}
-            {% else %}
-            No receipt is available for this historical ballot.
-            {% endif %}
+            <span id="receipt-code" aria-live="polite">No receipt is available on this page. Save it when first submitting your ballot.</span>
           </div>
+          <noscript><p>Enable JavaScript to display and save your one-time receipt.</p></noscript>
           <p class="small mt-2 mb-0 text-muted">Use this code to look up your recorded ballot. This does not prove inclusion in a published tally.</p>
         </div>
 
@@ -30,4 +27,5 @@
     </div>
   </div>
 </div>
+<script src="{{ url_for('static', filename='js/receipt.js') }}" defer></script>
 {% endblock %}

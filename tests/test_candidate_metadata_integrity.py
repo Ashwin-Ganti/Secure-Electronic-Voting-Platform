@@ -171,7 +171,7 @@ def test_unchanged_metadata_remains_verifiable_across_reads(app, client, login):
     with app.app_context():
         digest = current_candidate_digest(1)
         evidence = db.session.scalar(db.select(BallotIntegrity))
-        assert evidence.version == 2 and evidence.candidate_set_digest == digest
+        assert evidence.version == integrity.STORAGE_VERSION and evidence.candidate_set_digest == digest
     login('demo-admin', 'TEST-ONLY-long-admin-pass')
     for _ in range(2):
         assert client.get('/admin/elections/1/results').status_code == 200

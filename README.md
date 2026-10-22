@@ -33,6 +33,90 @@ access. See [SEC-04 policy and verification](SEC04_POLICY.md) for the complete
 role/route matrices, AC1–AC12 evidence and manual checks. Existing MFA, password
 restrictions, eligibility and session controls remain separate requirements.
 
+SEC07 now stores accepted ballots without voter IDs, acceptance timestamps,
+review nonces or session/device/IP metadata. Ballot IDs are independent random
+256-bit values. VoterParticipation stores only the voter/election pair; it has no
+ballot reference. SEC08 submission envelopes remain voter/session-bound in
+transit, while storage uses a separate minimal v3 authenticated format.
+
+**Existing databases require an explicit SEC07 storage upgrade.** Normal
+`init-db` and `seed-demo` stop on legacy ballot schemas without modifying or
+re-signing votes. The explicit `migrate-sec07` command now checks and converts
+signed SEC08 v2 ballots; see the offline procedure below. A reset is appropriate
+only for explicitly disposable demo data and deletes both managed stores. No
+reset or migration has been performed on your existing data.
+
+Successful acceptance deletes its completed review atomically and clears only
+the browser ballot binding, preserving login/MFA. Voter responses use
+`Cache-Control: no-store`. Other election tabs need a fresh review after a vote.
+Failures restore pending state. Application code does not store ballots in
+local/session storage or log them to the browser console; there is no remember-me
+flow. These controls do not erase old cookies, backups, history or transaction
+observations. This is metadata minimisation, not complete ballot secrecy.
+See the [SEC07 plan](docs/SEC07-implementation-plan.md) and
+[security report](docs/security/SEC07-security-report.md).
+
+## SEC07 offline ballot storage upgrade
+
+The command supports the known SEC08 v2 schema with complete signed preferential
+ballots. It rejects unsigned/single-choice records, v1 evidence, changed candidate
+metadata, missing/invalid tags, unknown keys, inconsistent participation and
+unsupported custom ballot dependencies. It never invents rankings or certifies
+unverified legacy data. New/current schemas are a no-op, not an implicit data check.
+
+1. Stop all application processes and other writers. Back up **both** managed
+   SQLite stores consistently. Keep existing SEC08 verification keys and audit
+   key configuration available; do not print or commit them. Disable SQL echo
+   and SQL statement logging. The command holds an application DB write lock,
+   but operators must keep the application offline through verification/restart.
+2. Check compatibility and verify source evidence without changing rows:
+
+   ```bash
+   python -m flask --app evp migrate-sec07
+   ```
+
+3. Explicitly apply the upgrade after a successful check:
+
+   ```bash
+   python -m flask --app evp migrate-sec07 --apply
+   ```
+
+4. Validate the new store before restarting the application:
+
+   ```bash
+   python -m flask --app evp init-db
+   python -m flask --app evp verify-ballots
+   python -m flask --app evp audit-verify
+   ```
+
+Apply re-verifies every source ballot under the lock, reconstructs participation
+only from verified voter/election pairs, rebuilds four minimal WITHOUT ROWID
+tables, generates independent ballot IDs and signs v3 evidence with the active
+key. Retired verification keys may validate the old evidence. The command verifies
+the new stored rows and compares complete per-election ranking multisets before
+committing. Preferences, election release/status, saved tie draws, existing audit
+entries and registry data are preserved. A generic migration audit event is
+committed atomically, without identity, ballot IDs, payloads or an ID mapping.
+
+All pending and historical consumed review rows are cleared on successful apply;
+unsubmitted voters must prepare a fresh review. Already accepted participation
+still blocks repeat voting. Verification-only checks retain review state. Any
+verification, write, audit or commit failure rolls back schema and data together.
+Running apply again on a current schema makes no changes; use `verify-ballots`
+to check current data. A failed migration must be investigated rather than
+bypassed or repaired by re-signing unverified data.
+
+For the development Docker service, rebuild the image while the app is stopped
+and run the check using `docker compose run --rm web python -m flask --app evp
+migrate-sec07`; add `--apply` only when ready. Run the validation subcommands in
+the same container configuration before normal startup. No migration runs
+automatically in Docker or ordinary initialization.
+
+Backups, old copies, transaction journals and distinctive rankings can retain
+identity correlations. Logical conversion is not physical erasure or complete
+ballot secrecy. No existing database has been migrated or reset by the agent;
+the maintainer chooses when to run the offline command.
+
 ## Technology stack
 
 Python, Flask, Flask-SQLAlchemy / SQLAlchemy, SQLite, Jinja templates, Bootstrap
@@ -359,11 +443,14 @@ candidates, votes, MFA and audit data) and all managed synthetic registry tables
 Both stores are reset together so stale registry election IDs are not reused.
 `create_all()` does not migrate an existing schema. Future model changes will
 need a deliberate migration approach or a reset of disposable demo data.
-SEC-02 adds a targeted, non-reset index upgrade to `init-db` and `seed-demo`:
-stop application writers, back up both stores and run `init-db` before serving
-the updated code. Historical duplicate voter/election pairs block the upgrade
-for maintainer review; no votes are silently removed. See [SEC-02 design and
-upgrade guidance](SEC02_DESIGN.md).
+SEC07 replaces the historical SEC02 Vote index with a composite participation
+primary key. Initialization now checks schema compatibility before creating or
+seeding tables. Legacy identity-bearing ballot schemas stop initialization for
+an explicit upgrade; they are never silently anonymized or re-signed. The
+explicit offline migration supports signed SEC08 v2 records. Keep both stores backed up and stop writers
+before any future upgrade. Historical SEC02 guidance is in
+[SEC-02 design](SEC02_DESIGN.md); SEC07's current schema boundary supersedes its
+Vote-index upgrade instructions.
 
 ## DEMO-ONLY credentials
 
@@ -512,8 +599,8 @@ registry consistency check, not real-world identity proofing.
 6. After an authorised vote, receive confirmation and return to the dashboard.
 
 The dashboard marks elections already voted in. SEC08 acceptance uses a server-side
-current review, atomic nonce consumption and a unique voter/election evidence
-constraint. SQLite write transactions serialize acceptance and admin writes; a
+current review, atomic nonce consumption and a unique voter/election participation
+primary key. SQLite write transactions serialize acceptance and admin writes; a
 failed transaction cannot leave an accepted ballot or consumed review behind.
 
 ## Administrator workflow
@@ -542,13 +629,14 @@ deleting, election deletion, or general account editing/deletion screens.
 
 | Model | Fields / relationships |
 | --- | --- |
-| User | ID, unique username, password hash, voter/admin role, creation time; created elections and votes |
+| User | ID, unique username, password hash, voter/admin role, creation time; created elections |
 | Election | ID, title, description, draft/open/closed status, creator, creation time; candidates and votes |
 | Candidate | ID, election, name, description, display order; recorded votes |
-| Vote | ID, voter, election, first-choice candidate (retained for compatibility), creation time; ordered preferences |
-| VotePreference | ID, ballot, candidate, rank; unique candidate and rank per ballot |
+| Vote | Random ballot ID, election, first-choice candidate, optional opaque SEC18 receipt; ordered preferences; no voter identity or timestamp |
+| VotePreference | Ballot, candidate, rank; primary key is ballot/rank; unique candidate per ballot |
 | BallotReview | SEC08: one current review per voter/election; nonce and payload digests, binding, expiry, consumption |
-| BallotIntegrity | SEC08: accepted ballot evidence; authenticated payload/tag, key/version and unique voter/election/nonce |
+| BallotIntegrity | SEC08/SEC07: ballot ID, election, candidate digest, minimal v3 payload/tag and key/version |
+| VoterParticipation | Voter/election composite primary key; no ballot reference or timestamp |
 | AuditLog | SEC12: sequence, time, actor, action, outcome, target, details, source IP, previous hash, entry hash |
 | AuditChainHead | SEC12: single row with the latest sequence, latest hash and its MAC |
 | MfaCredential | SEC03: user, authenticator secret, confirmed flag, last used time step |
@@ -593,35 +681,33 @@ status, with results labelled provisional until closed.
 
 See [the full preferential SDLC record](docs/full-preferential-sdlc.md) for
 requirements, design, tests, rollout and maintenance. For an existing local database,
-stop the app, back it up, then run `python -m flask --app evp init-db` to create the
-new `vote_preference` table before restarting. Docker initializes it on startup
-after `docker compose up --build`. Existing single-choice votes are preserved:
-their elections cannot accept protected ballots or publish unverified counts or
-a preferential winner. Create a new election; missing preferences cannot
-be inferred. No reset is required.
+stop application writers and back up both stores. SEC07 initialization rejects
+legacy ballot schemas until the explicit verified upgrade is applied. Existing
+single-choice rankings cannot be inferred. A new schema can be initialized in a
+fresh isolated database; only disposable demo stores should be reset.
 
-Vote records directly link voter identities to their selections. This is
-intentional for the baseline and must be revisited if ballot secrecy is selected
-as a future requirement. SEC-02 now enforces a unique voter/election pair on the
-`vote` table through `uq_vote_user_election`. SEC08 acceptance also requires a
-matching evidence row whose voter/election pair and nonce digest are unique,
-and serializes eligibility checks with acceptance. Raw unsigned service calls
-are rejected. Existing databases need the non-reset index upgrade described above.
+Vote records no longer directly link voters to selections. Participation is kept
+separately and enforces uniqueness through its voter/election composite primary
+key. SEC08 minimal v3 storage evidence authenticates the independently random
+ballot ID, election, first choice, complete ranking and candidate-set digest.
+Submission envelopes still bind voter/session authority before acceptance; raw
+unsigned service calls remain rejected. Existing databases are not silently
+converted or re-signed.
 
 ## SEC-02 duplicate-vote prevention
 
-Atomic single-use server-side review consumption and a database unique index
+Atomic single-use server-side review consumption and a participation primary key
 allow at most one accepted ballot per voter/election, including concurrent
-requests. Acceptance commits the consumed review, Vote, full preferences and
-integrity evidence together; failure rolls them back together. A duplicate POST
+requests. Acceptance commits participation, Vote, full preferences and integrity
+evidence and removes the completed review in the same transaction; failure rolls them back together. A duplicate POST
 returns 409 with "You have already voted in this election." Temporary SQLite
 lock contention returns 503 and can be retried. Ordinary post-vote GET pages
 and the existing confirmation remain available through SEC08 verification.
 
 SEC-01 eligibility, voter/admin MFA, password-policy session checks, SEC08,
-SEC12, SEC13 and SEC17 remain in place alongside SEC-04 permissions and SEC-05
-timeouts. The implementation retains identifiable ballots pending SEC-06 and
-adds no broader SEC-09 token architecture. SQLite remains a local prototype
+SEC12, SEC13, SEC17, SEC04 permissions and SEC05 session timeouts remain in place.
+SEC07 removes ballot identity metadata without claiming complete ballot secrecy
+or a broader SEC09 token architecture. SQLite remains a local prototype
 with one writer at a time.
 
 See [SEC-02 design, AC1–AC12 traceability, concurrency evidence, migration and
@@ -1496,21 +1582,23 @@ This modifies demo data permanently. Reset the demo database afterwards
 ## KNOWN BASELINE LIMITATIONS
 
 - Authentication is deliberately basic and uses local demo accounts.
-- Ballot selections are linked directly to voter identities.
+- SEC07 removes identity from new-schema ballots; server observation, backups and
+  transaction timing can still correlate voter activity. Legacy stores require the explicit offline upgrade.
 - SEC-01 uses a synthetic registry; other unselected security controls remain deferred.
 - The application is for local development/demonstration only.
 - It must not be treated as a production voting system.
 - SEC08 authenticates reviewed submissions and verifies stored ballots before
-  tallying; it does not detect deletion of a complete ballot/evidence pair or a
-  rollback of the whole database.
+  tallying. SEC07 compares election-level participation and ballot counts to detect
+  missing pairs; coordinated removal of participation and ballot data, or whole-DB
+  rollback, remains outside this protection.
 
 - SEC-02 prevents duplicate accepted ballots using SQLite writer serialization
   and database uniqueness; SQLite still permits only one writer at a time.
 - CSRF protection covers SEC-01 registration, card-linking, review and password
   forms; other baseline state-changing forms still need broader CSRF coverage.
 - Election status and candidate management are deliberately permissive.
-- Schema upgrades are targeted procedures, including SEC-02's non-reset unique
-  index upgrade; there is no general-purpose migration framework.
+- SEC07 initialization rejects legacy ballot schemas; an explicit preservation
+  migration supports signed v2 ballots only. There is no general-purpose migration framework.
 
 Intentionally deferred controls include
 lockout, rate limiting, session controls beyond the SEC-05 inactivity lifecycle
@@ -1565,8 +1653,9 @@ voter/election, even if an old signed cookie is replayed. Confirmation accepts o
 the payload and tag, revalidates them and checks current eligibility/candidate state.
 
 Confirmation atomically consumes the current nonce and writes Vote, ordered
-VotePreference rows and BallotIntegrity evidence. Evidence has unique voter/election
-and nonce-digest constraints. An unsigned direct `cast_vote` call is rejected. Errors
+VotePreference rows, minimal v3 BallotIntegrity evidence and separate participation.
+Participation enforces voter/election uniqueness; completed reviews are deleted.
+Stored evidence contains no voter identity or submission nonce digest. An unsigned direct `cast_vote` call is rejected. Errors
 roll back every accepted row and consumption together; a valid unexpired review can
 be retried after a failed storage transaction. SQLite write locking serializes these
 operations with other app writes, including election closure and candidate additions.
@@ -2238,20 +2327,29 @@ to conceal an incident; investigate against independently known-good evidence.
 
 ## SEC-18: Voter Receipts
 
-New accepted ballots receive an opaque 32-character hexadecimal receipt generated
-with `secrets.token_hex(16)` inside the existing ballot-acceptance transaction.
-After login, MFA and eligibility checks, cast a vote and save the receipt shown
-on the **Vote recorded** page. Use **Verify a Ballot Receipt** on the dashboard
-or public `/voter/verify` to look up the receipt. The lookup does not display
-voter names or candidate choices.
+New accepted ballots receive an independent opaque 32-character hexadecimal
+receipt inside the atomic SEC08 acceptance transaction. Receipt delivery is a
+one-time redirect fragment: the confirmation script displays it and removes the
+fragment from browser history. The fragment is not sent in subsequent HTTP
+requests. No receipt is stored in the login cookie, participation record,
+localStorage or sessionStorage. JavaScript is required for this display.
 
-Run the existing `python -m flask --app evp init-db` command with application
-writers stopped to add the nullable receipt column and unique index to an older
-database. Initialization preserves existing records and is safe to repeat;
-historical ballots retain NULL receipts and are not retroactively assigned codes.
-Back up both database files before upgrading. No database reset is required.
+Save the receipt on initial confirmation. A later confirmation GET is generic:
+the server cannot recover a receipt from voter identity without recreating the
+link SEC07 removes. Use **Verify a Ballot Receipt** or public `/voter/verify` to
+check the saved code. Verification displays no identity, rankings, election
+labels or timestamps, and blocks a matching election with failed stored-ballot
+verification. Voter responses remain no-store/no-referrer. A receipt-holder may
+choose to disclose their code; this does not establish complete ballot secrecy.
 
-Receipt lookup establishes that a matching row exists. It does not prove ballot
-integrity, inclusion in a published tally, encryption or anonymity of the stored
-data. The underlying baseline still links votes to voter identities. Existing
-SEC08 verification remains required for confirmation and results.
+With writers stopped and both stores backed up, normal `init-db` adds a nullable
+receipt field and unique index to the compatible anonymous SEC07 schema. Older
+identity-bearing schemas still require explicit `migrate-sec07`; ordinary startup
+must not bypass verification to add receipts. Supported v2 migrations preserve
+existing opaque receipts, while records without one retain NULL. Initialization
+never fabricates or recovers historical receipts. No reset is required.
+
+The optional receipt is required SEC18 lookup data rather than a voter identifier.
+It is not part of SEC08's v3 semantic ballot MAC. Successful lookup confirms a
+matching record and verified stored election ballots, not independent receipt
+mapping authenticity, voter intent, published tally inclusion or encryption.

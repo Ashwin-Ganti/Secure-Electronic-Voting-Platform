@@ -3,13 +3,13 @@
 <div class="row justify-content-center">
   <div class="col-md-8">
     <h1 class="mb-3">Verify Your Ballot</h1>
-    <p class="text-muted mb-4">Enter your 32-character cryptographic receipt code below to confirm your ballot was securely recorded. For your privacy, this system will never display voter identity or candidate selections.</p>
+    <p class="text-muted mb-4">Enter your 32-character cryptographic receipt code to check for a recorded ballot. This lookup does not prove inclusion in a published tally.</p>
 
     <div class="card shadow-sm mb-4">
       <div class="card-body">
         <form method="post" action="{{ url_for('voter.verify_receipt') }}">
           <div class="input-group mb-3">
-            <input type="text" class="form-control font-monospace" name="receipt_code" placeholder="e.g., a1b2c3d4e5f6..." value="{{ receipt_code or '' }}" required>
+            <input type="text" class="form-control font-monospace" name="receipt_code" placeholder="e.g., a1b2c3d4e5f6..." autocomplete="off" maxlength="32" required>
             <button class="btn btn-primary" type="submit">Verify Receipt</button>
           </div>
         </form>
@@ -17,13 +17,11 @@
     </div>
 
     {% if searched %}
-      {% if vote %}
+      {% if verified %}
         <div class="alert alert-success border-success">
           <h4 class="alert-heading"><i class="bi bi-check-circle-fill"></i> Ballot Verified</h4>
-          <p class="mb-0">A ballot matching this cryptographic receipt is officially secured in the election database.</p>
-          <hr>
-          <p class="mb-0 small"><strong>Election:</strong> {{ vote.election.title }}</p>
-          <p class="mb-0 small"><strong>Timestamp:</strong> {{ vote.created_at.strftime('%Y-%m-%d %H:%M:%S UTC') }}</p>
+          <p class="mb-0">A recorded ballot matches this receipt and its election passed stored-ballot verification.</p>
+
         </div>
       {% else %}
         <div class="alert alert-danger border-danger">
