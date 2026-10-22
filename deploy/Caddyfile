@@ -1,0 +1,55 @@
+{
+    admin off
+    auto_https off
+    skip_install_trust
+    persist_config off
+    # No access log. Avoid proxy error records containing sensitive request URLs.
+    log {
+        level FATAL
+    }
+}
+
+http://:5080 {
+    header Cache-Control no-store
+    route {
+        @allowed header Host evp.test:5080
+        handle @allowed {
+            @navigation method GET HEAD
+            redir @navigation https://evp.test:5443/ 302
+            respond "HTTPS is required." 403
+        }
+        respond "Invalid request host." 400
+    }
+}
+
+https://:5443 {
+    tls /run/tls/tls.crt /run/tls/tls.key {
+        protocols tls1.2 tls1.3
+    }
+    header Strict-Transport-Security "max-age=300"
+    route {
+        @allowed header Host evp.test:5443
+        handle @allowed {
+            reverse_proxy https://app:5444 {
+                # Preserve the external authority despite upstream SNI being app.
+                header_up Host evp.test:5443
+                header_up -Forwarded
+                header_up -X-Forwarded-Proto
+                header_up -X-Forwarded-Host
+                header_up -X-Forwarded-For
+                transport http {
+                    versions 1.1
+                    tls_trust_pool file /run/tls/ca.crt
+                    tls_server_name app
+                    tls_timeout 5s
+                }
+            }
+        }
+        respond "Invalid request host." 400
+    }
+    handle_errors {
+        header Strict-Transport-Security "max-age=300"
+        header Cache-Control no-store
+        respond "Secured service is temporarily unavailable." 502
+    }
+}

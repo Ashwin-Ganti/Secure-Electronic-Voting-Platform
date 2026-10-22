@@ -13,6 +13,9 @@ def create_app(test_config=None):
         app.config.update(test_config)
     if not app.config.get("SECRET_KEY"):
         raise RuntimeError("Set SECRET_KEY in your environment or .env; see README.md.")
+    # SEC10: intercept plaintext before Flask session/authentication/DB handlers.
+    from .security.transport import init_app as init_transport
+    init_transport(app)
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     db.init_app(app)
     from .services.database_resilience import install_database_resilience
@@ -33,6 +36,7 @@ def create_app(test_config=None):
     from .services.forms import csrf_token
     from .services import mfa, passwords
     from .services.session_guard import enforce_session, refresh_activity
+    from .security.enforcement import enforce_route_permissions
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
@@ -77,6 +81,11 @@ def create_app(test_config=None):
             g.session_activity = None  # A policy-denied request is not activity.
             return redirect(url_for("auth.change_password"))
 
+    # SEC-04 — Every matched route/method is checked centrally, including new
+    # endpoints without a decorator. Existing auth/session/password guards run
+    # first; permission denial precedes CSRF parsing and privileged side effects.
+    app.before_request(enforce_route_permissions)
+
     @app.get("/")
     def index():
         if g.user is None:
@@ -88,5 +97,12 @@ def create_app(test_config=None):
     @app.errorhandler(503)
     def error_page(error):
         return render_template("error.html", error=error), error.code
+
+    @app.errorhandler(500)
+    def internal_error(error):
+        from .services import audit
+        audit.security_failure("application.error", "unhandled_error", status=500)
+        # Avoid querying failed/expired ORM state through the shared navigation.
+        return "The service encountered an unexpected error.", 500, {"Cache-Control": "no-store"}
 
     return app

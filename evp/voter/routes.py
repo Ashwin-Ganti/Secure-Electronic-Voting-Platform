@@ -6,19 +6,29 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from ..auth.routes import role_required
 from ..extensions import db
-from ..models import Election, Vote, VoterRegistryLink
+from ..models import Election, VoterRegistryLink
 from ..services import audit, ballot_integrity
 from ..services.ballot_submission import (
     AlreadyVoted, BallotBusy, BallotConflict, ElectionIntegrityConflict, prepare_ballot,
 )
 from ..services.ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
-from ..services.voting import LEGACY_MESSAGE, cast_vote, existing_vote, has_legacy_votes
+from ..services.voting import LEGACY_MESSAGE, cast_vote, has_legacy_votes, receipt_election_id
+from ..services.participation import has_participated, participated_election_ids
 from ..services.eligibility import EligibilityDenied, EligibilityStatus, check_eligibility
 from ..services.forms import protected_form
 from ..services.registry import RegistryValidationError, link_voter_card
 from ..services.voting import are_results_public, get_election_tally
 
 bp = Blueprint("voter", __name__, url_prefix="/voter")
+
+
+@bp.after_request
+def prevent_voter_response_storage(response):
+    # SEC07 — Rankings, review envelopes and voter state must not be cached.
+    # This is a cache directive, not a promise of browser-history erasure.
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
 
 
 def _deny_ballot(election, decision):
@@ -35,7 +45,7 @@ def dashboard():
     elections = db.session.scalars(db.select(Election).where(Election.status == "open").order_by(Election.id.desc())).all()
     # SEC17: Also fetch explicitly released elections so voters can view past results
     released_elections = db.session.scalars(db.select(Election).where(Election.results_released == True).order_by(Election.id.desc())).all()
-    voted_ids = set(db.session.scalars(db.select(Vote.election_id).where(Vote.user_id == g.user.id)).all())
+    voted_ids = participated_election_ids(g.user.id)
     return render_template("voter/dashboard.html", elections=elections, released_elections=released_elections, voted_ids=voted_ids)
 
 
@@ -78,7 +88,7 @@ def election_detail(election_id):
     if not decision.allowed:
         return _deny_ballot(election, decision)
 
-    if existing_vote(g.user.id, election.id) is not None:
+    if has_participated(g.user.id, election.id):
         if request.method == "POST":
             return _duplicate_vote(election_id)
         return _recorded_ballot_page(election)
@@ -114,11 +124,14 @@ def election_detail(election_id):
             db.session.rollback()
             return _failure_page(str(error), 503)
         except ballot_integrity.BallotIntegrityConfigurationError:
+            audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                                   election_id=election_id, status=503)
             return _failure_page("Ballot verification is temporarily unavailable.", 503)
         except ballot_integrity.BallotIntegrityError:
             return _rejected(election.id)
         except SQLAlchemyError:
-            db.session.rollback()
+            audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                                   election_id=election_id, status=503, persist=False)
             return _failure_page("Your ballot was not accepted. Please try again later.", 503)
         except EligibilityDenied as error:
             # SEC-01 — A revoked grant must not fall back to rendering a ballot.
@@ -129,7 +142,7 @@ def election_detail(election_id):
             response = render_template("voter/review.html", election=election, envelope=envelope,
                 choices=verified.choices)
             return response, 200, {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-    if existing_vote(g.user.id, election.id) is not None:
+    if has_participated(g.user.id, election.id):
         if request.method == "POST":
             return _duplicate_vote(election_id)
         return _recorded_ballot_page(election)
@@ -142,17 +155,20 @@ def _recorded_ballot_page(election, *, confirmation=False):
     display = SimpleNamespace(id=election.id, title=election.title, status=election.status)
     try:
         candidates, _ = load_verified_election_ballots(election.id)
-        if existing_vote(g.user.id, election.id) is None:
+        if not has_participated(g.user.id, election.id):
             db.session.rollback()
             abort(404)
         # Copy verified informational fields before releasing the snapshot lock.
         cards = [SimpleNamespace(name=candidate.name, description=candidate.description)
                  for candidate in candidates]
     except StoredBallotIntegrityError:
-        db.session.rollback()
+        if not audit.security_failure("integrity.stored_ballot_failed", "verification_failed",
+                                      election_id=display.id, status=409):
+            return _failure_page("Ballot verification is temporarily unavailable.", 503)
         return render_template("voter/submitted.html", election=display, integrity_failed=True), 409, {"Cache-Control": "no-store"}
-    except (ballot_integrity.BallotIntegrityConfigurationError, SQLAlchemyError):
-        db.session.rollback()
+    except (ballot_integrity.BallotIntegrityConfigurationError, SQLAlchemyError) as error:
+        audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                               election_id=display.id, status=503, persist=not isinstance(error, SQLAlchemyError))
         return _failure_page("Ballot verification is temporarily unavailable.", 503)
     db.session.rollback()  # Read-only verification: release the lock without an acceptance/audit write.
     if confirmation:
@@ -185,14 +201,9 @@ def _duplicate_vote(election_id):
 
 
 def _rejected(election_id, *, election_blocked=False):
-    db.session.rollback()
-    try:
-        audit.record("integrity.submission_rejected", "failure", actor=None,
-            target_type="election", target_id=election_id,
-            details={"reason": "election_integrity_failed" if election_blocked else "verification_failed"},
-            include_source_ip=False, commit=True)
-    except (audit.AuditLogError, SQLAlchemyError):
-        db.session.rollback()
+    if not audit.security_failure("integrity.submission_rejected",
+            "election_integrity_failed" if election_blocked else "verification_failed",
+            election_id=election_id, status=409 if election_blocked else 400):
         return _failure_page("Ballot verification is temporarily unavailable.", 503)
     if election_blocked:
         return _failure_page(str(ElectionIntegrityConflict()), 409)
@@ -208,7 +219,32 @@ def bound_ballot_request():
 
 @bp.errorhandler(RequestEntityTooLarge)
 def ballot_too_large(error):
+    audit.security_failure("integrity.submission_rejected", "request_too_large",
+                           election_id=(request.view_args or {}).get("election_id"), status=413)
     return _failure_page("The ballot request is too large. Please review your choices again.", 413)
+
+
+class _ConfirmationAuditUnavailable(RuntimeError):
+    """Keep audit-write failures unavailable without mislabelling a key error."""
+
+
+def _accept_review(user, election, **envelope):
+    """Audit generic confirmation conflicts without coupling route handlers.
+
+    Keep typed foundation conflicts (eligibility/integrity/SEC02) available to
+    their specific handlers. Storage errors propagate to the unavailable path;
+    an unrelated constraint failure must not be labelled a duplicate vote.
+    """
+    election_id = election.id
+    try:
+        return cast_vote(user, election, **envelope)
+    except BallotConflict as error:
+        if type(error) is not BallotConflict:
+            raise
+        if not audit.security_failure("integrity.submission_conflict", "submission_conflict",
+                                      election_id=election_id, status=409):
+            raise _ConfirmationAuditUnavailable() from None
+        raise
 
 
 @bp.post("/elections/<int:election_id>/confirm")
@@ -223,8 +259,10 @@ def confirm_ballot(election_id):
             len(request.form.getlist(key)) != 1 for key in request.form):
         return _rejected(election_id)
     try:
-        cast_vote(g.user, election, payload=request.form["payload"], tag=request.form["tag"],
+        accepted = _accept_review(g.user, election, payload=request.form["payload"], tag=request.form["tag"],
                   session_binding=session.get("ballot_binding"))
+    except _ConfirmationAuditUnavailable:
+        return _failure_page("Ballot verification is temporarily unavailable.", 503)
     except EligibilityDenied as error:
         return _deny_ballot(election, error.decision)
     except ElectionIntegrityConflict:
@@ -235,6 +273,8 @@ def confirm_ballot(election_id):
         db.session.rollback()
         return _failure_page(str(error), 503)
     except ballot_integrity.BallotIntegrityConfigurationError:
+        audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                               election_id=election_id, status=503)
         return _failure_page("Ballot verification is temporarily unavailable.", 503)
     except ballot_integrity.BallotIntegrityError:
         return _rejected(election_id)
@@ -242,19 +282,50 @@ def confirm_ballot(election_id):
         db.session.rollback()
         return _failure_page(str(error), 409)
     except SQLAlchemyError:
-        db.session.rollback()
+        audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                               election_id=election_id, status=503, persist=False)
         return _failure_page("Your ballot was not accepted. Please try again later.", 503)
-    return redirect(url_for("voter.confirmation", election_id=election_id))
+    # SEC07 — Retire only the transient ballot binding after committed success.
+    # Keep authenticated login/MFA/session and authority checks unchanged.
+    session.pop('ballot_binding', None)
+    # SEC07 + SEC18 — Deliver the receipt once, via a fragment that is not sent
+    # in subsequent HTTP requests. No voter->receipt mapping goes into cookies,
+    # participation, query strings or database records. Later GETs stay generic.
+    return redirect(url_for("voter.confirmation", election_id=election_id,
+                            _anchor='receipt=' + accepted.receipt_id))
 
 
 @bp.get("/elections/<int:election_id>/confirmation")
 @role_required("voter")
 def confirmation(election_id):
     election = db.get_or_404(Election, election_id)
-    vote = existing_vote(g.user.id, election.id)
-    if vote is None:
+    if not has_participated(g.user.id, election.id):
         abort(404)
     return _recorded_ballot_page(election, confirmation=True)
+
+
+@bp.route('/verify', methods=['GET', 'POST'])
+def verify_receipt():
+    code = request.form.get('receipt_code', '').strip() if request.method == 'POST' else ''
+    searched = bool(code)
+    verified = False
+    if searched:
+        try:
+            identifier = receipt_election_id(code)
+            if identifier is not None:
+                load_verified_election_ballots(identifier)
+                verified = receipt_election_id(code) == identifier
+        except StoredBallotIntegrityError:
+            if not audit.security_failure('integrity.stored_ballot_failed', 'verification_failed',
+                                          election_id=identifier, status=409):
+                return _failure_page('Ballot verification is temporarily unavailable.', 503)
+            return _failure_page('Ballot verification failed.', 409)
+        except (ballot_integrity.BallotIntegrityConfigurationError, SQLAlchemyError):
+            db.session.rollback()
+            return _failure_page('Ballot verification is temporarily unavailable.', 503)
+        finally:
+            db.session.rollback()
+    return render_template('voter/verify.html', verified=verified, searched=searched)
 
 
 #SEC17: Public/Voter endpoint to view officially released results
@@ -304,6 +375,8 @@ def results(election_id):
             candidate_names=candidate_names,
         )
     except StoredBallotIntegrityError:
+        from ..security.events import emit
+        emit("integrity.tally_blocked", "verification_failed", 409, election_id)
         db.session.rollback()
         try:
             # SEC08 — Public tally failures use the same secret-free audit event.
@@ -318,11 +391,13 @@ def results(election_id):
                 commit=True,
             )
         except (audit.AuditLogError, SQLAlchemyError):
+            emit("audit.persistence_failed", "audit_write_failed", 503, election_id)
             db.session.rollback()
             return _failure_page("Results verification is temporarily unavailable.", 503)
         return _failure_page("Results are unavailable because ballot verification failed.", 409)
-    except (ballot_integrity.BallotIntegrityConfigurationError, SQLAlchemyError):
-        db.session.rollback()
+    except (ballot_integrity.BallotIntegrityConfigurationError, SQLAlchemyError) as error:
+        audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                               election_id=election_id, status=503, persist=not isinstance(error, SQLAlchemyError))
         return _failure_page("Results verification is temporarily unavailable.", 503)
 
     db.session.rollback()

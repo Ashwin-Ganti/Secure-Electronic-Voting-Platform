@@ -29,7 +29,7 @@ def assert_ballots(app, expected):
         for model, count in ((Vote, expected), (VotePreference, 3 * expected),
                              (BallotIntegrity, expected)):
             assert db.session.scalar(db.select(db.func.count()).select_from(model)) == count
-        assert db.session.scalar(db.select(BallotReview.consumed)) is bool(expected)
+        assert db.session.scalar(db.select(BallotReview.consumed)) is (None if expected else False)
 
 
 @pytest.mark.parametrize('duplicate_path', [URL, URL + '/confirm'])

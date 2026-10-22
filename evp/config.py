@@ -2,6 +2,11 @@ import os
 
 
 class Config:
+    # SEC10: development remains explicit HTTP; secured policy is opt-in until
+    # the TLS listener/gateway increments supply encrypted network connections.
+    SEC10_TRANSPORT_MODE = os.environ.get("SEC10_TRANSPORT_MODE", "development")
+    SEC10_HTTPS_ORIGIN = os.environ.get("SEC10_HTTPS_ORIGIN") or None
+    SEC10_HSTS_MAX_AGE = os.environ.get("SEC10_HSTS_MAX_AGE", "300")
     SECRET_KEY = os.environ.get("SECRET_KEY")
     SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL", "sqlite:///evp.sqlite")
     # SEC-01 — Separate synthetic authority: registry records live outside evp.sqlite

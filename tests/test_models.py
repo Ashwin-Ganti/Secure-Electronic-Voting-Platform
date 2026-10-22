@@ -18,11 +18,12 @@ def test_models_relationships_and_persistence(app):
         assert len(election.votes) == 1
         vote = election.votes[0]
         assert vote.candidate.election.id == election.id
-        assert vote.user.votes[0].id == vote.id
+        assert not hasattr(vote, "user_id")
         assert vote.candidate.votes[0].id == vote.id
-        assert vote.created_at is not None
-        assert vote.user.password_hash != "TEST-ONLY-long-voter1-pass"
-        assert vote.user.check_password("TEST-ONLY-long-voter1-pass")
+        assert not hasattr(vote, "created_at")
+        voter = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
+        assert voter.password_hash != "TEST-ONLY-long-voter1-pass"
+        assert voter.check_password("TEST-ONLY-long-voter1-pass")
     # A second application instance verifies data survived beyond the original session.
     second = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
                          "SQLALCHEMY_DATABASE_URI": app.config["SQLALCHEMY_DATABASE_URI"],

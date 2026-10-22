@@ -16,9 +16,10 @@ from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 
 from evp.extensions import db
-from evp.models import AuditLog, BallotIntegrity, BallotReview, Candidate, Election, User, Vote, VotePreference
+from evp.models import AuditLog, BallotIntegrity, BallotReview, Candidate, Election, User, Vote, VotePreference, VoterParticipation
 from evp.services import audit, ballot_integrity as integrity
 from evp.services.ballot_submission import AlreadyVoted, accept_ballot, prepare_ballot
+from evp.services.ballot_verification import StoredBallotIntegrityError
 from evp.services.voting import election_result, get_election_tally
 from tests.ballot_helpers import post_ballot, review_fields
 from tests.conftest import complete_mfa
@@ -67,16 +68,18 @@ def assert_consistent_tally(app, expected, election_id=1):
     with app.app_context():
         votes = db.session.scalars(db.select(Vote).where(Vote.election_id == election_id)).all()
         assert len(votes) == expected
-        assert len({vote.user_id for vote in votes}) == expected
+        assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation).where(
+            VoterParticipation.election_id == election_id)) == expected
         assert db.session.scalar(db.select(db.func.count(BallotIntegrity.vote_id)).where(
             BallotIntegrity.election_id == election_id)) == expected
         assert db.session.scalar(db.select(db.func.count()).select_from(BallotReview).where(
-            BallotReview.election_id == election_id, BallotReview.consumed.is_(True))) == expected
+            BallotReview.election_id == election_id, BallotReview.consumed.is_(True))) == 0
         for vote in votes:
             assert [preference.rank for preference in vote.preferences] == [1, 2, 3]
             assert vote.candidate_id == vote.preferences[0].candidate_id
             evidence = db.session.get(BallotIntegrity, vote.id)
-            assert (evidence.user_id, evidence.election_id) == (vote.user_id, election_id)
+            assert evidence.election_id == election_id
+            assert not hasattr(evidence, "user_id")
         election = db.session.get(Election, election_id)
         result = election_result(election)  # Mandatory SEC08 storage verification.
         assert result['total'] == expected
@@ -135,7 +138,8 @@ def test_sec02_independent_http_requests_race_accepts_exactly_once(app, client, 
     assert [status for status, _, _ in results].count(409) == workers - 1
     for status, location, body in results:
         if status == 302:
-            assert location == URL + '/confirmation'
+            from urllib.parse import urlsplit
+            assert urlsplit(location).path == URL + '/confirmation'
         else:
             assert b'already voted' in body
             assert envelope['payload'].encode() not in body
@@ -157,8 +161,8 @@ def test_sec02_raw_sql_race_cannot_bypass_unique_constraint(app):
             identity = id(connection.connection.driver_connection)
             barrier.wait()
             try:
-                connection.execute(db.insert(Vote).values(
-                    user_id=voter_id, election_id=1, candidate_id=1))
+                connection.execute(db.insert(VoterParticipation).values(
+                    user_id=voter_id, election_id=1))
                 connection.commit()
                 return identity, 'inserted'
             except IntegrityError:
@@ -170,9 +174,10 @@ def test_sec02_raw_sql_race_cannot_bypass_unique_constraint(app):
     assert [outcome for _, outcome in results].count('inserted') == 1
     assert [outcome for _, outcome in results].count('duplicate') == 3
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
-    # These deliberately unsigned SQL rows test only the uniqueness boundary;
-    # SEC08 must continue to refuse to count them as verified ballots.
+        assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation)) == 1
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
+        with pytest.raises(StoredBallotIntegrityError):
+            election_result(db.session.get(Election, 1))
 
 
 def test_sec02_rapid_double_submit_and_retries_do_not_increase_results(app, client, login):
@@ -237,7 +242,7 @@ def test_sec02_same_voter_can_vote_once_in_each_eligible_election(app, client, l
     assert_consistent_tally(app, 1)
     assert_consistent_tally(app, 1, other_id)
     with app.app_context():
-        assert len(set(db.session.scalars(db.select(Vote.user_id)))) == 1
+        assert len(set(db.session.scalars(db.select(VoterParticipation.user_id)))) == 1
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 2
 
 
@@ -267,7 +272,7 @@ def test_sec02_direct_post_fields_cannot_change_participation_owner(app, client,
     assert response.status_code in (400, 409)
     assert_consistent_tally(app, 1)
     with app.app_context():
-        assert db.session.scalar(db.select(Vote.id).where(Vote.user_id == other_id)) is None
+        assert db.session.get(VoterParticipation, (other_id, 1)) is None
         assert db.session.get(BallotReview, (other_id, 1)) is None
 
 
@@ -300,9 +305,7 @@ def test_sec02_upgrade_preserves_committed_ballots_and_both_stores(app, client, 
     login()
     assert post_ballot(client, URL, data=RANKS).status_code == 302
     with app.app_context():
-        # Reproduce the old schema without altering any historical row.
-        with db.engine.begin() as connection:
-            connection.exec_driver_sql('DROP INDEX uq_vote_user_election')
+        # Initialization preserves the minimal schema and both stores.
         before = database_rows()
     for command in ('init-db', 'seed-demo', 'init-db'):
         result = app.test_cli_runner().invoke(args=[command])

@@ -1,12 +1,11 @@
 import time
-from functools import wraps
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, session, url_for
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..extensions import db
 from ..models import User
-from ..services import audit, mfa, passwords, sessions
+from ..services import audit, mfa, password_reset, passwords, sessions
 from ..services.forms import protected_form
 from ..services.registry import RegistryValidationError, link_voter_card
 from ..services.session_guard import revoke_current_session
@@ -20,24 +19,14 @@ MAX_MFA_ATTEMPTS = 5
 
 
 def role_required(role):
+    """Retain the audit's expected-role metadata; central SEC-04 enforces access.
+
+    This compatibility marker alone grants nothing. Every endpoint and method
+    must also have an explicit entry in security.permissions.ROUTE_POLICIES.
+    """
     def decorate(view):
-        @wraps(view)
-        def wrapped(*args, **kwargs):
-            if g.user is None:
-                return redirect(url_for("auth.login"))
-            if g.user.role != role:
-                # SEC12: record attempts to use pages outside the user's role.
-                audit.record("access.denied", "denied", details={"path": request.path, "required_role": role},
-                             commit=True)
-                abort(403)
-            # SEC03: a session is only valid if MFA was completed.
-            if mfa.requires_mfa(g.user) and not session.get("mfa_verified"):
-                session.clear()
-                return redirect(url_for("auth.login"))
-            return view(*args, **kwargs)
-        # SEC-05 — Let the central guard recognize role-protected endpoints.
-        wrapped.required_session_role = role
-        return wrapped
+        view.required_session_role = role
+        return view
     return decorate
 
 
@@ -149,6 +138,30 @@ def change_password():
             flash("Password updated. Please log in with your new password.", "success")
             return redirect(url_for("auth.login"))
     return render_template("auth/change_password.html", required=passwords.needs_password_change(g.user))
+
+
+@bp.route("/forgot-password", methods=["GET", "POST"])
+@protected_form
+def forgot_password():
+    # FEA-005: logged-in users already have the normal Update password page.
+    if g.user is not None:
+        return redirect(url_for("auth.change_password"))
+    if request.method == "POST":
+        try:
+            password_reset.reset_password(request.form.get("username", ""), request.form.get("code", ""),
+                                          request.form.get("new_password", ""),
+                                          request.form.get("confirm_password", ""))
+        except password_reset.PasswordResetError as error:
+            flash(str(error), "danger")
+        except (SQLAlchemyError, audit.AuditLogError):
+            db.session.rollback()
+            abort(503, description="Your password could not be reset. Please try again later.")
+        else:
+            session.clear()
+            flash("Password reset. Please log in with your new password and your next authenticator code.",
+                  "success")
+            return redirect(url_for("auth.login"))
+    return render_template("auth/forgot_password.html")
 
 
 def _wrong_code(user, stage):

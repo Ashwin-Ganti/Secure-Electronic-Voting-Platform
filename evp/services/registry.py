@@ -15,6 +15,7 @@ from ..models import (
     SyntheticCitizenProfile, SyntheticElector,
     User, VoterElectionApproval, VoterRegistryLink, utc_now,
 )
+from ..security.permissions import Permission, role_has_permission
 from . import audit
 from .citizens import citizen_voting_denial
 
@@ -40,8 +41,10 @@ def link_voter_card(actor, voter, reference, verification_code, *, require_name_
     # target another account; an admin can assist but must also verify the card.
     if actor is None or voter is None or voter.role != "voter":
         raise RegistryValidationError("A valid voter account is required.")
-    if actor.role != "admin" and actor.id != voter.id:
+    if actor.id != voter.id and not role_has_permission(actor.role, Permission.ADMIN_VOTER_CARD_LINK):
         raise RegistryValidationError("You cannot link a card for another voter.")
+    if actor.id == voter.id and not role_has_permission(actor.role, Permission.VOTER_CARD_LINK):
+        raise RegistryValidationError("Card linking is not permitted.")
     if db.session.get(VoterRegistryLink, voter.id) is not None:
         raise RegistryValidationError("This account already has a linked card.")
 
@@ -84,7 +87,7 @@ def review_voter_eligibility(actor, voter, election, *, approved):
     actor, voter = _stored_user(actor), _stored_user(voter)
     # SEC-01 — Check privilege again in the service so bypassing the admin UI
     # cannot grant eligibility. Never use a submitted role or truthy text flag.
-    if actor is None or actor.role != "admin":
+    if actor is None or not role_has_permission(actor.role, Permission.ADMIN_ELIGIBILITY_REVIEW):
         raise RegistryValidationError("Only an administrator can review eligibility.")
     if voter is None or voter.role != "voter":
         raise RegistryValidationError("A valid voter account is required.")

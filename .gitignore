@@ -226,3 +226,9 @@ SSSA3/
 !/docs/SEC05.md
 /.vscode/
 .DS_Store
+
+# SEC10 local test CA, leaf certificates and private keys
+/local-certs/
+
+# Keep SEC10 security guides available without tracking local planning files.
+!/docs/security/*.md

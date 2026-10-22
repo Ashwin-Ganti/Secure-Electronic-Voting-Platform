@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-8">
+    <h1 class="mb-3">Verify Your Ballot</h1>
+    <p class="text-muted mb-4">Enter your 32-character cryptographic receipt code to check for a recorded ballot. This lookup does not prove inclusion in a published tally.</p>
+
+    <div class="card shadow-sm mb-4">
+      <div class="card-body">
+        <form method="post" action="{{ url_for('voter.verify_receipt') }}">
+          <div class="input-group mb-3">
+            <input type="text" class="form-control font-monospace" name="receipt_code" placeholder="e.g., a1b2c3d4e5f6..." autocomplete="off" maxlength="32" required>
+            <button class="btn btn-primary" type="submit">Verify Receipt</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    {% if searched %}
+      {% if verified %}
+        <div class="alert alert-success border-success">
+          <h4 class="alert-heading"><i class="bi bi-check-circle-fill"></i> Ballot Verified</h4>
+          <p class="mb-0">A recorded ballot matches this receipt and its election passed stored-ballot verification.</p>
+
+        </div>
+      {% else %}
+        <div class="alert alert-danger border-danger">
+          <h4 class="alert-heading"><i class="bi bi-x-circle-fill"></i> Ballot Not Found</h4>
+          <p class="mb-0">No ballot matches the provided receipt code. Please check for typos and try again.</p>
+        </div>
+      {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

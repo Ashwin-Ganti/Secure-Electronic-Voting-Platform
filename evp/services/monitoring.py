@@ -13,6 +13,8 @@ Rules (all within 10 minutes):
   correct, so someone else may know it.
 - access_denied: 5 blocked requests by the same account to pages outside its role.
 - self_approval: an admin tries to approve their own SEC13 status change request.
+- password_reset_failures: 5 failed FEA-005 password resets for the same username
+  (someone may be guessing authenticator codes).
 """
 import json
 from datetime import datetime, timedelta, timezone
@@ -25,6 +27,7 @@ FAILED_LOGINS_PER_USER = 5
 FAILED_LOGINS_PER_IP = 10
 MFA_FAILURES = 3
 ACCESS_DENIED = 5
+PASSWORD_RESET_FAILURES = 5
 
 
 def _now():
@@ -91,3 +94,11 @@ def check(entry):
         _raise_alert("self_approval", "high",
                      f"Administrator '{entry.actor_username}' tried to approve their own status change request.",
                      username=entry.actor_username)
+
+    elif entry.action == "auth.password_reset" and entry.outcome == "failure":
+        username = _username(entry)
+        same_user = [e for e in _recent("auth.password_reset", "failure") if _username(e) == username]
+        if len(same_user) >= PASSWORD_RESET_FAILURES:
+            _raise_alert("password_reset_failures", "high",
+                         f"{len(same_user)} failed password resets for username '{username}' in 10 minutes. "
+                         "Someone may be guessing authenticator codes.", username=username)
