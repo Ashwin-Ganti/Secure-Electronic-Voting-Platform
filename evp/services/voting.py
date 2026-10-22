@@ -116,24 +116,18 @@ def count_preferences(candidate_ids, ballots, draw_order=None):
 
 
 def election_result(election):
-    """Validate persisted rankings before counting; never infer legacy preferences."""
-    candidates = [candidate.id for candidate in election.candidates]
-    ballots = []
-    for vote in election.votes:
-        preferences = vote.preferences
-        if (
-            [preference.rank for preference in preferences]
-            != list(range(1, len(candidates) + 1))
-            or not preferences
-            or preferences[0].candidate_id != vote.candidate_id
-        ):
-            raise ValueError(
-                "Stored ballots are incomplete or invalid. Preferential counting is unavailable."
-            )
-        ballots.append([preference.candidate_id for preference in preferences])
+    """SEC08: every result is computed exclusively from verified current rows."""
+    from .ballot_verification import load_verified_election_ballots
+    candidate_rows, ballots = load_verified_election_ballots(election.id)
+    db.session.refresh(election)
+    candidates = [candidate.id for candidate in candidate_rows]
     # Validate/count first: no draw is created for invalid ballots, an outright
     # majority, or a tie resolved by second-preference totals.
     result = count_preferences(candidates, ballots)
+    first_choices = {candidate: 0 for candidate in candidates}
+    for ballot in ballots:
+        first_choices[ballot[0]] += 1
+    result["first_choices"] = first_choices
     if not result["tied"] or election.status != "closed":
         return result
     draw = db.session.get(ElectionTieDraw, election.id)
@@ -146,4 +140,6 @@ def election_result(election):
             election_id=election.id, candidate_order=order
         ).on_conflict_do_nothing(index_elements=["election_id"]))
         draw = db.session.get(ElectionTieDraw, election.id)
-    return count_preferences(candidates, ballots, draw_order=draw.candidate_order)
+    resolved = count_preferences(candidates, ballots, draw_order=draw.candidate_order)
+    resolved["first_choices"] = first_choices
+    return resolved

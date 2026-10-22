@@ -413,8 +413,8 @@ requirements, design, tests, rollout and maintenance. For an existing local data
 stop the app, back it up, then run `python -m flask --app evp init-db` to create the
 new `vote_preference` table before restarting. Docker initializes it on startup
 after `docker compose up --build`. Existing single-choice votes are preserved:
-their elections show stored counts but cannot accept preferential ballots or
-produce a preferential winner. Create a new election; missing preferences cannot
+their elections cannot accept protected ballots or publish unverified counts or
+a preferential winner. Create a new election; missing preferences cannot
 be inferred. No reset is required.
 
 Vote records directly link voter identities to their selections. This is
@@ -681,8 +681,9 @@ This modifies demo data permanently. Reset the demo database afterwards
 - Advanced security controls have not yet been implemented.
 - The application is for local development/demonstration only.
 - It must not be treated as a production voting system.
-- SEC08 acceptance protects against replay/concurrent confirmation; the results
-  path does not yet verify stored integrity evidence.
+- SEC08 authenticates reviewed submissions and verifies stored ballots before
+  tallying; it does not detect deletion of a complete ballot/evidence pair or a
+  rollback of the whole database.
 - Forms do not have CSRF protection at this stage.
 - Election status and candidate management are deliberately permissive.
 - There are no schema migrations yet.
@@ -713,11 +714,28 @@ operations with other app writes, including election closure and candidate addit
 Existing SQLite foreign-key enforcement is unchanged; this increment relies on
 explicit service checks and enforced unique constraints, not foreign keys alone.
 
-**Stored-ballot verification before tallying is not yet connected. AC1–AC4 are not
-complete end to end.** Current results still use the previous counting path. The next
-increment must gate first-choice totals, rounds, winners and draws on independently
-reconstructed and verified stored evidence. These changes do not implement ballot
-secrecy, voter signatures, encryption or end-to-end verifiable voting.
+The SEC08 tally gate now reconstructs and verifies every ballot from current
+Vote, VotePreference and BallotIntegrity rows before computing any totals or rounds.
+The first-choice table is derived from that same verified collection; there is no
+independent raw-count query. A SQLite write transaction keeps verification, counting
+and any saved-draw creation coherent with concurrent application writes. ORM state
+is refreshed on every count, so an earlier successful verification cannot certify
+later-modified rows. Missing evidence, unsigned ballots, altered records or metadata,
+and moved/orphaned ballot/evidence records block the entire election result.
+
+The application returns HTTP 409 with no counts, rounds, winner or draw on integrity
+failure, and records a sanitized `integrity.tally_blocked` event without voter/ballot
+identity, source IP, rankings, payloads or tags. Missing/malformed key configuration
+or database/event-write failures produce a generic 503, never partial results.
+Success and failure result pages use `Cache-Control: no-store`. Operational recovery
+means investigating/restoring known-good data and keys, not re-signing suspect data.
+
+These controls cover the AC1–AC4 flow for the documented server-issued payload and
+per-record tampering threat model. They do not implement ballot secrecy, voter
+signatures, encryption or end-to-end verifiable voting. Complete deletion of a Vote
+and its evidence together, whole-database rollback, and tampering with a valid saved
+draw or election metadata beyond candidate membership are not authenticated by the
+per-ballot MAC. Do not claim election completeness or universal tally integrity.
 
 ### Setup and existing data
 
@@ -744,8 +762,8 @@ python -m flask --app evp init-db
 
 This creates `ballot_review` and `ballot_integrity`; no ALTER/reset or automatic
 re-signing is performed. Docker startup initializes them after rebuilding with
-`docker compose up --build`. Elections with existing unsigned ballots remain readable
-under the current legacy results path but cannot accept new protected ballots.
+`docker compose up --build`. Elections with existing unsigned ballots are preserved, but results are blocked
+and they cannot accept new protected ballots.
 Create a new election to demonstrate SEC08 submissions; do not certify old ballots
 by signing them retrospectively. Pending reviews are not votes and contain only
 nonce/payload digests, session binding, expiry and consumption state, not rankings.
@@ -771,7 +789,10 @@ A valid MAC proves application issuance, not human voter intent; a compromised
 browser before review, stolen session or compromised application key remains outside
 this guarantee. This feature does not replace general CSRF protection or HTTPS.
 
-Tests cover the new review/confirmation flow, valid-shape tampering, superseded
-reviews/old cookies, context changes, expiry, direct-call bypass, failed commits,
-evidence creation and concurrent confirmation. Existing regression helpers now
+Tests cover review/confirmation, valid-shape tampering, superseded reviews/old
+cookies, context changes, expiry, direct-call bypass, failed commits, evidence
+creation and concurrent confirmation. Tally tests mutate database rows using SQL,
+including structurally valid preference swaps, identities, evidence metadata/tags,
+missing records, moved ballots, unsigned insertion, cached-ORM rereads and blocked
+draw creation. Missing keys, rotation and failure-event write errors are covered. Existing regression helpers now
 perform both review and confirmation rather than bypassing the new gate.

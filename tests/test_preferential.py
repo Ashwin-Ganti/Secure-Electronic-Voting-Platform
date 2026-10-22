@@ -142,8 +142,9 @@ def test_legacy_election_preserved_but_not_mixed(app, client, login):
     assert b"legacy single-choice" in response.data
     login("demo-admin", "DEMO-ONLY-admin")
     response = client.get("/admin/elections/1/results")
-    assert b"legacy single-choice" in response.data
-    assert b"Total votes recorded: <strong>1</strong>" in response.data
+    assert response.status_code == 409
+    assert b"ballot verification failed" in response.data
+    assert b"Total votes recorded" not in response.data
     assert b"Provisional winner" not in response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
@@ -220,8 +221,8 @@ def test_invalid_stored_preferences_stop_counting(app, client, login, damage):
         db.session.commit()
     login("demo-admin", "DEMO-ONLY-admin")
     response = client.get("/admin/elections/1/results")
-    assert response.status_code == 200
-    assert b"incomplete or invalid" in response.data
+    assert response.status_code == 409
+    assert b"ballot verification failed" in response.data
     assert b"Provisional winner:" not in response.data
 
 

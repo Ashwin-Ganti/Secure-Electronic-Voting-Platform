@@ -1,12 +1,15 @@
 import json
 
 from flask import Blueprint, flash, g, redirect, render_template, request, url_for
+from sqlalchemy.exc import SQLAlchemyError
 
 from ..auth.routes import role_required
 from ..extensions import db
-from ..models import AuditLog, Candidate, Election, Vote
+from ..models import AuditLog, Candidate, Election
 from ..services import audit
-from ..services.voting import LEGACY_MESSAGE, election_result, has_legacy_votes
+from ..services.voting import election_result
+from ..services.ballot_integrity import BallotIntegrityConfigurationError
+from ..services.ballot_verification import StoredBallotIntegrityError
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -103,28 +106,44 @@ def change_status(election_id):
 @role_required("admin")
 def results(election_id):
     election = db.get_or_404(Election, election_id)
-    rows = db.session.execute(
-        db.select(Candidate, db.func.count(Vote.id))
-        .outerjoin(Vote, Vote.candidate_id == Candidate.id)
-        .where(Candidate.election_id == election.id)
-        .group_by(Candidate.id).order_by(Candidate.display_order, Candidate.id)
-    ).all()
-    result = None
-    counting_error = None
-    if has_legacy_votes(election.id):
-        counting_error = LEGACY_MESSAGE
-    else:
+    try:
+        result = election_result(election)
+    except StoredBallotIntegrityError:
+        db.session.rollback()
         try:
-            result = election_result(election)
-        except ValueError as error:
-            counting_error = str(error)
-    # SEC12: viewing results is logged because it matters while an election is still open.
-    audit.record("election.results_view", target_type="election", target_id=election.id,
-                 details={"status": election.status}, commit=True)
+            audit.record("integrity.tally_blocked", "failure", actor=None,
+                target_type="election", target_id=election_id,
+                details={"reason": "verification_failed"}, include_source_ip=False, commit=True)
+        except (audit.AuditLogError, SQLAlchemyError):
+            db.session.rollback()
+            return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
+        return _results_unavailable(election,
+            "Results are unavailable because ballot verification failed. Legacy or unsigned ballots cannot be certified.", 409)
+    except (BallotIntegrityConfigurationError, SQLAlchemyError):
+        db.session.rollback()
+        return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
+    except ValueError:
+        db.session.rollback()
+        return _results_unavailable(election, "Results are unavailable because counting data is invalid.", 409)
+    rows = [(candidate, result["first_choices"][candidate.id]) for candidate in election.candidates]
+    try:
+        audit.record("election.results_view", target_type="election", target_id=election.id,
+                     details={"status": election.status}, commit=True)
+    except (audit.AuditLogError, SQLAlchemyError):
+        db.session.rollback()
+        return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
     return render_template("admin/results.html", election=election, rows=rows,
-                           total=sum(count for _, count in rows), result=result,
-                           counting_error=counting_error,
-                           candidate_names={candidate.id: candidate.name for candidate in election.candidates})
+                           total=result["total"], result=result, counting_error=None,
+                           candidate_names={candidate.id: candidate.name for candidate in election.candidates}), 200, {"Cache-Control": "no-store"}
+
+
+def _results_unavailable(election, message, status):
+    if status == 503:
+        # Rollback expires ORM objects. Do not render the database-backed layout
+        # on an operational failure: it could query the unavailable DB again.
+        return message, status, {"Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8"}
+    return render_template("admin/results.html", election=election, result=None,
+                           counting_error=message), status, {"Cache-Control": "no-store"}
 
 
 AUDIT_PAGE_SIZE = 100

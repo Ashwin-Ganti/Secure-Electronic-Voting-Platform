@@ -5,9 +5,10 @@
 <p>Status: <strong>{{ election.status }}</strong></p>
 {% if election.status != 'closed' %}<p class="alert alert-info">Provisional results: the election is not closed.</p>{%
 endif %}
+{% if counting_error %}<div class="alert alert-danger" role="alert">{{ counting_error }}</div>
+{% else %}
 <p>Total votes recorded: <strong>{{ total }}</strong></p>
-{% if counting_error %}<div class="alert alert-warning">{{ counting_error }}</div>{% endif %}
-<h3 class="h5">First-choice counts{% if counting_error %} (stored selections){% endif %}</h3>
+<h3 class="h5">First-choice counts</h3>
 <table class="table">
     <thead>
         <tr>
@@ -70,6 +71,7 @@ endif %}
 {% if round.eliminated is not none %}<p>Eliminated: {{ candidate_names[round.eliminated] }}. Ballots transfer to their
     next remaining preference.</p>{% endif %}
 {% endfor %}
+{% endif %}
 {% endif %}
 <a href="{{ url_for('admin.manage_election', election_id=election.id) }}">Back to election</a>
 {% endblock %}
