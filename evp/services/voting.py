@@ -1,4 +1,3 @@
-import secrets
 from random import SystemRandom
 
 from sqlalchemy.dialects.sqlite import insert
@@ -42,14 +41,7 @@ def cast_vote(user, election, candidate_ids=None, *, payload=None, tag=None, ses
     if candidate_ids is not None or payload is None or tag is None:
         raise BallotIntegrityError()
         
-    vote = accept_ballot(user.id, election.id, payload, tag, session_binding)
-    
-    # SEC18: Generate a unique, anonymous cryptographic receipt (AC1, AC2, AC4).
-    vote.receipt_id = secrets.token_hex(16)
-    db.session.add(vote)
-    db.session.commit()
-    
-    return vote
+    return accept_ballot(user.id, election.id, payload, tag, session_binding)
 
 
 def count_preferences(candidate_ids, ballots, draw_order=None):

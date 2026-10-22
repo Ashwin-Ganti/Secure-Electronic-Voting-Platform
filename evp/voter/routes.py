@@ -145,9 +145,13 @@ def _recorded_ballot_page(election, *, confirmation=False):
     display = SimpleNamespace(id=election.id, title=election.title, status=election.status)
     try:
         candidates, _ = load_verified_election_ballots(election.id)
-        if existing_vote(g.user.id, election.id) is None:
+        vote = existing_vote(g.user.id, election.id)
+        if vote is None:
             db.session.rollback()
             abort(404)
+        # SEC-18 — Copy the receipt only after existing SEC08 verification passes.
+        # Keep scalar display data across rollback without another ORM lookup.
+        receipt_id = vote.receipt_id
         # Copy verified informational fields before releasing the snapshot lock.
         cards = [SimpleNamespace(name=candidate.name, description=candidate.description)
                  for candidate in candidates]
@@ -162,7 +166,7 @@ def _recorded_ballot_page(election, *, confirmation=False):
         return _failure_page("Ballot verification is temporarily unavailable.", 503)
     db.session.rollback()  # Read-only verification: release the lock without an acceptance/audit write.
     if confirmation:
-        return render_template("voter/confirmation.html", election=display), 200, {"Cache-Control": "no-store"}
+        return render_template("voter/confirmation.html", election=display, receipt_id=receipt_id), 200, {"Cache-Control": "no-store"}
     return render_template("voter/submitted.html", election=display, candidates=cards,
                            integrity_failed=False), 200, {"Cache-Control": "no-store"}
 
@@ -285,8 +289,7 @@ def confirmation(election_id):
     vote = existing_vote(g.user.id, election.id)
     if vote is None:
         abort(404)
-# SEC18 & SEC08 Integration: Pass the vote object to the new baseline helper
-    return _recorded_ballot_page(election, confirmation=True, vote=vote)
+    return _recorded_ballot_page(election, confirmation=True)
 
 
 # SEC18: Public verification engine for cryptographic receipts
@@ -304,7 +307,7 @@ def verify_receipt():
     return render_template("voter/verify.html", vote=vote, searched=searched, receipt_code=receipt_code)
 
 
-# SEC17: Public/Voter endpoint to view officially released results
+#SEC17: Public/Voter endpoint to view officially released results
 @bp.get("/elections/<int:election_id>/results")
 @role_required("voter")
 def results(election_id):
@@ -351,6 +354,8 @@ def results(election_id):
             candidate_names=candidate_names,
         )
     except StoredBallotIntegrityError:
+        from ..security.events import emit
+        emit("integrity.tally_blocked", "verification_failed", 409, election_id)
         db.session.rollback()
         try:
             # SEC08 — Public tally failures use the same secret-free audit event.
@@ -365,11 +370,13 @@ def results(election_id):
                 commit=True,
             )
         except (audit.AuditLogError, SQLAlchemyError):
+            emit("audit.persistence_failed", "audit_write_failed", 503, election_id)
             db.session.rollback()
             return _failure_page("Results verification is temporarily unavailable.", 503)
         return _failure_page("Results are unavailable because ballot verification failed.", 409)
-    except (ballot_integrity.BallotIntegrityConfigurationError, SQLAlchemyError):
-        db.session.rollback()
+    except (ballot_integrity.BallotIntegrityConfigurationError, SQLAlchemyError) as error:
+        audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                               election_id=election_id, status=503, persist=not isinstance(error, SQLAlchemyError))
         return _failure_page("Results verification is temporarily unavailable.", 503)
 
     db.session.rollback()

@@ -1510,9 +1510,736 @@ broader SEC-09 anti-replay mechanisms and secure token architecture, and
 other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,
 including template escaping; they have not been deliberately disabled.
 
+## SEC08 reviewed ballot acceptance — issue #15
+
+### Integration with foundations
+
+SEC08 is combined with SEC01 eligibility/password controls, voter/admin MFA,
+SEC13 election status approvals and SEC17 explicit publication. These controls
+are cumulative: a signed review is never proof of current eligibility.
+
+- Ballot GET/POST and `/confirm` require current SEC01 eligibility. The shared
+  preparation/acceptance service checks it again, including citizenship, age,
+  active/enrolled status and approval for the linked card and selected election.
+  Revocation after review rejects confirmation without consuming the review or
+  saving ballot/evidence rows. Direct service calls cannot bypass the check.
+- SEC17 publication verifies current stored ballots before setting release state.
+  Both admin results and already-published voter results verify again on access;
+  altered or unsigned records return an error without totals or candidate counts.
+  Restoring a release flag alone cannot bypass verification. Reopening still
+  requires SEC13 approval and revokes publication.
+- Keep `BALLOT_INTEGRITY_KEY` separate from session/audit secrets. Add a newly
+  generated 64-character lowercase hex key to your local `.env` if absent; never
+  replace a working key casually because existing evidence depends on it. Compose
+  passes the key into the existing web service. Do not commit `.env`.
+- Tests isolate both SQLite binds and configure an explicit TEST-ONLY integrity
+  key. Use `tests.ballot_helpers.post_ballot()` for successful HTTP voting flows
+  and its `cast_vote()` helper for legitimate reviewed service flows. Helpers
+  do not grant eligibility: use `grant_eligibility` only for authorized scenarios.
+  Keep raw POSTs for malformed/tampered review and confirmation tests.
+- `init-db` creates the additional review/evidence tables. It does not migrate
+  old election columns or manufacture evidence for historical unsigned ballots.
+  Back up both stores; create a new election to test verified ballots. Reset only
+  intentionally disposable data using the existing documented reset command.
+
+Integration regression coverage is in `tests/test_sec08_foundation_integration.py`.
 
 
-### SEC18: Privacy-Preserving Voter Receipts
-* **Cryptographic Generation:** A 32-character hex receipt (`secrets.token_hex(16)`) is generated and securely attached to each ballot upon submission.
-* **Anonymous Verification:** Voters can mathematically verify their ballot's presence in the database without revealing their identity or candidate selections via the public `/voter/verify` endpoint.
-* **Manual Testing:** To test, cast a vote as an authenticated voter, copy the receipt code from the confirmation screen, and paste it into the "Verify a Ballot Receipt" search engine linked on the voter dashboard.
+SEC08 now covers preparation and final acceptance. The UI requires **Review ballot**
+then **Confirm vote**. Preparing a review creates no accepted Vote. Its authenticated
+payload is rendered in rank order, bound to the voter, session, election and current
+candidate IDs, names, descriptions, display orders and election membership. A new review replaces the older server-side review for that
+voter/election, even if an old signed cookie is replayed. Confirmation accepts only
+the payload and tag, revalidates them and checks current eligibility/candidate state.
+
+Confirmation atomically consumes the current nonce and writes Vote, ordered
+VotePreference rows and BallotIntegrity evidence. Evidence has unique voter/election
+and nonce-digest constraints. An unsigned direct `cast_vote` call is rejected. Errors
+roll back every accepted row and consumption together; a valid unexpired review can
+be retried after a failed storage transaction. SQLite write locking serializes these
+operations with other app writes, including election closure and candidate additions.
+Existing SQLite foreign-key enforcement is unchanged; this increment relies on
+explicit service checks and enforced unique constraints, not foreign keys alone.
+
+The SEC08 tally gate now reconstructs and verifies every ballot from current
+Vote, VotePreference and BallotIntegrity rows before computing any totals or rounds.
+The first-choice table is derived from that same verified collection; there is no
+independent raw-count query. A SQLite write transaction keeps verification, counting
+and any saved-draw creation coherent with concurrent application writes. ORM state
+is refreshed on every count, so an earlier successful verification cannot certify
+later-modified rows. Missing evidence, unsigned ballots, altered records or metadata,
+candidate text/display-order changes, and moved/orphaned ballot/evidence records
+block the entire election result.
+
+The application returns HTTP 409 with no counts, rounds, winner or draw on integrity
+failure, and records a sanitized `integrity.tally_blocked` event without voter/ballot
+identity, source IP, rankings, payloads or tags. Missing/malformed key configuration
+or database/event-write failures produce a generic 503, never partial results.
+Success and failure result pages use `Cache-Control: no-store`. Operational recovery
+means investigating/restoring known-good data and keys, not re-signing suspect data.
+
+These controls cover the AC1–AC4 flow for the documented server-issued payload and
+per-record tampering threat model. They do not implement ballot secrecy, voter
+signatures, encryption or end-to-end verifiable voting. Complete deletion of a Vote
+and its evidence together, whole-database rollback, and tampering with a valid saved
+draw or election-level metadata (such as the election title) are not authenticated by the
+per-ballot MAC. Do not claim election completeness or universal tally integrity.
+
+### Setup and existing data
+
+Set an independent `BALLOT_INTEGRITY_KEY` as 64 lowercase hex characters (32 random
+bytes), with `BALLOT_INTEGRITY_KEY_ID` defaulting to `v1`. Generate locally and place
+only the output in the untracked `.env`:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Never reuse Flask or audit secrets. Compose already passes the ballot settings at
+runtime; keys are not stored in SQLite or copied into the image. Missing/invalid
+key configuration returns an operational 503 for review/confirmation, never an
+accepted ballot. Up to eight retired verification keys may be configured through
+`BALLOT_INTEGRITY_VERIFICATION_KEYS`, a JSON object mapping IDs to old hex keys.
+Retain old verification keys through rotation; back them up separately from SQLite.
+
+Stop the app, back up the database, and initialize the two new additive tables:
+
+```bash
+python -m flask --app evp init-db
+```
+
+This creates `ballot_review` and `ballot_integrity`; no ALTER/reset or automatic
+re-signing is performed. Docker startup initializes them after rebuilding with
+`docker compose up --build`. Elections with existing unsigned ballots are preserved, but results are blocked
+and they cannot accept new protected ballots.
+Create a new election to demonstrate SEC08 submissions; do not certify old ballots
+by signing them retrospectively. Pending reviews are not votes and contain only
+nonce/payload digests, session binding, expiry and consumption state, not rankings.
+
+### Failure responses and bounds
+
+- Invalid/missing/modified/stale review: HTTP 400, generic explanation and a sanitized
+  `integrity.submission_rejected` audit event. No voter identity, source IP, ballot
+  choices, payload, tag or nonce is included in that event. Invalid unsigned ranking
+  input at preparation still displays the ordinary validation message.
+- SEC01 eligibility denial: HTTP 403; unavailable registry: HTTP 503. Both review
+  and confirmation remain blocked, including correctly signed submissions.
+- Closed election, already accepted ballot or acceptance constraint conflict: HTTP
+  409 with no new accepted ballot.
+- Missing key or storage failure: HTTP 503 with no raw database error or false success.
+- Voter POST bodies are limited to 256 KiB before form parsing. The authentication
+  service additionally bounds canonical payloads to 64 KiB and 1,000 candidates.
+- Reviews expire at five minutes; up to 30 seconds of future clock skew is allowed.
+  Ranked choices are read from the verified payload, and review pages use no-store.
+
+The authentication primitives retain strict canonical JSON, purpose-separated
+HMAC-SHA256 subkeys for submission/storage, constant-time tag comparison and strict
+schema/version/key checks. Context comes from server state, not unsigned form values.
+A valid MAC proves application issuance, not human voter intent; a compromised
+browser before review, stolen session or compromised application key remains outside
+this guarantee. This feature does not replace general CSRF protection or HTTPS.
+
+Tests cover review/confirmation, valid-shape tampering, superseded reviews/old
+cookies, context changes, expiry, direct-call bypass, failed commits, evidence
+creation and concurrent confirmation. Tally tests mutate database rows using SQL,
+including structurally valid preference swaps, identities, evidence metadata/tags,
+missing records, moved ballots, unsigned insertion, cached-ORM rereads and blocked
+draw creation. Missing keys, rotation and failure-event write errors are covered. Existing regression helpers now
+perform both review and confirmation rather than bypassing the new gate.
+
+### SEC08 acceptance evidence and manual verification
+
+Run automated security checks without changing the local/Docker database:
+
+```bash
+python -m pytest -q tests/test_ballot_integrity.py tests/test_ballot_submission.py tests/test_ballot_tally_integrity.py
+python -m pytest -q
+node --test tests/frontend/voting.test.cjs
+```
+
+| Criterion | Executable evidence |
+| --- | --- |
+| AC1: valid unmodified ballot verifies | Authentication roundtrip, review/confirm persistence, valid verified totals and restart tests |
+| AC2: modified ballot fails | Every signed-field mutation, valid-ranking swap, direct SQL preference/evidence changes, stale review/context tests |
+| AC3: failed ballot is not accepted/counted | No accepted rows on failure, atomic rollback/nonce retry, replay/concurrent confirmation, whole-tally blocking and no draw creation |
+| AC4: appropriate response/event | Generic 400/409/413/503 responses, sanitized SEC12 events, event-write failure and outage tests |
+
+For a browser demonstration, use a disposable database/application instance with
+the normal demo setup, not the database containing work you need to preserve.
+Use a new election with at least two candidates. Never tamper with a real account's
+ballot or a database shared with another maintainer.
+
+1. Log in, rank every candidate, and select **Review ballot**. Verify no Vote row
+   has been created. Confirm without changing anything: one Vote, its preferences
+   and one BallotIntegrity record should appear, and admin results should verify.
+2. With another demo voter, prepare a review. In browser developer tools, change
+   the signed payload's ranking while leaving its tag unchanged:
+
+   ```javascript
+   const input = document.querySelector('#ballot-confirmation input[name="payload"]');
+   const data = JSON.parse(input.value);
+   [data.ranking[0], data.ranking[1]] = [data.ranking[1], data.ranking[0]];
+   input.value = JSON.stringify(data);
+   document.querySelector('#ballot-confirmation').requestSubmit();
+   ```
+
+   Expect HTTP 400 and no new accepted Vote/Preference/Integrity records. The swap
+   remains a structurally valid full ranking: rejection proves more than rank
+   validation. Start a fresh review to continue normally.
+3. Confirm a valid review and resend the same confirmation request: expect HTTP
+   409 and one accepted ballot only. Prepare two valid reviews before confirming;
+   the older review must fail, even if its old signed cookie is restored.
+4. On the disposable database only, change one existing evidence tag in the SQLite
+   viewer, replacing `DEMO_VOTE_ID` with the accepted test Vote ID:
+
+   ```sql
+   UPDATE ballot_integrity
+   SET tag = (CASE WHEN substr(tag, 1, 1) = '0' THEN '1' ELSE '0' END) || substr(tag, 2)
+   WHERE vote_id = DEMO_VOTE_ID;
+   ```
+
+   Open admin results. Expect HTTP 409 with no first-choice counts, total, rounds,
+   winner or draw. It must not silently drop the modified ballot and tally others.
+5. Check the audit page/`audit-verify`: failures have the appropriate integrity
+   event, an election target and an allowlisted reason. The event has no voter
+   identity, source IP, choices, token, nonce or MAC. Existing login/MFA events
+   continue their normal actor/IP behaviour.
+6. Restore the known-good disposable backup and unchanged verification keys, or
+   discard that disposable database. Do not "repair" tampering by re-signing it.
+
+Additional edge checks cover exact 65,535/65,536/65,537-byte parsing boundaries,
+UTF-8 byte length versus character count, 1,000/1,001 candidates, duplicate fields,
+malformed server review state, concurrent distinct reviews, configuration/key
+rotation, and database/event failures without exposing payloads or driver errors.
+These tests validate the scoped threat model; they do not establish protection
+against a compromised browser before review, stolen session, compromised server
+key, whole-election deletion/rollback, or altered saved-draw priorities.
+
+
+### SEC08 version 2 — authenticated candidate meaning
+
+Version 2 binds each candidate's exact ID, election ID, name, description and
+integer display order into the authenticated candidate-set digest. The snapshot
+is canonically sorted by candidate ID, so query/input ordering is irrelevant;
+changing a display-order value, candidate label or description changes the digest.
+The candidate metadata is hashed rather than embedded in ballot envelopes. Hashing
+streams canonical JSON, so long descriptions and 1,000 candidates do not consume
+the envelope's 64-KiB allowance. Ranking order remains authenticated separately.
+
+Preparation and confirmation query fresh candidate metadata under the acceptance
+lock; tally verification reconstructs the same snapshot from fresh rows. Review
+names come from the exact prepared snapshot, and result labels are copied while
+the verified snapshot lock is held. Rendering does not reload changed labels after
+the commit. Changes after preparation reject the confirmation; changes after
+acceptance block all results without publishing altered candidate names or counts.
+
+This is an authenticated format change from version 1 to version 2, not a key-ID
+change: `BALLOT_INTEGRITY_KEY_ID=v1` can remain unchanged. No new tables or key
+rotation are required. **Version-1 pending reviews must be prepared again. Existing
+version-1 accepted ballots are preserved but cannot produce verified results or
+share an election with new version-2 submissions. Create a new election for the
+new format.** Do not change their version column or re-sign them from current
+metadata: version 1 never authenticated those original labels, so their historical
+meaning cannot be certified retrospectively. No automatic reset, data deletion or
+historical re-signing is performed.
+
+Additional regression checks are in `tests/test_candidate_metadata_integrity.py`:
+SQL name swaps, descriptions, display order and membership changes; corrupted
+snapshot fields; large Unicode metadata; genuine old-format signatures; and label
+changes between verification commit and template rendering. Foreign-key policy,
+request throttling, recovery workflows and saved-draw authentication remain
+separately scoped as described in the issue dependency assessment.
+
+### SEC08 blocking further voting after an integrity failure
+
+Preparation and confirmation now verify the election's existing accepted ballots
+under the same SQLite write lock before issuing a fresh review or accepting a vote.
+If candidate metadata changes or existing evidence fails verification, both paths
+return HTTP 409 with an election-unavailable message. A fresh signed review cannot
+be used to accept changed metadata alongside older ballots that no longer verify.
+No new accepted ballot or replacement review is saved, and a pending confirmation
+is not consumed. A sanitized `integrity.submission_rejected` event records only the
+election and `election_integrity_failed` reason, with no actor/IP or ballot data.
+
+The election status is not automatically changed. Voting/results remain blocked
+while integrity verification fails. Recovery requires independently known-good
+metadata/data and the original verification keys, or a new election; do not re-sign
+tampered evidence. Existing unconsumed reviews can only be retried if the restored
+snapshot matches and the review is still unexpired. Recovery workflows remain SEC20.
+
+Before the first accepted ballot, there is no historical accepted snapshot to
+compare against. A fresh review authenticates the candidate metadata currently
+held by the server; it cannot prove that metadata was trustworthy before issuance.
+This is the documented server-issued authenticity boundary. The new check performs
+full existing-ballot verification on review/acceptance; load-resilience/throttling
+remains separately scoped to SEC19.
+
+### Voter pages after submission
+
+After voting, the election page shows a read-only recorded-vote message and verified
+candidate information. It does not show empty ranking dropdowns or reveal stored
+preferences. Both that page and the confirmation page verify current stored ballot
+integrity before showing success. If verification fails, HTTP 409 shows a warning,
+withholds candidate labels/descriptions and hides the confirmation link. Missing
+keys/database failures return a generic 503; no result is implied. These pages use
+`Cache-Control: no-store`, and displayed informational fields are copied from the
+verified snapshot before releasing its lock. Verification reads create no vote,
+receipt token or successful-voting audit event. This is a UI/integrity correction,
+not the SEC18 voter-receipt feature.
+
+
+## SEC17: Controlled Result Release
+
+### Summary of Implementation
+Enforces strict server-side access control preventing premature exposure of election tallies. Election results remain confidential and inaccessible across all public/voter-facing endpoints while the election is in `draft` or `open` status, or in `closed` status prior to explicit authorized publication.
+
+### Key Changes
+- **Data Model (`evp/models.py`):** Added `results_released` (Boolean), `results_released_at` (DateTime), and `results_released_by` (ForeignKey to User) to track publication state independently of the election lifecycle.
+- **Service Layer (`evp/services/voting.py`):** Implemented `are_results_public()` and `release_election_results()` enforcing role checks, election state preconditions, and idempotent release behavior.
+- **Admin Workflow (`evp/admin/routes.py`, admin templates):**
+  - Added `POST /admin/elections/<id>/release` route protected by `@role_required("admin")` and integrated with `SEC12` audit logging.
+  - Added dedicated **Publish Results** actions on both the election management dashboard and the internal tally inspection page.
+  - Reopening a closed election automatically revokes previous public release flags to prevent state inconsistency.
+- **Voter Gatekeeper (`evp/voter/routes.py`, voter templates):**
+  - Enforced route-level redirect and warning if unreleased results are directly requested (`GET /voter/elections/<id>/results`).
+  - Added a "Completed elections" section to `voter/dashboard.html` that exposes results only once published.
+- **Automated Verification (`tests/test_results_release.py`):**
+  - Unit tests covering AC1 (blocking unreleased view), AC3 (authorized admin publication), and AC4 (unauthorized voter rejection).
+
+## SEC10: Transport policy (increment 1)
+
+The reusable `evp/security/transport.py` module provides transport admission policy.
+`SEC10_TRANSPORT_MODE=development` is the default and preserves existing local HTTP
+workflows. `secured` requires `SEC10_HTTPS_ORIGIN` to be a fixed HTTPS origin, such
+as `https://evp.test:5443`, and rejects invalid configuration or debug mode.
+
+In secured mode, plaintext GET/HEAD requests redirect to the configured HTTPS
+root, discarding the original path/query. Other plaintext methods return 403.
+Invalid hosts return 400. These responses occur before Flask opens sessions or
+runs authentication, CSRF or database handlers, and do not refresh session cookies.
+HTTPS requests must match the configured host and port; existing application
+permissions still apply. Forwarded headers alone never establish HTTPS authority.
+
+Secured mode enforces Secure and HttpOnly session cookies while preserving other
+cookie defaults. Admitted HTTPS responses receive HSTS with
+`SEC10_HSTS_MAX_AGE=300` by default (configurable from 1 to 31536000 seconds), without
+includeSubDomains or preload. Use a dedicated test hostname: browsers apply HSTS
+to a hostname across ports. Runtime debug/cookie downgrades return 503.
+
+This increment does not create a TLS listener or provision certificates. Keep
+local `.env` in development mode until the TLS server and gateway increments are
+installed. The secured deployment must supply the actual encrypted socket scheme
+and disable forwarded-header scheme rewriting; do not add an unrestricted
+ProxyFix. Browser-to-gateway and gateway-to-application TLS remain deployment work.
+No database migration is needed.
+
+### Staging and production configuration
+
+Both staging and production should use `secured` mode after the TLS server,
+certificates and gateway are configured. Replace these example origins with the
+actual hostname for each environment.
+
+Staging:
+
+```dotenv
+SEC10_TRANSPORT_MODE=secured
+SEC10_HTTPS_ORIGIN=https://staging.example.com
+SEC10_HSTS_MAX_AGE=300
+```
+
+Production:
+
+```dotenv
+SEC10_TRANSPORT_MODE=secured
+SEC10_HTTPS_ORIGIN=https://vote.example.com
+SEC10_HSTS_MAX_AGE=300
+```
+
+Use separate configuration, certificates, secrets and databases for each
+environment. Increase the production HSTS duration after validating HTTPS
+deployment. Local development can continue using `development` mode.
+
+These settings enforce transport policy; they do not encrypt connections by
+themselves. Both browser-to-gateway and gateway-to-application traffic require
+TLS before enabling secured mode in staging or production. Completing these
+deployment steps does not by itself make this prototype production ready.
+
+Run policy checks with `python -m pytest -q tests/test_transport.py`. These use
+synthetic WSGI schemes to check admission behavior; they do not demonstrate a real
+TLS handshake. SEC10 acceptance requires the subsequent TLS deployment and live
+certificate/connection checks.
+
+### SEC10 increment 2: certificates and TLS application listener
+
+Install the updated dependencies (`python -m pip install -r requirements-dev.txt`)
+with OpenSSL 3.x available on PATH. The explicit TLS launcher uses Gunicorn
+26.2.0 and supports Unix platforms (including Linux/macOS); use Docker on Windows.
+The normal Flask/Compose development launch is unchanged. The Docker development
+image includes the OpenSSL CLI and certificate script for running these tests.
+
+Generate disposable local certificates from the project root:
+
+```bash
+python scripts/generate_tls_certs.py
+```
+
+This exclusively creates `local-certs/` with owner-only directories/files, a
+365-day test CA and separate 30-day server certificates: `gateway/tls.crt` and
+`gateway/tls.key` for `evp.test`, and `app/tls.crt` and `app/tls.key` for `app`.
+The public trust anchor is `ca/ca.crt`; `ca/ca.key` is the CA signing secret.
+Existing destinations are never overwritten. A failed generation can leave an
+incomplete directory; inspect it and explicitly choose a new destination to retry.
+Git and Docker context exclusions cover the default certificate directory.
+Do not put generated material elsewhere in the source tree or copy it into images.
+
+No system/browser trust is installed. Keep the CA signing key offline and out of
+all containers; mount only each service's own leaf key/certificate and required
+public CA, read-only. Local test certificates are for synthetic demonstrations.
+Staging/production require environment-specific certificates and managed issuance
+and renewal; do not reuse this local CA or its keys there.
+
+To smoke-test the application listener alone, keep the existing SECRET_KEY and
+other required application variables exported in your shell (without printing
+them). This module does not load `.env` automatically. In a dedicated terminal:
+
+```bash
+SEC10_TRANSPORT_MODE=secured SEC10_HTTPS_ORIGIN=https://app:5444 FLASK_DEBUG=0 \
+python -m evp.security.serve \
+  --cert local-certs/app/tls.crt \
+  --key local-certs/app/tls.key \
+  --ca local-certs/ca/ca.crt \
+  --bind 127.0.0.1:5444
+```
+
+From another terminal, verify the certificate and hostname without bypassing trust:
+
+```bash
+curl --noproxy '*' --cacert local-certs/ca/ca.crt \
+  --resolve app:5444:127.0.0.1 https://app:5444/login
+```
+
+The launcher validates certificate chain, expiry, server purpose, DNS hostname and
+matching key before binding. Private keys accessible to group/others are rejected.
+TLS 1.2 is the minimum; TLS 1.3 is supported. Missing or invalid material stops
+launch; there is no HTTP fallback. Plain HTTP sent to this TLS socket cannot reach
+Flask. Access logging is disabled to avoid recording sensitive request URLs, and
+forwarded headers/Gunicorn environment arguments cannot change the socket scheme
+or override the secured launch settings. Existing authentication and permissions
+still apply. The launcher neither initializes, seeds nor resets either database.
+
+Inspect expiry with `openssl x509 -in local-certs/app/tls.crt -noout -dates`.
+For local renewal, generate into a new private directory, verify both new leaf
+certificates and update service mounts together; a new CA also requires updating
+client/gateway trust explicitly. Restart to load replacement material. The server
+checks validity at startup and clients check it on new handshakes; it does not
+hot-reload certificates or terminate existing connections at certificate expiry.
+Never overwrite an in-use key or relax trust checks to recover a failed launch.
+
+Run `python -m pytest -q tests/test_tls_server.py tests/test_transport.py` for real
+loopback handshakes and policy checks. Tests generate temporary certificates,
+isolate both SQLite binds, reject plaintext/obsolete TLS/wrong trust/hostname,
+and check that existing database files are preserved. A runner must permit local
+socket binding. The verified HTTPS gateway and isolated secured Compose deployment
+remain the next increment; the complete SEC10 deployment is not finished yet.
+
+Implementation references: [Gunicorn TLS and forwarding settings](https://gunicorn.org/reference/settings/)
+and the [pinned Gunicorn release](https://pypi.org/project/gunicorn/26.2.0/).
+
+### SEC10 increment 3: verified HTTPS gateway and secured Compose
+
+`compose.secure.yaml` is a standalone local secured configuration. Its connection
+path is browser -> Caddy HTTPS -> certificate-verified Gunicorn HTTPS. Caddy pins
+upstream trust to the supplied public CA and verifies the application DNS name
+`app`. The external origin is fixed at `https://evp.test:5443`. These hostname/port
+values are deliberately fixed together in Compose and `deploy/Caddyfile`; changing
+only `.env` does not retarget this demonstration deployment.
+
+Only the gateway publishes ports, both on host loopback: HTTPS 5443 and the HTTP
+landing/rejection port 5080. The app listens on TLS 5444 on an internal Docker
+network and has no published port. Only the gateway also joins an edge network
+for its published ports. Both TLS services require TLS 1.2 or newer.
+Each service mounts its own leaf certificate/key and the public CA read-only;
+neither receives the CA signing key or the other service's private key. Missing
+certificate bind sources fail instead of becoming directories.
+
+Use the existing local test certificates from increment 2; generate them only if
+`local-certs/` does not yet exist. Keep the existing local `.env` SECRET_KEY,
+SEC08 verification keys and audit configuration. This configuration preserves the
+whole `instance/docker/` directory, including both SQLite files. Do not run the
+normal development Compose deployment against that directory concurrently. Stop
+it explicitly with `docker compose -f compose.yaml down` before switching, and
+retain a backup of both database files. Stop the standalone increment-2 TLS
+listener with Ctrl+C before checking Docker port isolation. No reset or re-signing
+is required.
+
+Build and, on a first launch, initialize missing tables without resetting data:
+
+```bash
+docker compose -f compose.secure.yaml build app
+docker compose -f compose.secure.yaml run --rm --no-deps app \
+  python -m flask --app evp init-db
+```
+
+For a fresh synthetic demonstration only, optionally run the existing `seed-demo`
+command in the same way. The secured server does not automatically seed accounts
+or reset databases. Start the services:
+
+```bash
+docker compose -f compose.secure.yaml up --build -d
+docker compose -f compose.secure.yaml ps
+```
+
+Always specify this file explicitly. Do not merge it with the development Compose
+file, which publishes an HTTP application port. For isolated manual experiments,
+`SEC10_INSTANCE_DIR` can select another host directory and `SEC10_CERT_DIR` another
+certificate directory; default paths are `./instance/docker` and `./local-certs`.
+The directory must retain the certificate layout documented above.
+
+Verify the complete proxy connection with explicit certificate trust:
+
+```bash
+curl --noproxy '*' --cacert local-certs/ca/ca.crt \
+  --resolve evp.test:5443:127.0.0.1 -i https://evp.test:5443/login
+```
+
+Expect HTTP 200 and HSTS. A plaintext GET/HEAD returns a 302 to the fixed HTTPS
+root, dropping path/query; plaintext writes return 403 without a redirect or
+session cookie. Use synthetic payloads for negative checks:
+
+```bash
+curl --noproxy '*' --resolve evp.test:5080:127.0.0.1 \
+  -I 'http://evp.test:5080/login?discard-this-query'
+curl --noproxy '*' --resolve evp.test:5080:127.0.0.1 \
+  -i -X POST http://evp.test:5080/login
+```
+
+Unknown Host values are rejected. HTTP requests are never sent upstream. The
+HTTPS proxy preserves the fixed external Host, strips client forwarding claims,
+and relies on the actual upstream TLS socket; no ProxyFix is installed. The
+application sees the gateway address as its network peer; audit client-IP
+reconstruction is not added by this increment. Invalid
+upstream CA/name/expiry causes a generic 502, with no plaintext retry. Gateway
+error responses retain HSTS. Requests may briefly receive 502 while the app starts.
+No gateway access log is enabled; gateway runtime logging is restricted to fatal
+messages to avoid proxy errors containing sensitive request URLs. This limits
+transport diagnostics; it does not modify the application's existing audit events.
+
+Stop this configuration while preserving host-mounted data:
+
+```bash
+docker compose -f compose.secure.yaml down
+```
+
+Configuration checks are in `tests/test_secure_compose.py`. Real gateway tests are
+explicitly opt-in because they build/start Docker services:
+
+```bash
+SEC10_DOCKER_TESTS=1 python -m pytest -q tests/test_gateway_tls.py
+```
+
+These tests require Docker Compose 2.24.4+ (for isolated port overrides), generate
+temporary certificates and both SQLite stores, and use a unique Compose project
+with temporary loopback ports. They verify encrypted proxying, plaintext/Host
+handling, port isolation, and wrong upstream CA/name failures. Test services are
+removed afterward; the existing `.env`, certificates, databases and running
+application are not used. Ordinary Pytest runs skip these live Docker checks when
+not explicitly enabled; those skips are not evidence that gateway TLS works.
+
+This provides a reproducible local secured deployment. Staging/production require
+an environment-specific hostname, certificates, trust and deployment configuration;
+a managed hosting gateway can replace Caddy when it provides equivalent verified
+transport. Workflow acceptance evidence and operational threat modelling are documented
+in the increment 4 and increment 5 sections below.
+
+Gateway implementation reference: [Caddy verified upstream TLS and Host handling](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy).
+
+### SEC10 increment 4: workflow acceptance and smoke verification
+
+Run the read-only gateway smoke check against an already running secured Compose
+instance from the project root:
+
+```bash
+python scripts/check_tls_deployment.py
+```
+
+It verifies the gateway certificate chain and `evp.test` hostname using the local
+public CA, reports the negotiated TLS version, checks HTTPS/HSTS, and checks the
+fixed HTTP redirect and plaintext POST rejection. It submits no credentials or
+ballots and never bypasses certificate verification. Failure exits nonzero with a
+sanitized message. `--ca`, `--connect-address`, `--https-port` and `--http-port` can
+select another trust file or connection address/port; the expected local identity
+and authority remain `evp.test:5443` / `evp.test:5080`. This smoke check verifies the
+frontend connection and responses; upstream verification is covered separately
+by the live Docker tests and their wrong-CA/hostname cases.
+
+Acceptance evidence is split deliberately between policy tests and real sockets:
+
+| SEC10 criterion | Automated evidence |
+| --- | --- |
+| AC1: protected endpoints require encrypted transport in secured configuration | `test_transport.py` rejects plaintext before Flask sessions/auth/database work; `test_secure_compose.py` checks exposed ports; `test_transport_live_workflows.py` exercises actual protected requests through both TLS hops |
+| AC2: plaintext is rejected or redirected as designed | `test_gateway_tls.py` checks HTTP methods, fixed redirects, forwarding spoofing and hostile hosts; the live workflow deliberately supplies an authenticated cookie over HTTP and verifies no vote is accepted |
+| AC3: configuration/tests demonstrate encryption | `test_tls_server.py` and `test_gateway_tls.py` perform certificate-verified TLS 1.2/1.3 handshakes, reject obsolete TLS/wrong trust/name, and verify upstream trust failures; the smoke command provides repeatable frontend evidence |
+
+`tests/test_transport_workflows.py` uses the real application in secured mode with
+synthetic WSGI HTTPS requests. It checks voter/admin MFA, registry/application and
+age eligibility, CSRF/password replacement, the weak-password gate, authenticated
+SEC08 review/acceptance and replay rejection, SEC13 separate approval, SEC17 release
+and verification of public tallies. These logical tests are not handshake evidence.
+
+`tests/test_transport_live_workflows.py` repeats the protected voting/publication
+flow using real browser-session cookies through Caddy and Gunicorn, with valid
+TOTP codes and actual rendered CSRF tokens. It accepts one signed ballot, rejects
+modified/replayed submissions, denies ineligible/unmapped voters, rejects own
+status approval, and blocks admin/public tallies and a fresh publication attempt
+after controlled corruption of disposable evidence. No authenticated session or
+MFA result is injected. The application container runs its normal configuration;
+there is no TESTING transport bypass. It also checks that fixture passwords and
+signed envelopes do not appear in container logs.
+
+All acceptance fixtures isolate both SQLite binds and provision only the existing
+explicit synthetic eligibility scenarios. Controlled SQLite mutation while the
+Docker app is active is performed inside the disposable container so host/VM
+filesystem synchronization cannot distort the test. Tests never use live instance
+data or `.env` and clean up their unique Compose projects afterward.
+
+Run all tests, including the opt-in real deployment checks:
+
+```bash
+SEC10_DOCKER_TESTS=1 python -m pytest -q
+```
+
+The existing GitHub Actions `Pytest` job keeps its name and normal regression
+coverage. A separate `SEC10 TLS integration` job enables the live Docker checks on
+the existing workflow triggers. Its configuration is included for review; local
+execution does not claim that the hosted Actions job has already run. Docker-only
+skips in an ordinary local run are not proof of AC3. These checks do not certify
+this demonstration prototype for production use; see increment 5 for the threat
+model and operational review.
+
+
+### SEC10 increment 5: threat model and operations
+
+The tracked [SEC10 threat model and operator guide](docs/security/SEC10-operations.md)
+contains the architecture/trust-boundary diagram, UML sequence, attack tree, STRIDE
+assessment, AC1–AC3 evidence map, certificate inspection/rotation and failure
+handling, staging/production checklist and remaining issue boundaries. The guide
+is under `docs/security/` so the existing ignore rule for root `docs/*.md` planning
+files does not hide it. No ignore rules or local planning-document policy changed.
+
+TLS rollout does not require a database reset. Existing schema incompatibilities
+(such as missing SEC17 `election.results_released` columns) need separate migration
+review: `init-db` creates missing tables but does not upgrade existing columns.
+Do not use `--reset` as an implicit transport setup step; it deletes both stores.
+The local certificate generator also does not install trust, move its CA signing
+key offline, automate renewal or configure a production hostname. Those operator
+actions and the chosen hosting architecture must be reviewed explicitly.
+
+## Security incidents and SEC08 tamper detections
+
+Admins can open `/admin/audit` and choose **Failures** or **Denied**, or use
+`/admin/audit?outcome=failure`. The entire SEC12 HMAC chain is verified before the
+filtered newest entries are displayed. Authentication/authorization events already
+recorded by SEC12 remain available. New failure paths use the same signed chain;
+there is no new table or database migration.
+
+| Event | Detection |
+| --- | --- |
+| `integrity.stored_ballot_failed` | Stored vote, preferences, evidence or candidate snapshot fails verification on a post-vote/confirmation page or operator scan |
+| `integrity.tally_blocked` | Admin/public tally or fresh result publication fails stored verification |
+| `integrity.submission_rejected` | Invalid reviewed envelope, election integrity failure or oversized submission |
+| `integrity.submission_conflict` | Conflicting/repeated confirmation; this may be an ordinary retry, not malicious activity |
+| `integrity.verification_unavailable` | Verification configuration/storage prevents a check; not proof of tampering |
+| `security.csrf_rejected` | A protected form token is absent or invalid |
+| `application.error` | Unhandled application error returning 500 |
+| `transport.request_rejected` | Direct WSGI admission rejects host, plaintext write, unknown scheme or downgraded secured configuration; server event only |
+| `audit.chain_verification_failed` | Admin page or `audit-verify` detects an invalid audit chain; independent server event, with existing audit-page verification record preserved |
+| `audit.persistence_failed` | An incident could not be written to the audit store; independent server event only |
+
+Each new incident has a UTC **detection** timestamp, fixed event/reason code and,
+for SEC08 events, an election ID. Ballot-related incidents deliberately omit voter
+identity, source IP, vote IDs, preferences, payloads, tags and keys. Operational
+error text, SQL statements, request URLs/query strings and form contents are not
+copied into these records. An integrity failure can result from corruption,
+legacy/missing evidence or wrong configuration as well as an attacker; it does not
+identify the person who made a direct SQL edit or the exact original edit time.
+
+Failure handlers roll back failed/pending changes before appending their audit
+entry, so recording an incident cannot commit a rejected ballot. Invalid data
+remains blocked; an incident-write failure on an integrity rejection yields an
+unavailable response rather than a success. When storage has already failed, no
+additional database query is attempted to record the incident. Healthy read-only
+post-vote pages do not create incident entries.
+
+The dedicated Python logger `evp.security.events` also emits sanitized JSON with
+`detected_at`, `action`, `reason`, `status` and optional `election_id` to the normal
+server logging pipeline. This provides evidence when the database audit write
+fails. These independent log records are **not HMAC-protected** and need operator
+retention/access control; no external log collector or alerting service is set up.
+Existing framework/server diagnostic logging is separate from this event stream.
+Pre-Flask transport rejections only emit server events, preserving the rule that
+plaintext admission must not open Flask sessions or access the database. Requests
+rejected by Caddy or TLS handshakes never reach Flask and are not recorded by this
+application trail; their separate gateway/transport observability remains outside
+this change.
+
+Inspect the secured app's server output with:
+
+```bash
+docker compose -f compose.secure.yaml logs --since 1h app
+```
+
+For ordinary development Compose use `docker compose logs --since 1h web`.
+
+Run an operator scan without accepting, repairing or re-signing any ballot:
+
+```bash
+python -m flask --app evp verify-ballots
+python -m flask --app evp verify-ballots --election-id 1
+```
+
+Use the same loaded environment and original integrity keys as the application.
+For a running secured Docker deployment:
+
+```bash
+docker compose -f compose.secure.yaml exec -T app \
+  python -m flask --app evp verify-ballots
+```
+
+The command scans the specified election or all current elections, records detected
+failures and exits nonzero if any check fails or is unavailable. Successful scans
+report only election IDs/status; no ballot content is printed or rewritten.
+It is an operator-triggered scan, not a background database watcher. Verification
+also runs at the existing protected reads/submission/tally boundaries. It cannot
+detect every arbitrary database edit: information never authenticated by SEC08,
+or deletion of both a ballot and all its evidence without an independent inventory,
+requires additional trusted monitoring/backups. Scheduling scans, alerts and
+broader recovery belong to separately reviewed SEC14/20 work.
+
+To reproduce a tamper detection, use a disposable synthetic election with an
+accepted signed ballot. Alter one evidence tag or candidate snapshot inside its
+application container, then open its post-vote page or run `verify-ballots`. Expect
+409 on the page (503 if incident persistence is unavailable), a failed scan and a
+new timestamped incident visible to an MFA-authenticated administrator. Do not
+edit live ballots for a demonstration, re-sign changed data, or reset databases
+to conceal an incident; investigate against independently known-good evidence.
+
+
+## SEC-18: Voter Receipts
+
+New accepted ballots receive an opaque 32-character hexadecimal receipt generated
+with `secrets.token_hex(16)` inside the existing ballot-acceptance transaction.
+After login, MFA and eligibility checks, cast a vote and save the receipt shown
+on the **Vote recorded** page. Use **Verify a Ballot Receipt** on the dashboard
+or public `/voter/verify` to look up the receipt. The lookup does not display
+voter names or candidate choices.
+
+Run the existing `python -m flask --app evp init-db` command with application
+writers stopped to add the nullable receipt column and unique index to an older
+database. Initialization preserves existing records and is safe to repeat;
+historical ballots retain NULL receipts and are not retroactively assigned codes.
+Back up both database files before upgrading. No database reset is required.
+
+Receipt lookup establishes that a matching row exists. It does not prove ballot
+integrity, inclusion in a published tally, encryption or anonymity of the stored
+data. The underlying baseline still links votes to voter identities. Existing
+SEC08 verification remains required for confirmation and results.

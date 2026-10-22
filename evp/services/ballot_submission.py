@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import sqlite3
+import secrets
 import time
 from dataclasses import dataclass
 
@@ -187,7 +188,10 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
             BallotReview.expires_at > now).values(consumed=True))
         if consumed.rowcount != 1:
             raise integrity.BallotIntegrityError()
-        vote = Vote(user_id=user_id, election_id=election_id, candidate_id=verified.ranking[0])
+        # SEC-18 — Commit the opaque receipt with the ballot, preferences, evidence
+        # and consumed review. Failure must never leave a separately accepted vote.
+        vote = Vote(user_id=user_id, election_id=election_id,
+                    candidate_id=verified.ranking[0], receipt_id=secrets.token_hex(16))
         vote.preferences = [VotePreference(candidate_id=candidate, rank=rank)
                             for rank, candidate in enumerate(verified.ranking, 1)]
         db.session.add(vote)
