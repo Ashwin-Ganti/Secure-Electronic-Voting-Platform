@@ -45,3 +45,33 @@ databases and do not modify saved local or Docker demonstration records.
 
 SQLite serializes writers within one database file. This is a prototype
 constraint strategy, not multi-node deployment or scalability evidence.
+
+## Checkpoint 4 concurrency test design
+
+`tests/test_sec02_security.py` runs service and HTTP races with two and four
+workers against temporary file-based SQLite databases. An SQLAlchemy statement
+listener holds each worker at its first acceptance `UPDATE election` until all
+workers arrive. The barrier is **before** acquiring SQLite's write lock, so it
+does not deadlock waiting for a second writer inside the locked transaction.
+The instrumentation verifies that every participant holds a distinct DBAPI
+connection. Service workers use separate Flask contexts/scoped sessions. HTTP
+workers use separate Flask test clients with copies of one legitimate login
+cookie to model tabs and duplicate requests. No acceptance function is mocked.
+There are no sleeps; barrier/future timeouts bound a failed test's runtime.
+
+Each same-voter race must return one success and reject all other submissions.
+Post-race checks verify one consumed review, one Vote, complete preferences,
+one integrity record, SQLite integrity/foreign-key consistency, a valid audit
+chain, and exactly one ballot in both verified tally paths. A separate race
+uses four independent connections to attempt direct SQL inserts: the unique
+index permits only one row. Those deliberately unsigned rows exercise database
+uniqueness only and are not evidence of SEC08-authenticated acceptance.
+
+Additional scenarios cover rapid HTTP retries, concurrent different voters,
+one voter in two eligible elections, client field tampering, an ineligible
+voter's direct confirmation POST, and upgrade preservation of every row in
+both temporary database binds. Checkpoint 2 tests cover rollback/retry after
+actual insert failures, commit failures and an independently held SQLite lock;
+checkpoint 3 tests cover login, MFA and credential-session invalidation.
+SEC-05 role-aware session timeouts are absent from this branch, so no timeout
+control is introduced or claimed by these tests.

@@ -56,7 +56,8 @@ def test_post_vote_page_key_failure_is_operational(app, client, voted, url):
 
 def test_repeat_post_does_not_show_form_or_create_another_vote(app, client, voted):
     response = client.post(URL, data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'})
-    assert response.status_code == 200
+    # SEC-02 — A repeat POST is rejected; ordinary post-vote GET stays 200.
+    assert response.status_code == 409
     assert b'already voted' in response.data and b'<select' not in response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
