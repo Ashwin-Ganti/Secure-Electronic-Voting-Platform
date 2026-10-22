@@ -3,7 +3,8 @@ from random import SystemRandom
 from sqlalchemy.dialects.sqlite import insert
 
 from ..extensions import db
-from ..models import Candidate, ElectionTieDraw, Vote, VotePreference, utc_now
+from ..models import Candidate, ElectionTieDraw, User, Vote, VotePreference, utc_now
+from ..security.permissions import Permission, role_has_permission
 from .eligibility import EligibilityDenied, check_eligibility
 
 
@@ -155,7 +156,9 @@ def are_results_public(election):
 # SEC17 — Only an administrator can explicitly publish closed results.
 # The route commits this change together with its audit record.
 def release_election_results(user, election):
-    if user is None or user.role != "admin":
+    user_id = user.id if user is not None else None
+    user = db.session.get(User, user_id, populate_existing=True) if user_id is not None else None
+    if user is None or not role_has_permission(user.role, Permission.ADMIN_RESULTS_RELEASE):
         raise PermissionError(
             "Only authorised administrators can release election results."
         )

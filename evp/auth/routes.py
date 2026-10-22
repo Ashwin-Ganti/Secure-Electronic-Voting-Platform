@@ -19,7 +19,7 @@ MAX_MFA_ATTEMPTS = 5
 
 
 def role_required(role):
-    """Retain existing SEC-05 route metadata; central SEC-04 enforces access.
+    """Retain the audit's expected-role metadata; central SEC-04 enforces access.
 
     This compatibility marker alone grants nothing. Every endpoint and method
     must also have an explicit entry in security.permissions.ROUTE_POLICIES.

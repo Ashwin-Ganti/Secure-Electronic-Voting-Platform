@@ -22,7 +22,7 @@ def enforce_route_permissions():
         return None
 
     # SEC-05 — A denied operation must not extend session activity even if the
-    # existing role marker tentatively identified this as a protected request.
+    # route policy tentatively identified this as a protected request.
     g.session_activity = None
     if g.user is None:
         return redirect(url_for("auth.login"))

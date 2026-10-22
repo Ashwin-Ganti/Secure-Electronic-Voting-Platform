@@ -3,7 +3,7 @@
 Requirement: server-side deny-by-default access so users perform only functions
 permitted by their assigned role. Priority High; complexity Medium.
 
-## Implementation scope through checkpoint 2
+## Implementation scope through checkpoint 3
 
 `evp/security/permissions.py` defines an immutable static role-permission map,
 explicit endpoint/method classification and reusable decision helpers. It adds
@@ -83,12 +83,14 @@ flows from their existing credential, pending-MFA, session, card or CSRF checks.
 Logout remains public at this boundary so a partial login can be cleared.
 The existing central session guard may still reject an expired credential.
 
-## Existing controls and integration plan
+## Existing controls and integration
 
 The inspected baseline includes SEC-01, SEC-02, SEC-05, voter/admin MFA, password
-policy, SEC08, SEC12, SEC13, SEC14 and SEC17. SEC-05 currently marks protected
-views using `required_session_role`; its defaults remain admin 180 seconds and
-voter 600 seconds. Later enforcement must preserve that activity/expiry behavior.
+policy, SEC08, SEC12, SEC13, SEC14 and SEC17. SEC-05 now uses the central route
+classification to identify protected activity, including future explicitly
+declared routes without the legacy decorator. Its defaults remain admin 180
+seconds and voter 600 seconds. Denials and automatic OPTIONS do not extend
+activity. The legacy `required_session_role` marker remains audit metadata only.
 
 The intended request order is authenticated identity and credential/MFA checks,
 SEC-05 session validity, password-update restrictions, SEC-04 permission, then
@@ -97,14 +99,18 @@ Weak-password sessions must retain only the existing password-update/logout
 flow. Public MFA routes still require server-controlled pending authentication.
 
 Voter card and ballot handlers select ownership from `g.user`. Assisted admin
-card linking verifies card credentials. Registry review already refreshes the
-actor and checks its stored admin role. SEC13 services enforce requester/decider
-boundaries; appropriate service permission checks are for later checkpoints.
-RBAC grants must not bypass these checks, CSRF, ballot acceptance or release.
+card linking verifies card credentials. Registry linking/review, SEC13 status
+request/decision and SEC17 publication services refresh the stored actor and
+check the specific central permission before changes. Ballot review/acceptance
+check their respective permissions under the existing SEC-02 write lock before
+SEC-01 and SEC08 validations. SEC13 requester/decider boundaries remain intact.
+These internal APIs take trusted caller-selected identities; role permission is
+not authentication. HTTP MFA, session, password and CSRF checks remain at the
+request boundary. No unsigned ballot path or eligibility shortcut is added.
 
-Audit denial integration must reuse `access.denied` so the existing SEC14 rule
+Audit denial integration reuses `access.denied` so the existing SEC14 rule
 continues to receive compatible events, without logging credentials, session
-tokens, verification codes or ballot choices. No audit behavior changes here.
+tokens, verification codes or ballot choices.
 
 ## Coverage checks
 
@@ -120,6 +126,13 @@ generic 503 without executing the view. Existing `access.denied` events and
 SEC14 monitoring remain in use. Denial clears the pending session-activity
 marker. Business state remains unchanged; audit/monitoring records are the
 intentional exception. Unmatched URLs/methods retain Flask's 404/405 behavior.
+
+`tests/test_rbac_integration.py` covers policy-driven session expiry/activity,
+permission denial without session extension, pending MFA, required password
+updates, real CSRF submission, authenticated card ownership and service-level
+denial for forged actors or removed permissions. Existing SEC-01, SEC-02, SEC08,
+MFA, password, session, audit, approval and publication regression suites remain
+the source of detailed checks for those controls.
 
 Docker remains a Python 3.14 development image on localhost:5056. Both database
 binds stay isolated in tests; persistent local/Docker data is not reset or migrated.

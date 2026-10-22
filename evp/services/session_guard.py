@@ -5,10 +5,11 @@ but before password-update restrictions or protected views. Activity is recorded
 only after an authorized protected request returns HTTP 2xx/3xx.
 """
 
-from flask import current_app, flash, g, redirect, request, session, url_for
+from flask import flash, g, redirect, request, session, url_for
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..extensions import db
+from ..security.permissions import Access, route_policy
 from . import audit, mfa, sessions
 
 _ACCOUNT_ENDPOINTS = {"index", "auth.change_password", "auth.logout"}
@@ -23,13 +24,15 @@ def revoke_current_session():
     return sessions.revoke_session(session.get("auth_session_token"), session.get("user_id"))
 
 
-def _protected_role():
-    view = current_app.view_functions.get(request.endpoint)
-    return getattr(view, "required_session_role", None)
-
-
 def _protected():
-    return _protected_role() is not None or request.endpoint in _ACCOUNT_ENDPOINTS
+    policy = route_policy(request.endpoint, request.method)
+    if policy is not None and policy.access is Access.AUTOMATIC_OPTIONS:
+        return False
+    # SEC-04 — Missing declarations are protected too. Public authentication and
+    # framework OPTIONS do not count as activity; account routing still does.
+    return (request.endpoint in _ACCOUNT_ENDPOINTS or
+            (request.url_rule is not None and
+             (policy is None or policy.access is Access.PERMISSION)))
 
 
 def _expiration_message(role, seconds):
@@ -75,8 +78,8 @@ def enforce_session():
         # Login/registration stay public, including an expired user's new login POST.
         return redirect(url_for("auth.login")) if _protected() else None
 
-    required_role = _protected_role()
-    if _protected() and (required_role is None or required_role == role):
+    # SEC-04 clears this tentative marker on denial, before a view can execute.
+    if _protected():
         g.session_activity = (token, user_id)
     return None
 
