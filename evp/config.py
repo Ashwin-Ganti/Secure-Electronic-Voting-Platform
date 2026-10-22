@@ -12,6 +12,9 @@ class Config:
         ),
     }
     SQLALCHEMY_TRACK_MODIFICATIONS = False
+    # SEC-19 — Bound each read-only SQLite readiness probe's lock wait.
+    # This does not change application transaction/busy-timeout behavior.
+    AVAILABILITY_PROBE_TIMEOUT_SECONDS = 1.0
     # SEC-05 — Trusted role selects these server-side inactivity limits.
     ADMIN_INACTIVITY_TIMEOUT_SECONDS = 180
     VOTER_INACTIVITY_TIMEOUT_SECONDS = 600
