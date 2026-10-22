@@ -43,4 +43,5 @@ def confirmation(election_id):
     vote = existing_vote(g.user.id, election.id)
     if vote is None:
         abort(404)
-    return render_template("voter/confirmation.html", election=election)
+    # SEC18: Pass the vote object to display the receipt
+    return render_template("voter/confirmation.html", election=election, vote=vote)
