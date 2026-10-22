@@ -12,6 +12,9 @@ class Config:
         ),
     }
     SQLALCHEMY_TRACK_MODIFICATIONS = False
+    # SEC-05 — Trusted role selects these server-side inactivity limits.
+    ADMIN_INACTIVITY_TIMEOUT_SECONDS = 180
+    VOTER_INACTIVITY_TIMEOUT_SECONDS = 600
     # SEC12: key used to sign audit log entries. If not set, one is derived from SECRET_KEY.
     AUDIT_HMAC_KEY = os.environ.get("AUDIT_HMAC_KEY") or None
     # SEC08 primitives only: enforced when the integrity service is used.

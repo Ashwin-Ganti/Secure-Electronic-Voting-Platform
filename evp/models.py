@@ -39,6 +39,20 @@ class User(db.Model):
         return normalized != password and check_password_hash(self.password_hash, password)
 
 
+# SEC-05 — Authoritative activity belongs to one authenticated browser session.
+# The cookie will carry an opaque token; only its digest is stored here. Neither
+# a client timestamp nor a client role determines when this session expires.
+class AuthenticatedSession(db.Model):
+    __tablename__ = "authenticated_session"
+
+    token_digest = db.Column(db.String(64), primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    credential_digest = db.Column(db.String(64), nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    last_activity_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    revoked_at = db.Column(db.DateTime(timezone=True), nullable=True)
+
+
 # Password policy — Hashes do not reveal password length or weakness. Record an
 # assessment only after checking the entered password, bound to that credential
 # and policy version. A separate table preserves existing User rows on upgrade.
