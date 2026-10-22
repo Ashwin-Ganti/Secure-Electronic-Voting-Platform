@@ -24,11 +24,18 @@ def _run(operation, *args):
         raise click.ClickException(str(error)) from None
 
 
+def _audit(action, identifier, *, outcome="success"):
+    from .services.recovery_audit import record_recovery_event
+    if not record_recovery_event(action, identifier, outcome=outcome):
+        click.echo("Warning: recovery operation audit event could not be persisted in the current application database.", err=True)
+
+
 @backup.command("create")
 @with_appcontext
 def create():
     """Create a complete, verified recovery set of both managed stores."""
     manifest = _run(create_recovery_set)
+    _audit("recovery.backup_created", manifest["recovery_id"])
     click.echo(manifest["recovery_id"])
 
 
@@ -44,8 +51,30 @@ def list_sets():
 @with_appcontext
 def verify(recovery_id):
     """Verify the manifest, both checksums and both SQLite databases."""
-    _run(verify_recovery_set, recovery_id)
+    try:
+        verify_recovery_set(recovery_id)
+    except RecoveryError as error:
+        _audit("recovery.verification_failed", recovery_id, outcome="failure")
+        raise click.ClickException(str(error)) from None
     click.echo(f"{recovery_id}: verified (both databases).")
+
+
+@backup.command("restore")
+@click.argument("recovery_id")
+@click.option("--target-dir", required=True, type=click.Path(path_type=str),
+              help="NEW directory for both databases. Existing paths are always refused.")
+@with_appcontext
+def restore(recovery_id, target_dir):
+    """Verify and restore a pair to a new directory; never overwrite live files."""
+    from .services.recovery_restore import restore_recovery_set
+    _audit("recovery.restore_initiated", recovery_id)
+    try:
+        result = restore_recovery_set(recovery_id, target_dir)
+    except RecoveryError as error:
+        _audit("recovery.restore_failed", recovery_id, outcome="failure")
+        raise click.ClickException(str(error)) from None
+    _audit("recovery.restore_completed", recovery_id)
+    click.echo(json.dumps(result, indent=2))
 
 
 @backup.command("watch")

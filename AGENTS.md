@@ -111,6 +111,12 @@ Keep Docker changes scoped to local development, not production or SEC-XX work.
   create`, `backup list`, `backup verify <id>`. Inspect `docker compose logs backup`.
 - Native automation is explicit: `python -m flask --app evp backup watch`.
   See docs/sec20/README.md for lock, retention, failure and confidentiality limits.
+- Restore: stop the backup worker, then `python -m flask --app evp backup restore
+  <id> --target-dir <new-directory>`. Refuse existing destinations; verify both
+  staged files and the existing audit chain before publishing the directory.
+  Never hot-replace live SQLite files. Offline cutover must select both restored
+  stores and preserve existing audit/ballot verification keys. Recovery CLI audit
+  events are best-effort writes to the current store, not the restored history.
 
 ## Continuous integration
 
