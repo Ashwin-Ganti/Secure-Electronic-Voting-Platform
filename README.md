@@ -68,6 +68,7 @@ No Bootstrap JavaScript is needed.
 │   ├── services/audit.py      # SEC12 tamper-evident audit log
 │   ├── services/mfa.py        # SEC03 authenticator codes for voters and admins
 │   ├── services/approvals.py  # SEC13 dual authorisation for status changes
+│   ├── services/monitoring.py # SEC14 monitoring rules and security alerts
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
 ├── tests/                    # Isolated SQLite functional tests
@@ -532,6 +533,7 @@ deleting, election deletion, or general account editing/deletion screens.
 | VoterElectionApproval | SEC-01 application database: voter/election key, current card reference, approved flag, reviewing admin and review time |
 | PasswordPolicyAssessment | Application database: user key, assessed credential digest, policy version and compliance flag |
 | ApprovalRequest | SEC13: election, from/to status, state, requested by/at, decided by/at |
+| SecurityAlert | SEC14: time, rule, severity, message, username or IP, acknowledged by/at |
 | ElectionTieDraw | Saved elimination priority for unresolved closed-election ties |
 
 Only authenticated voters with a current authoritative eligibility grant and
@@ -601,6 +603,8 @@ service calls are rejected.
 | GET | `/admin/audit` | SEC12 audit log and integrity check |
 | GET | `/admin/approvals` | SEC13 pending and recent approval requests |
 | POST | `/admin/approvals/<id>/<approve, reject or cancel>` | SEC13 decide a request |
+| GET | `/admin/alerts` | SEC14 open and acknowledged security alerts |
+| POST | `/admin/alerts/<id>/acknowledge` | SEC14 mark an alert as reviewed |
 | GET | `/voter/` | Open elections dashboard |
 | GET, POST | `/voter/card` | Verify/link own card; view election eligibility |
 | GET, POST | `/voter/elections/<id>` | Candidate display and authenticated ballot review |
@@ -643,6 +647,9 @@ databases; production routes never accept that test helper or client grants.
 SEC13 tests are in `tests/test_approvals_service.py` (approval rules) and
 `tests/test_approvals_pages.py` (pages and `create-admin`). The `change_status`
 fixture requests a change as `demo-admin` and approves it as `demo-admin2`.
+
+SEC14 tests are in `tests/test_monitoring.py` (rules, including normal activity
+that must not raise alerts) and `tests/test_alerts_page.py` (alerts page).
 
 ## Continuous integration with GitHub Actions
 
@@ -1141,6 +1148,49 @@ reported rather than suppressed and did not fail the verification suite.
 - Ballots still link users to choices. Password hashing and normal framework
   defaults remain enabled. This is a local coursework prototype.
 
+## SEC14 Security Monitoring and Anomaly Alerting
+
+Issue #21. Every new SEC12 audit log entry is checked against a few simple
+rules in `evp/services/monitoring.py`. When a rule matches, a security alert is
+saved and shown to administrators.
+
+### Rules
+
+All rules look at the last 10 minutes of the audit log.
+
+| Rule | Raised when | Severity |
+| --- | --- | --- |
+| `failed_logins_user` | 5 failed logins for the same username | medium |
+| `failed_logins_ip` | 10 failed logins from the same IP address, any usernames | high |
+| `mfa_failures` | 3 wrong MFA codes for one account (the password was correct) | high |
+| `access_denied` | 5 blocked requests by one account to pages outside its role | medium |
+| `self_approval` | An admin tries to approve their own SEC13 request | high |
+
+The same rule does not raise another alert for the same username or IP address
+within the 10 minutes, so one attack does not flood the page. A single wrong
+password or MFA code is normal and does not raise anything.
+
+### Reviewing alerts
+
+Admins open **Security alerts** from the dashboard (a red badge shows how many
+are open). Each alert shows the time, severity, rule and a short message.
+**Acknowledge** records which admin reviewed it and when, and writes
+`alert.acknowledge` to the audit log. Voters cannot see or acknowledge alerts.
+
+### Demo
+
+1. Log out, then try to log in as `demo-voter2` with a wrong password 5 times.
+2. Log in as `demo-admin`. The dashboard shows **Security alerts 1**.
+3. Open it to see the `failed_logins_user` alert, then click **Acknowledge**.
+
+### Known limitations
+
+- Alerts are only shown in the app; there are no emails or other notifications.
+- Thresholds are fixed in code (`monitoring.py`) rather than configurable.
+- Rules run when an event is logged, so they only see what the audit log records.
+- Monitoring raises alerts but does not block anyone. Account lockout and rate
+  limiting are separate requirements.
+
 ## SEC13 Dual Authorisation for Sensitive Election Changes
 
 Issue #20. Changing an election's status (open, close or back to draft) needs two
@@ -1354,7 +1404,7 @@ This modifies demo data permanently. Reset the demo database afterwards
 
 Intentionally deferred controls include password recovery,
 lockout, rate limiting, advanced session management and RBAC, application-wide CSRF protection,
-security headers, security monitoring, ballot secrecy/anonymity,
+security headers, ballot secrecy/anonymity,
 encrypted ballots or storage, vote signatures, cryptographic integrity,
 ballot anti-replay mechanisms, secure token architecture, and
 other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,
