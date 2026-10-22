@@ -124,11 +124,21 @@ def test_normal_post_vote_view_does_not_create_incident(app, client, accepted, c
         assert db.session.scalar(db.select(db.func.count(AuditLog.id))) == before
 
 
-def test_unexpected_error_records_sanitized_incident(app, client, caplog):
+def test_unexpected_error_records_sanitized_incident(app, client, caplog, monkeypatch):
     app.config['PROPAGATE_EXCEPTIONS'] = False
     @app.get('/test-only-error')
     def fail():
         raise RuntimeError('PRIVATE-EXCEPTION-CANARY')
+    # SEC-04 — Explicitly classify only this test route so the request reaches
+    # its deliberate exception. Keep production default-deny enforcement active.
+    from evp.security import permissions
+    from evp.security.permissions import Access, RoutePolicy
+    public = RoutePolicy(access=Access.PUBLIC)
+    monkeypatch.setattr(permissions, 'ROUTE_POLICIES', {
+        **permissions.ROUTE_POLICIES,
+        'fail': {'GET': public, 'HEAD': public,
+                 'OPTIONS': RoutePolicy(access=Access.AUTOMATIC_OPTIONS)},
+    })
     response = client.get('/test-only-error')
     assert response.status_code == 500 and b'PRIVATE-EXCEPTION' not in response.data
     with app.app_context():

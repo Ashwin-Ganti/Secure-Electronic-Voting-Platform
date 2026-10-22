@@ -1,5 +1,4 @@
 import time
-from functools import wraps
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, session, url_for
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -20,24 +19,14 @@ MAX_MFA_ATTEMPTS = 5
 
 
 def role_required(role):
+    """Retain the audit's expected-role metadata; central SEC-04 enforces access.
+
+    This compatibility marker alone grants nothing. Every endpoint and method
+    must also have an explicit entry in security.permissions.ROUTE_POLICIES.
+    """
     def decorate(view):
-        @wraps(view)
-        def wrapped(*args, **kwargs):
-            if g.user is None:
-                return redirect(url_for("auth.login"))
-            if g.user.role != role:
-                # SEC12: record attempts to use pages outside the user's role.
-                audit.record("access.denied", "denied", details={"path": request.path, "required_role": role},
-                             commit=True)
-                abort(403)
-            # SEC03: a session is only valid if MFA was completed.
-            if mfa.requires_mfa(g.user) and not session.get("mfa_verified"):
-                session.clear()
-                return redirect(url_for("auth.login"))
-            return view(*args, **kwargs)
-        # SEC-05 — Let the central guard recognize role-protected endpoints.
-        wrapped.required_session_role = role
-        return wrapped
+        view.required_session_role = role
+        return view
     return decorate
 
 

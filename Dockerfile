@@ -19,6 +19,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl \
 COPY requirements-dev.txt ./
 RUN python -m pip install --no-cache-dir -r requirements-dev.txt
 COPY tests/ ./tests/
+# SEC-04 inventory tests compare the documented policy with registered routes.
+COPY SEC04_POLICY.md ./SEC04_POLICY.md
 COPY scripts/ ./scripts/
 
 # Explicit SEC10 target; development remains on the existing Flask HTTP command.

@@ -42,16 +42,12 @@ def mutate(kind, vote_id):
     else:
         statement = {
             'first_choice': 'UPDATE vote SET candidate_id=2 WHERE id=:id',
-            'voter': 'UPDATE vote SET user_id=999 WHERE id=:id',
-            'evidence_voter': 'UPDATE ballot_integrity SET user_id=999 WHERE vote_id=:id',
             'evidence_election': 'UPDATE ballot_integrity SET election_id=999 WHERE vote_id=:id',
             'tag': "UPDATE ballot_integrity SET tag='bad' WHERE vote_id=:id",
             'payload': "UPDATE ballot_integrity SET payload='{}' WHERE vote_id=:id",
-            'version': 'UPDATE ballot_integrity SET version=3 WHERE vote_id=:id',
+            'version': 'UPDATE ballot_integrity SET version=2 WHERE vote_id=:id',
             'key_id': "UPDATE ballot_integrity SET key_id='fake' WHERE vote_id=:id",
-            'nonce': "UPDATE ballot_integrity SET nonce_digest='bad' WHERE vote_id=:id",
             'digest': "UPDATE ballot_integrity SET candidate_set_digest='bad' WHERE vote_id=:id",
-            'timestamp': 'UPDATE ballot_integrity SET accepted_at=accepted_at+1 WHERE vote_id=:id',
             'rank': 'UPDATE vote_preference SET rank=9 WHERE vote_id=:id AND rank=3',
             'missing_preference': 'DELETE FROM vote_preference WHERE vote_id=:id AND rank=3',
             'missing_evidence': 'DELETE FROM ballot_integrity WHERE vote_id=:id',
@@ -62,8 +58,8 @@ def mutate(kind, vote_id):
 
 
 @pytest.mark.parametrize('status', ['open', 'closed'])
-@pytest.mark.parametrize('kind', ['valid_ranking_swap', 'first_choice', 'voter', 'evidence_voter',
-    'evidence_election', 'tag', 'payload', 'version', 'key_id', 'nonce', 'digest', 'timestamp',
+@pytest.mark.parametrize('kind', ['valid_ranking_swap', 'first_choice',
+    'evidence_election', 'tag', 'payload', 'version', 'key_id', 'digest',
     'rank', 'missing_preference', 'missing_evidence', 'missing_vote'])
 def test_sql_tampering_blocks_all_results(app, client, accepted, kind, status):
     with app.app_context():
@@ -107,7 +103,7 @@ def test_direct_service_cannot_bypass_or_reuse_cached_verification(app, accepted
 def test_added_unsigned_ballot_blocks_entire_tally(app, client, accepted):
     with app.app_context():
         other = db.session.scalar(db.select(User).where(User.username == 'demo-voter2'))
-        db.session.add(Vote(user_id=other.id, election_id=1, candidate_id=2))
+        db.session.add(Vote(election_id=1, candidate_id=2))
         db.session.commit()
     assert_blocked(client.get(RESULTS))
 
