@@ -71,7 +71,7 @@ def assert_consistent_tally(app, expected, election_id=1):
         assert db.session.scalar(db.select(db.func.count(BallotIntegrity.vote_id)).where(
             BallotIntegrity.election_id == election_id)) == expected
         assert db.session.scalar(db.select(db.func.count()).select_from(BallotReview).where(
-            BallotReview.election_id == election_id, BallotReview.consumed.is_(True))) == expected
+            BallotReview.election_id == election_id, BallotReview.consumed.is_(True))) == 0
         for vote in votes:
             assert [preference.rank for preference in vote.preferences] == [1, 2, 3]
             assert vote.candidate_id == vote.preferences[0].candidate_id

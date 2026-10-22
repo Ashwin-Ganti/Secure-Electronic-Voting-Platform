@@ -22,6 +22,14 @@ from ..services.voting import are_results_public, get_election_tally
 bp = Blueprint("voter", __name__, url_prefix="/voter")
 
 
+@bp.after_request
+def prevent_voter_response_storage(response):
+    # SEC07 — Rankings, review envelopes and voter state must not be cached.
+    # This is a cache directive, not a promise of browser-history erasure.
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 def _deny_ballot(election, decision):
     # SEC-01 — A denial page exposes no candidates or ballot form. A registry
     # outage is unavailable service (503), never an implicit eligibility grant.
@@ -276,6 +284,9 @@ def confirm_ballot(election_id):
         audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
                                election_id=election_id, status=503, persist=False)
         return _failure_page("Your ballot was not accepted. Please try again later.", 503)
+    # SEC07 — Retire only the transient ballot binding after committed success.
+    # Keep authenticated login/MFA/session and authority checks unchanged.
+    session.pop('ballot_binding', None)
     return redirect(url_for("voter.confirmation", election_id=election_id))
 
 

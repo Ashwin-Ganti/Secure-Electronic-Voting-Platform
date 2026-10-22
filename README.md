@@ -35,6 +35,15 @@ before using the new participation table with an existing database; no reset is
 needed. See the [SEC07 plan](docs/SEC07-implementation-plan.md) and
 [security report](docs/security/SEC07-security-report.md) for remaining work.
 
+SEC07 now removes the completed review in the acceptance transaction and clears
+the browser session's ballot binding after success, while preserving login/MFA.
+Voter responses use `Cache-Control: no-store`. If another election was already
+being reviewed in a different tab, prepare a fresh review there after submitting
+a vote: the old shared browser binding is retired. Failed acceptance preserves
+the pending review and binding for retry. Existing historical consumed reviews
+are not automatically purged; the planned storage upgrade must address them.
+This does not erase browser history, old signed cookies, or stored ballot identity.
+
 ## Technology stack
 
 Python, Flask, Flask-SQLAlchemy / SQLAlchemy, SQLite, Jinja templates, Bootstrap

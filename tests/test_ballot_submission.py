@@ -39,7 +39,7 @@ def test_review_acceptance_and_storage_evidence(app, client, reviewed):
     with app.app_context():
         vote = db.session.scalar(db.select(Vote))
         evidence = db.session.get(BallotIntegrity, vote.id)
-        assert db.session.get(BallotReview, (vote.user_id, vote.election_id)).consumed
+        assert db.session.get(BallotReview, (vote.user_id, vote.election_id)) is None
         expected = dict(vote_id=vote.id, voter_id=vote.user_id, election_id=vote.election_id,
             ranking=[p.candidate_id for p in vote.preferences], first_choice_id=vote.candidate_id,
             candidate_set_digest=current_candidate_digest(1),
@@ -281,7 +281,7 @@ def test_acceptance_survives_app_restart_with_same_key(app, client, reviewed):
             candidate_set_digest=evidence.candidate_set_digest,
             nonce_digest=evidence.nonce_digest, accepted_at=evidence.accepted_at)
         assert integrity.verify_storage(evidence.payload, evidence.tag, expected_fields=expected) == (2, 1, 3)
-        assert db.session.scalar(db.select(BallotReview)).consumed
+        assert db.session.scalar(db.select(BallotReview)) is None
         db.session.remove()
         db.engine.dispose()
 

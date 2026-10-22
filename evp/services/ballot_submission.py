@@ -208,6 +208,10 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
         db.session.add(BallotIntegrity(vote_id=vote.id, user_id=user_id, election_id=election_id,
             nonce_digest=nonce_digest, candidate_set_digest=digest, accepted_at=now,
             version=metadata['version'], key_id=metadata['key_id'], **evidence))
+        # SEC07 — A completed review is no longer needed. Delete its identifying
+        # session/nonce/payload links atomically; a failed commit restores it.
+        # Participation and database uniqueness continue to prevent replay.
+        db.session.delete(review)
         db.session.commit()
         return vote
     except IntegrityError as error:

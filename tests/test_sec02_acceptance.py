@@ -29,7 +29,7 @@ def assert_state(review, *, accepted, consumed):
             assert connection.scalar(db.select(db.func.count()).select_from(model)) == count
         assert connection.scalar(db.select(BallotReview.consumed).where(
             BallotReview.user_id == review['user_id'],
-            BallotReview.election_id == review['election_id'])) is consumed
+            BallotReview.election_id == review['election_id'])) is (None if consumed else False)
 
 
 def test_sec02_service_commits_once_and_rejects_second_acceptance(app, service_review):

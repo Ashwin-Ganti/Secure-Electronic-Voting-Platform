@@ -2,7 +2,7 @@
 
 Project: Electronic Voting Platform, Assignment 3, Group 24.
 Assessment date: 22 October 2026.
-Scope: SEC07 participation foundation and participation-driven voter lookups.
+Scope: participation storage/lookups and transient review/browser-binding cleanup.
 Status: **partial implementation; SEC07 is not satisfied yet**.
 
 Related design: [SEC07 implementation plan](../SEC07-implementation-plan.md).
@@ -17,7 +17,7 @@ correlate a ballot with an individual voter.
 | Acceptance criterion | Current assessment | Evidence or remaining gap |
 | --- | --- | --- |
 | AC1: Ballot record contains no voter identity | Not met | `Vote.user_id` and `BallotIntegrity.user_id` still identify the voter. The authenticated storage payload also includes `voter_id`. |
-| AC2: No unnecessary source IP/session/device identifiers | Partially addressed; not established across storage | The new participation table has none. Ballot/evidence tables have no dedicated IP/device columns, but retained review session bindings and shared nonce/payload digests still create correlation paths. |
+| AC2: No unnecessary source IP/session/device identifiers | Partially addressed; not established across storage | The new participation table has none. Newly completed reviews and browser ballot bindings are removed, but historical review/evidence joins remain and evidence still stores a nonce digest. |
 | AC3: Only election-processing fields remain | Not met | Ballot creation time, evidence acceptance time and identifying review/evidence links remain. The new participation table contains only the required voter/election pair. |
 | AC4: Removing metadata does not break tallying | Pending final implementation | Existing verification and acceptance regressions pass with the new participation write. Metadata has not yet been removed, so this does not establish AC4 for the final design. |
 
@@ -55,7 +55,9 @@ Authenticated voter + current server session
          participation (voter ID, election ID; no ballot reference)
          existing identifiable Vote and full preferences
          existing identifiable SEC08 evidence
+    -> delete the completed review within that same transaction
     -> commit, or rollback all acceptance changes
+    -> clear transient browser ballot binding after committed success
     -> existing generic confirmation
 ```
 
@@ -69,7 +71,7 @@ contains persistent identity-to-choice links in this checkpoint.
 | ID | Finding | Impact | State / required treatment |
 | --- | --- | --- | --- |
 | SEC07-F01 | Ballot and integrity evidence contain voter identity, including inside authenticated JSON. | Database readers can associate an individual with preferences. | Open. Remove identity from both physical records and storage payloads in a coordinated SEC08 format upgrade. |
-| SEC07-F02 | Accepted evidence and consumed review share `nonce_digest`; review includes voter identity and session binding. | A hashed nonce remains a join key; hashing does not remove the relationship. | Open. Remove accepted-review join keys and remove identifying review state on successful acceptance. |
+| SEC07-F02 | Accepted evidence and historical consumed reviews share `nonce_digest`; review includes voter identity and session binding. | A hashed nonce remains a join key; hashing does not remove the relationship. | Partially treated. New completed reviews are deleted atomically; legacy reviews and stored evidence identifiers still require the explicit storage upgrade. |
 | SEC07-F03 | `Vote.created_at`, evidence `accepted_at` and sequential identifiers expose timing/order information. | Other records or observations may help correlate voter activity and ballots. | Open. Remove unnecessary ballot timestamps and use an independent opaque ballot identifier in the target format. |
 | SEC07-F04 | Participation must survive identity removal without partial acceptance or duplicate voting. | A non-atomic split could block a voter without recording a ballot, or permit repeat voting. | Foundation implemented. Minimal participation is atomic with current acceptance; retain concurrency/rollback tests through the final transition. |
 | SEC07-F05 | Existing schemas, evidence and backups retain legacy identifying data. | New model definitions alone do not anonymize existing SQLite tables or copies. | Open. Provide explicit verified migration or a documented manual disposable-data reset; never silently re-sign or delete ballots. |
@@ -146,6 +148,52 @@ new boolean duplicate helper, preserving the database-enforcement assertion.
 SEC08 failures still suppress unverified confirmation and candidate information.
 Preferential counting, tie breaks and SEC17 release regressions passed. This was
 an affected-feature run, not the full suite or a live-data migration.
+
+## Transient review and browser-state cleanup
+
+Newly completed `BallotReview` rows are now deleted in the same transaction as
+acceptance. The conditional consumed claim still runs first, preserving the
+single-use boundary under the SQLite lock. A failed deletion or commit restores
+the pending review and rolls back participation, ballot and evidence. Replay
+protection remains in participation and database uniqueness rather than relying
+on retention of the consumed review. Existing consumed rows are not retroactively
+purged by normal initialization or by viewing an already submitted ballot.
+
+Only after successful service commit, the route removes `ballot_binding` from
+the Flask session. Login identity, MFA, credential binding and authenticated
+session token remain. Because the binding was shared across elections, an already
+open review in another election tab must be prepared again. The server rejects
+its stale confirmation and accepts a fresh, eligible review normally.
+
+Every voter blueprint response now sends `Cache-Control: no-store`, including
+validation redisplays, redirects and errors. This does not remotely erase old
+signed cookies, undo screenshots or guarantee browser-history/cache erasure.
+Normal authentication continues to issue session cookies without a persistent
+remember-me option; it is not necessary to delete the login cookie after voting.
+
+Source inspection of application-owned code found no `localStorage` or
+`sessionStorage` usage, browser console logging, or remember-me flow. No storage
+clearing script, console suppression or right-click restriction was added.
+Third-party browser software, extensions and CDN assets are outside that review.
+
+Nine tests in `test_sec07_review_cleanup.py` passed. They cover successful
+server/browser cleanup with retained login, old-cookie/envelope replay denial,
+database deletion failure with rollback/retry, failed verification with retained
+review, stale review in another election, and no-store directives for voter
+GETs, validation redisplays and review responses. Another 103 tests passed across
+submission, SEC02 acceptance/routes/concurrency and session reauthentication.
+Existing consumed-review assertions were updated to require removal after
+successful acceptance, while failure assertions still require retryable state.
+
+The persistent ballot/evidence identity, acceptance timestamps and legacy
+correlation risks remain open. This cleanup does not establish AC1–AC4 or
+complete the minimal ballot storage-format upgrade.
+
+Full regression run after cleanup: **1,017 passed, 21 skipped, one existing
+SQLAlchemy warning**, in 234.88 seconds, using
+`/private/tmp/evp-preferential-venv/bin/python -m pytest -q`. Skipped tests are
+not counted as passing evidence; opt-in Docker workflows were not enabled for
+this run. No live voter data or database reset was used.
 
 ## Deployment and upgrade implications
 

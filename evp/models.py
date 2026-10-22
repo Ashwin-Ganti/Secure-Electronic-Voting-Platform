@@ -143,7 +143,8 @@ class VoterParticipation(db.Model):
 class Vote(db.Model):
     # SEC-02 — The accepted row is permanent participation state in this
     # identifiable baseline. BallotReview.consumed is the atomic single-use
-    # claim; the database also rejects a second accepted row for this pair.
+    # claim; completed reviews are removed in the same acceptance transaction.
+    # The database also rejects a second accepted row for this pair.
     __table_args__ = (
         db.Index("uq_vote_user_election", "user_id", "election_id", unique=True),
     )
