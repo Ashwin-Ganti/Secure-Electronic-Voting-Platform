@@ -64,17 +64,32 @@ def confirmation(election_id):
     return render_template("voter/confirmation.html", election=election)
 
 
-#SEC17: Public/Voter endpoint to view officially released results
+# SEC17: Public/Voter endpoint to view officially released results
 @bp.get("/elections/<int:election_id>/results")
 @role_required("voter")
 def results(election_id):
     election = db.get_or_404(Election, election_id)
     
-    #AC1 & AC2: Block access if the election is not explicitly released
+    # AC1 & AC2: Block access if the election is not explicitly released
     if not are_results_public(election):
         flash("Results for this election are not yet available to the public.", "warning")
         return redirect(url_for("voter.dashboard"))
     
-    #AC3: Allow access because results_released is True
     rows, total = get_election_tally(election)
-    return render_template("voter/results.html", election=election, rows=rows, total=total)
+    
+    from ..services.voting import election_result
+    
+    result = None
+    counting_error = None
+    if has_legacy_votes(election.id):
+        counting_error = LEGACY_MESSAGE
+    else:
+        try:
+            result = election_result(election)
+        except ValueError as error:
+            counting_error = str(error)
+            
+    candidate_names = {candidate.id: candidate.name for candidate in election.candidates}
+    
+    return render_template("voter/results.html", election=election, rows=rows, total=total, 
+                           result=result, counting_error=counting_error, candidate_names=candidate_names)
