@@ -1,5 +1,10 @@
 # SSS-A3-G24-EVP
 
+SEC06 now uses foundations' shared identity-separated `Vote` schema and single
+participation ledger, preserving SEC04/07/08/15/18/19 integration. See
+[SEC06 design and conflict-resolution evidence](SEC06_DESIGN.md) and
+[offline migration/recovery guidance](docs/SEC06-operations.md).
+
 Secure software systems_Secure Electronic Voting Platform - Assignment 3 Group 24
 
 **Electronic Voting Platform — Assignment 3 — Group 24**
