@@ -109,6 +109,7 @@ Permission names are the exact declarations in the policy module.
 | `auth.logout` | `/logout` | POST | Public session termination, including anonymous/pending-MFA browsers |
 | `auth.change_password` | `/password` | GET, POST | `account.password.read` / `account.password.update`; voter or admin, own credentials |
 | `voter.dashboard` | `/voter/` | GET | `voter.dashboard.read`; voter |
+| `voter.verify_receipt` | `/voter/verify` | GET, POST | Public SEC-18 receipt lookup; no voter-role grant required; does not display voter identity or choices |
 | `voter.card` | `/voter/card` | GET, POST | `voter.card.read` / `voter.card.link`; voter, own account |
 | `voter.election_detail` | `/voter/elections/<int:election_id>` | GET, POST | `voter.ballot.read` / `voter.ballot.review`; voter plus SEC-01 |
 | `voter.confirm_ballot` | `/voter/elections/<int:election_id>/confirm` | POST | `voter.ballot.submit`; voter plus SEC-01/SEC-02/SEC08 |

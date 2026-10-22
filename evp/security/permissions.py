@@ -147,6 +147,9 @@ ROUTE_POLICIES = MappingProxyType({
         RoutePolicy(permission=Permission.ACCOUNT_PASSWORD_READ),
         RoutePolicy(permission=Permission.ACCOUNT_PASSWORD_UPDATE)),
     "voter.dashboard": _get(RoutePolicy(permission=Permission.VOTER_DASHBOARD_READ)),
+    # SEC-04 / SEC-18 — Receipt lookup is public by design; a voter blueprint
+    # name does not make this an authenticated ballot or administration operation.
+    "voter.verify_receipt": _get_post(_PUBLIC, _PUBLIC),
     "voter.card": _get_post(
         RoutePolicy(permission=Permission.VOTER_CARD_READ),
         RoutePolicy(permission=Permission.VOTER_CARD_LINK)),

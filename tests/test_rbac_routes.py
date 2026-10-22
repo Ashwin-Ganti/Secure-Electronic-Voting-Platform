@@ -9,7 +9,7 @@ from evp import create_app
 from evp.extensions import db
 from evp.models import Candidate, Election, Vote
 from evp.security import permissions
-from evp.security.permissions import Permission as P, RoutePolicy
+from evp.security.permissions import Access, Permission as P, RoutePolicy
 from evp.services import audit
 from tests.ballot_helpers import review_fields
 
@@ -18,7 +18,11 @@ ADMIN = ('demo-admin', 'TEST-ONLY-long-admin-pass')
 
 
 def route_cases(blueprint):
-    """Discover actual routes; exercise every application GET/POST, not absent URLs."""
+    """Discover protected GET/POST operations, retaining unclassified routes.
+
+    Explicit public workflows such as SEC-18 lookup have separate access tests.
+    An endpoint's blueprint name alone never makes it a protected operation.
+    """
     inventory = create_app({
         'TESTING': True, 'SECRET_KEY': 'route-inventory-only-secret',
         'SQLALCHEMY_DATABASE_URI': 'sqlite://', 'SQLALCHEMY_BINDS': {'registry': 'sqlite://'},
@@ -31,6 +35,9 @@ def route_cases(blueprint):
                 continue
             path = url_for(rule.endpoint, **{argument: values[argument] for argument in rule.arguments})
             for method in sorted(rule.methods - {'HEAD', 'OPTIONS'}):
+                policy = permissions.route_policy(rule.endpoint, method)
+                if policy is not None and policy.access is Access.PUBLIC:
+                    continue
                 cases.append(pytest.param(path, method, id=f'{rule.endpoint}-{method}'))
     return cases
 
