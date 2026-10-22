@@ -1,8 +1,8 @@
 """SEC-04 explicit role permissions and endpoint/method policy.
 
-Checkpoint 1 defines decisions only; the existing guards still enforce HTTP
-access until checkpoint 2 installs central enforcement. Callers must resolve
-the trusted database user and validate the session/password restrictions first.
+The central request guard applies these decisions after the existing identity,
+session and password restrictions. Other callers must resolve the trusted
+database user and validate authentication/session restrictions first.
 Permission grants never substitute for SEC-01 or object/business validation.
 """
 

@@ -3,13 +3,18 @@
 Requirement: server-side deny-by-default access so users perform only functions
 permitted by their assigned role. Priority High; complexity Medium.
 
-## Checkpoint 1 scope
+## Implementation scope through checkpoint 2
 
 `evp/security/permissions.py` defines an immutable static role-permission map,
 explicit endpoint/method classification and reusable decision helpers. It adds
-no database schema, dependency, role or IAM system. HTTP enforcement is still
-provided by the existing guards in this checkpoint. Central enforcement and
-control integration follow in checkpoints 2 and 3; SEC-04 is not complete yet.
+no database schema, dependency, role or IAM system. Central HTTP enforcement in
+`evp/security/enforcement.py` now runs after the factory's authentication,
+session and password guards, before blueprint handlers, view decorators and
+privileged side effects. Missing policies deny at runtime, including for new
+routes with no decorator. The old role decorators retain only SEC-05 metadata;
+they no longer implement a second role-based authorisation policy. Additional
+security/service integration and attack coverage follow in checkpoints 3/4;
+the five-checkpoint SEC-04 task is not complete yet.
 
 ## Permission decisions
 
@@ -108,9 +113,13 @@ input, completed-MFA requirements, public/account classifications and immutable
 grants. It compares every registered endpoint/method to the declarations and
 every documented URL/application method to Flask's actual route map. New or
 stale routes/methods fail coverage checks; adding a new admin route cannot
-silently inherit a permission. Later HTTP enforcement will deny missing policy
-at runtime as well. Unit policy checks are not a substitute for the HTTP attack
-and integration tests scheduled for subsequent checkpoints.
+silently inherit a permission. `tests/test_rbac_routes.py` exercises HTTP
+enforcement: unauthenticated requests redirect to login, authenticated denials
+return 403, and valid requests retain normal behavior. Audit failure returns a
+generic 503 without executing the view. Existing `access.denied` events and
+SEC14 monitoring remain in use. Denial clears the pending session-activity
+marker. Business state remains unchanged; audit/monitoring records are the
+intentional exception. Unmatched URLs/methods retain Flask's 404/405 behavior.
 
 Docker remains a Python 3.14 development image on localhost:5056. Both database
 binds stay isolated in tests; persistent local/Docker data is not reset or migrated.

@@ -24,6 +24,7 @@ def create_app(test_config=None):
     from .services.forms import csrf_token
     from .services import mfa, passwords
     from .services.session_guard import enforce_session, refresh_activity
+    from .security.enforcement import enforce_route_permissions
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
@@ -61,6 +62,11 @@ def create_app(test_config=None):
                 and request.endpoint not in {"auth.change_password", "auth.logout"}):
             g.session_activity = None  # A policy-denied request is not activity.
             return redirect(url_for("auth.change_password"))
+
+    # SEC-04 — Every matched route/method is checked centrally, including new
+    # endpoints without a decorator. Existing auth/session/password guards run
+    # first; permission denial precedes CSRF parsing and privileged side effects.
+    app.before_request(enforce_route_permissions)
 
     @app.get("/")
     def index():
