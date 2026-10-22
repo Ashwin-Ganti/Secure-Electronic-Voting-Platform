@@ -8,8 +8,8 @@ from evp.auth import routes as auth_routes
 from evp.extensions import db
 from evp.models import AuditLog, MfaCredential, User
 
-ADMIN = {"username": "demo-admin", "password": "DEMO-ONLY-admin"}
-VOTER = {"username": "demo-voter1", "password": "DEMO-ONLY-voter1"}
+ADMIN = {"username": "demo-admin", "password": "TEST-ONLY-long-admin-pass"}
+VOTER = {"username": "demo-voter1", "password": "TEST-ONLY-long-voter1-pass"}
 
 
 def _password_step(client, account=ADMIN):
@@ -197,10 +197,10 @@ def test_voter_session_without_mfa_flag_is_rejected(app, client):
     assert client.get("/voter/").headers["Location"] == "/login"
 
 
-def test_newly_registered_voter_must_set_up_mfa(client):
-    client.post("/register", data={"username": "new-voter", "password": "new-voter-pass",
-                                   "confirm_password": "new-voter-pass"})
-    response = client.post("/login", data={"username": "new-voter", "password": "new-voter-pass"},
+def test_newly_registered_voter_must_set_up_mfa(client, submit_registration):
+    submit_registration(data={"username": "Amelia Patel", "password": "TEST-ONLY-new-voter-pass",
+                                   "confirm_password": "TEST-ONLY-new-voter-pass"})
+    response = client.post("/login", data={"username": "Amelia Patel", "password": "TEST-ONLY-new-voter-pass"},
                            follow_redirects=True)
     assert response.request.path == "/mfa/setup"
     assert b"<svg" in response.data

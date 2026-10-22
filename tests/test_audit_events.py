@@ -1,3 +1,4 @@
+from tests.ballot_helpers import post_ballot
 """SEC12 tests: security events from the app are written to the audit log."""
 import json
 
@@ -7,7 +8,7 @@ from evp.extensions import db
 from evp.models import AuditLog, Election, Vote, VotePreference
 from evp.services import audit
 
-ADMIN = ("demo-admin", "DEMO-ONLY-admin")
+ADMIN = ("demo-admin", "TEST-ONLY-long-admin-pass")
 
 
 def _entries(app, action=None):
@@ -53,17 +54,17 @@ def test_logout_is_logged(app, client, login):
     assert entry.actor_username == "demo-voter1"
 
 
-def test_registration_is_logged_without_password(app, client):
-    client.post("/register", data={"username": "new-voter", "password": "secret-pass-789",
-                                   "confirm_password": "secret-pass-789"})
+def test_registration_is_logged_without_password(app, client, submit_registration):
+    submit_registration(data={"username": "Amelia Patel", "password": "TEST-ONLY-secret-pass-789",
+                                   "confirm_password": "TEST-ONLY-secret-pass-789"})
     [entry] = _entries(app, "auth.register")
-    assert entry.actor_username == "new-voter" and entry.target_type == "user"
-    assert "secret-pass-789" not in _all_audit_text(app)
+    assert entry.actor_username == "Amelia Patel" and entry.target_type == "user"
+    assert "TEST-ONLY-secret-pass-789" not in _all_audit_text(app)
 
 
 @pytest.mark.parametrize("account,path", [
-    (("demo-voter1", "DEMO-ONLY-voter1"), "/admin/"),
-    (("demo-voter1", "DEMO-ONLY-voter1"), "/admin/elections/1/results"),
+    (("demo-voter1", "TEST-ONLY-long-voter1-pass"), "/admin/"),
+    (("demo-voter1", "TEST-ONLY-long-voter1-pass"), "/admin/elections/1/results"),
     (ADMIN, "/voter/"),
 ])
 def test_access_denied_is_logged(app, client, login, account, path):
@@ -124,17 +125,21 @@ def test_rejected_status_changes_are_logged_as_failures(app, client, login):
     assert [json.loads(e.details)["reason"] for e in failures] == ["invalid status", "no candidates"]
 
 
-def test_voting_writes_no_ballot_choice_to_the_audit_log(app, client, login):
+def test_voting_writes_no_ballot_choice_to_the_audit_log(app, client, login, grant_eligibility):
     """AC3: casting votes adds nothing that reveals what anyone voted for."""
     login()
-    client.post("/voter/elections/1", data={"rank_1": "2", "rank_2": "1", "rank_3": "3"})
-    login("demo-voter2", "DEMO-ONLY-voter2")
-    client.post("/voter/elections/1", data={"rank_1": "3", "rank_2": "2", "rank_3": "1"})
+    post_ballot(client, "/voter/elections/1", data={"rank_1": "2", "rank_2": "1", "rank_3": "3"})
+    # SEC-01 — Preserve SEC12's two-vote scenario using trusted test provisioning.
+    grant_eligibility("demo-voter2")
+    login("demo-voter2", "TEST-ONLY-long-voter2-pass")
+    post_ballot(client, "/voter/elections/1", data={"rank_1": "3", "rank_2": "2", "rank_3": "1"})
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 2
         assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 6
     actions = {e.action for e in _entries(app)}
-    assert actions == {"auth.password", "auth.mfa_enrol", "auth.login"}
+    # SEC-01 — Trusted provisioning now records the admin's eligibility review;
+    # casting the ballots still adds no entry disclosing either selection.
+    assert actions == {"auth.password", "auth.mfa_enrol", "auth.login", "registry.approve"}
     text = _all_audit_text(app)
     for name in ("Alex Example", "Blair Example", "Casey Example"):
         assert name not in text

@@ -2,7 +2,7 @@
 from evp.extensions import db
 from evp.models import AuditLog
 
-ADMIN = ("demo-admin", "DEMO-ONLY-admin")
+ADMIN = ("demo-admin", "TEST-ONLY-long-admin-pass")
 
 
 def _tamper(app, statement):

@@ -1,0 +1,8 @@
+{# SEC-01 — Reference identifies the synthetic card; a separate code verifies
+   possession. Never repopulate the code after an error or display its hash. #}
+<div class="mb-3"><label class="form-label" for="elector_reference">Synthetic voter card reference</label>
+  <input class="form-control" id="elector_reference" name="elector_reference" maxlength="80" required
+         value="{{ request.form.get('elector_reference', '') }}"></div>
+<div class="mb-3"><label class="form-label" for="verification_code">Card verification code</label>
+  <input class="form-control" id="verification_code" name="verification_code" type="password"
+         autocomplete="off" maxlength="256" required></div>
