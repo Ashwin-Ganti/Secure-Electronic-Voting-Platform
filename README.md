@@ -10,6 +10,19 @@ can create elections, add options, change status, and view full preferential vot
 
 ## BASELINE STATUS
 
+SEC11's initial storage configuration validates independent key files; actual
+database encryption is still pending. `STORAGE_ENCRYPTION_MODE=plaintext` keeps
+existing development behaviour. Selecting `sqlcipher` refuses startup until
+verified encrypted-engine integration is available, with no plaintext fallback.
+`STORAGE_APPLICATION_KEY_FILE` and `STORAGE_REGISTRY_KEY_FILE` specify absolute
+paths to separate operator-managed files. Each contains an independently generated
+32-byte key encoded as 64 lowercase hex characters, optionally one newline.
+Keep files outside source/data directories, restrict them to the application
+operator, and store recovery keys separately from database backups. Never reuse
+Flask, audit or ballot-integrity keys. Existing databases are unchanged; no
+conversion runs automatically. See the
+[SEC11 security report](docs/security/SEC11-security-report.md) for scope and pending checks.
+
 This repository currently contains the initial functional prototype of the
 Electronic Voting Platform. It is intentionally not the final secure
 implementation. Security requirements will be selected, prioritised, implemented

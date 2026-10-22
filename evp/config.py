@@ -2,6 +2,10 @@ import os
 
 
 class Config:
+    # SEC11 — Plaintext development remains explicit; encrypted mode cannot fall back.
+    STORAGE_ENCRYPTION_MODE = os.environ.get("STORAGE_ENCRYPTION_MODE", "plaintext")
+    STORAGE_APPLICATION_KEY_FILE = os.environ.get("STORAGE_APPLICATION_KEY_FILE") or None
+    STORAGE_REGISTRY_KEY_FILE = os.environ.get("STORAGE_REGISTRY_KEY_FILE") or None
     # SEC10: development remains explicit HTTP; secured policy is opt-in until
     # the TLS listener/gateway increments supply encrypted network connections.
     SEC10_TRANSPORT_MODE = os.environ.get("SEC10_TRANSPORT_MODE", "development")
