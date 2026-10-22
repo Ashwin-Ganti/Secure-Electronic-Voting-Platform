@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import secrets
 from unicodedata import normalize
 
 from sqlalchemy import DDL, event
@@ -195,6 +196,71 @@ class VotePreference(db.Model):
         db.UniqueConstraint("vote_id", "candidate_id"),
         db.UniqueConstraint("vote_id", "rank"),
         db.CheckConstraint("rank > 0"),
+    )
+
+
+class VoterParticipation(db.Model):
+    """SEC-06 target identity domain: row presence means accepted participation.
+
+    Composite uniqueness replaces Vote's combined participation/choice role at
+    cutover. No ballot ID, choice, timestamp or authorization digest is stored.
+    Checkpoint 1 is additive: the running acceptance path still uses legacy Vote.
+    """
+    __tablename__ = "voter_participation"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), primary_key=True)
+
+
+class Ballot(db.Model):
+    """SEC-06 target ballot domain; random ID has no identity-domain counterpart."""
+    __tablename__ = "ballot"
+
+    id = db.Column(db.String(64), primary_key=True, default=lambda: secrets.token_hex(32))
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), nullable=False)
+    candidate_id = db.Column(db.Integer, db.ForeignKey("candidate.id"), nullable=False)
+    __table_args__ = (
+        db.CheckConstraint("length(id) = 64 AND id NOT GLOB '*[^0-9a-f]*'"),
+    )
+
+    preferences = db.relationship("BallotPreference", back_populates="ballot",
+                                  order_by="BallotPreference.rank", cascade="all, delete-orphan")
+
+
+class BallotPreference(db.Model):
+    """Ranked choices refer only to an independent ballot and its candidates."""
+    __tablename__ = "ballot_preference"
+
+    ballot_id = db.Column(db.String(64), db.ForeignKey("ballot.id"), primary_key=True)
+    rank = db.Column(db.Integer, primary_key=True)
+    candidate_id = db.Column(db.Integer, db.ForeignKey("candidate.id"), nullable=False)
+    __table_args__ = (
+        db.UniqueConstraint("ballot_id", "candidate_id"),
+        db.CheckConstraint("rank > 0"),
+    )
+    ballot = db.relationship("Ballot", back_populates="preferences")
+
+
+class BallotEvidence(db.Model):
+    """Identity-free target evidence; verification will reconstruct signed fields.
+
+    Do not copy the SEC08 legacy JSON payload: it contains voter_id and nonce.
+    No review nonce, session binding, legacy vote ID or acceptance time belongs
+    here. A purpose-separated MAC over actual ballot rows is integrated later.
+    """
+    __tablename__ = "ballot_evidence"
+
+    ballot_id = db.Column(db.String(64), db.ForeignKey("ballot.id"), primary_key=True)
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), nullable=False)
+    candidate_set_digest = db.Column(db.String(64), nullable=False)
+    version = db.Column(db.Integer, nullable=False)
+    key_id = db.Column(db.String(32), nullable=False)
+    tag = db.Column(db.String(64), nullable=False)
+    __table_args__ = (
+        db.CheckConstraint("version > 0"),
+        db.CheckConstraint("length(key_id) BETWEEN 1 AND 32"),
+        db.CheckConstraint("length(tag) = 64 AND tag NOT GLOB '*[^0-9a-f]*'"),
+        db.CheckConstraint("length(candidate_set_digest) = 64 AND candidate_set_digest NOT GLOB '*[^0-9a-f]*'"),
     )
 
 
