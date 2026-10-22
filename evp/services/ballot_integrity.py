@@ -26,6 +26,9 @@ CONTEXT_FIELDS = {"version", "key_id", "election_id", "voter_id", "candidate_set
 SUBMISSION_FIELDS = CONTEXT_FIELDS | {"session_binding", "nonce", "issued_at", "expires_at"}
 STORAGE_FIELDS = CONTEXT_FIELDS | {"vote_id", "first_choice_id", "nonce_digest", "accepted_at"}
 PURPOSES = {"submission": SUBMISSION_FIELDS, "storage": STORAGE_FIELDS}
+SEPARATED_STORAGE_FIELDS = {
+    "ballot_id", "election_id", "first_choice_id", "ranking", "candidate_set_digest",
+}
 
 
 class BallotIntegrityError(ValueError):
@@ -271,3 +274,40 @@ def verify_storage(payload, tag, *, expected_fields):
     if not hmac.compare_digest(_canonical(expected), payload):
         raise BallotIntegrityError()
     return tuple(data["ranking"])
+
+
+def _separated_storage_data(fields, version, key_id):
+    """SEC-06 exact allowlist: stored authentication must contain no voter context."""
+    if (not isinstance(fields, dict) or set(fields) != SEPARATED_STORAGE_FIELDS
+            or type(version) is not int or version != VERSION
+            or not isinstance(key_id, str) or not KEY_ID.fullmatch(key_id)
+            or not _hex(fields['ballot_id']) or not _integer(fields['election_id'])
+            or not _integer(fields['first_choice_id']) or not _hex(fields['candidate_set_digest'])):
+        raise BallotIntegrityError()
+    ranking = fields['ranking']
+    if (not isinstance(ranking, list) or not 1 <= len(ranking) <= MAX_CANDIDATES
+            or any(not _integer(candidate) for candidate in ranking)
+            or len(set(ranking)) != len(ranking) or ranking[0] != fields['first_choice_id']):
+        raise BallotIntegrityError()
+    return {**fields, 'version': version, 'key_id': key_id}
+
+
+def seal_identity_separated_storage(fields):
+    """SEC-06 reuse SEC08 keys/MAC with a distinct purpose and no stored payload."""
+    key_id, keys = _keys()
+    data = _separated_storage_data(fields, VERSION, key_id)
+    return {'version': VERSION, 'key_id': key_id,
+            'tag': _tag(keys[key_id], 'identity-separated-storage', _canonical(data))}
+
+
+def verify_identity_separated_storage(fields, *, version, key_id, tag):
+    """Authenticate reconstructed ballot rows, never an identity-bearing envelope."""
+    data = _separated_storage_data(fields, version, key_id)
+    if not _hex(tag):
+        raise BallotIntegrityError()
+    _, keys = _keys()
+    key = keys.get(key_id)
+    if key is None or not hmac.compare_digest(
+            _tag(key, 'identity-separated-storage', _canonical(data)), tag):
+        raise BallotIntegrityError()
+    return tuple(fields['ranking'])

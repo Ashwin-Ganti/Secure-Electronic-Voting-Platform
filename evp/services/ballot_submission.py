@@ -9,9 +9,15 @@ from dataclasses import dataclass
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
 from ..extensions import db
-from ..models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference
+from ..models import (
+    Ballot, BallotEvidence, BallotIntegrity, BallotPreference, BallotReview,
+    Election, User, Vote, VotePreference, VoterParticipation,
+)
 from . import ballot_integrity as integrity
-from .ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
+from .ballot_verification import (
+    StoredBallotIntegrityError, load_verified_election_ballots,
+    load_verified_identity_separated_ballots, identity_separated_schema_exists,
+)
 from .voting import LEGACY_MESSAGE, existing_vote, has_legacy_votes
 from .eligibility import EligibilityDenied, check_eligibility
 
@@ -20,6 +26,12 @@ from .eligibility import EligibilityDenied, check_eligibility
 class PreparedReview:
     ranking: tuple[int, ...]
     choices: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AcceptedParticipation:
+    """SEC-06 identity-side response: no ballot ID, choices, token or timestamp."""
+    election_id: int
 
 
 class BallotConflict(ValueError):
@@ -57,6 +69,13 @@ def _duplicate_vote_constraint(error):
             and str(error.orig) == 'UNIQUE constraint failed: vote.user_id, vote.election_id')
 
 
+def _duplicate_participation_constraint(error):
+    return (isinstance(error.orig, sqlite3.IntegrityError)
+            and getattr(error.orig, 'sqlite_errorcode', None) in (
+                sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY, sqlite3.SQLITE_CONSTRAINT_UNIQUE)
+            and str(error.orig) == 'UNIQUE constraint failed: voter_participation.user_id, voter_participation.election_id')
+
+
 class ElectionIntegrityConflict(BallotConflict):
     def __init__(self):
         super().__init__('Voting is unavailable because election ballot verification failed. Contact the administrator.')
@@ -66,7 +85,7 @@ def _digest(value):
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
-def _lock_and_check(user_id, election_id):
+def _lock_and_check(user_id, election_id, *, identity_separated=False):
     # SEC-02 — Acquire SQLite's database write lock before authoritative reads.
     # Hold it until commit/rollback, serializing acceptance across connections
     # and processes, including review supersession and application admin writes.
@@ -85,8 +104,29 @@ def _lock_and_check(user_id, election_id):
     decision = check_eligibility(user, election)
     if not decision.allowed:
         raise EligibilityDenied(decision)
-    if existing_vote(user_id, election_id) is not None:
+    try:
+        separated_schema = identity_separated_schema_exists()
+    except StoredBallotIntegrityError:
+        raise ElectionIntegrityConflict() from None
+    if identity_separated and not separated_schema:
+        raise BallotConflict('Identity-separated storage requires schema initialization.')
+    if (existing_vote(user_id, election_id) is not None
+            or separated_schema and db.session.get(
+                VoterParticipation, (user_id, election_id), populate_existing=True) is not None):
         raise AlreadyVoted()
+    if identity_separated:
+        if db.session.scalar(db.select(Vote.id).where(Vote.election_id == election_id).limit(1)) is not None:
+            raise BallotConflict('This election contains identity-linked votes. A reviewed migration is required.')
+        try:
+            candidate_rows, _ = load_verified_identity_separated_ballots(election_id)
+        except StoredBallotIntegrityError:
+            raise ElectionIntegrityConflict() from None
+        return user, election, [candidate.integrity_data() for candidate in candidate_rows]
+    # SEC-06 transitional services cannot create competing ledgers or let the
+    # old writer accept alongside separated content in the same election.
+    if separated_schema and any(db.session.scalar(db.select(db.exists().where(model.election_id == election_id)))
+           for model in (VoterParticipation, Ballot, BallotEvidence)):
+        raise BallotConflict('This election uses identity-separated storage. Use the separated voting workflow.')
     if has_legacy_votes(election_id):
         raise BallotConflict(LEGACY_MESSAGE)
     unsigned = db.session.scalar(db.select(Vote.id).outerjoin(
@@ -119,8 +159,17 @@ def _ranking(candidate_ids, candidates):
 
 def prepare_ballot(user_id, election_id, candidate_ids, session_binding):
     """Validate and sign review; replace older server state without accepting a vote."""
+    return _prepare_ballot(user_id, election_id, candidate_ids, session_binding, identity_separated=False)
+
+
+def prepare_identity_separated_ballot(user_id, election_id, candidate_ids, session_binding):
+    """SEC-06 service entry point; HTTP integration follows in checkpoint 3."""
+    return _prepare_ballot(user_id, election_id, candidate_ids, session_binding, identity_separated=True)
+
+
+def _prepare_ballot(user_id, election_id, candidate_ids, session_binding, *, identity_separated):
     try:
-        _, _, candidates = _lock_and_check(user_id, election_id)
+        _, _, candidates = _lock_and_check(user_id, election_id, identity_separated=identity_separated)
         _ranking(candidate_ids, candidates)
         now = int(time.time())
         envelope = integrity.seal_submission(dict(
@@ -164,8 +213,36 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
     Return success only after commit. Every failure rolls back the claim, ballot,
     preferences and evidence; a busy failure may be retried as a fresh request.
     """
+    return _accept_ballot(user_id, election_id, payload, tag, session_binding, identity_separated=False)
+
+
+def accept_identity_separated_ballot(user_id, election_id, payload, tag, session_binding):
+    """Atomically record participation/content and remove the consumed review.
+
+    Callers supply authenticated identity and an SEC08 envelope. The returned
+    status cannot identify a stored ballot. No unsigned persistence API is added.
+    """
+    return _accept_ballot(user_id, election_id, payload, tag, session_binding, identity_separated=True)
+
+
+def _persist_identity_separated_content(election_id, ranking, candidate_digest):
+    # Deliberately accepts no voter, session, review nonce or authorization ID.
+    ballot = Ballot(election_id=election_id, candidate_id=ranking[0])
+    ballot.preferences = [BallotPreference(candidate_id=candidate, rank=rank)
+                          for rank, candidate in enumerate(ranking, 1)]
+    db.session.add(ballot)
+    db.session.flush()
+    metadata = integrity.seal_identity_separated_storage(dict(
+        ballot_id=ballot.id, election_id=election_id, first_choice_id=ballot.candidate_id,
+        ranking=list(ranking), candidate_set_digest=candidate_digest))
+    db.session.add(BallotEvidence(ballot_id=ballot.id, election_id=election_id,
+                                candidate_set_digest=candidate_digest, **metadata))
+    # No return value carries the random ID back to the identity-side response.
+
+
+def _accept_ballot(user_id, election_id, payload, tag, session_binding, *, identity_separated):
     try:
-        _, _, candidates = _lock_and_check(user_id, election_id)
+        _, _, candidates = _lock_and_check(user_id, election_id, identity_separated=identity_separated)
         now = int(time.time())
         digest = integrity.candidate_set_digest(election_id, candidates)
         verified = integrity.verify_submission(payload, tag, election_id=election_id,
@@ -187,6 +264,16 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
             BallotReview.expires_at > now).values(consumed=True))
         if consumed.rowcount != 1:
             raise integrity.BallotIntegrityError()
+        if identity_separated:
+            db.session.add(VoterParticipation(user_id=user_id, election_id=election_id))
+            db.session.flush()  # Uniqueness failure must roll back the review too.
+            _persist_identity_separated_content(election_id, verified.ranking, digest)
+            # SEC-06 — Delete the identity-bearing review/digests in this same
+            # transaction; do not retain a nonce bridge or persist the envelope.
+            db.session.execute(db.delete(BallotReview).where(
+                BallotReview.user_id == user_id, BallotReview.election_id == election_id))
+            db.session.commit()
+            return AcceptedParticipation(election_id)
         vote = Vote(user_id=user_id, election_id=election_id, candidate_id=verified.ranking[0])
         vote.preferences = [VotePreference(candidate_id=candidate, rank=rank)
                             for rank, candidate in enumerate(verified.ranking, 1)]
@@ -204,7 +291,7 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
         return vote
     except IntegrityError as error:
         db.session.rollback()
-        if _duplicate_vote_constraint(error):
+        if _duplicate_vote_constraint(error) or _duplicate_participation_constraint(error):
             raise AlreadyVoted() from error
         raise
     except OperationalError as error:

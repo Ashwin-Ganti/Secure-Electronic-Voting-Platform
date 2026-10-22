@@ -3,15 +3,25 @@ import hmac
 import json
 
 from sqlalchemy.orm import selectinload
+from sqlalchemy import inspect
 
 from ..extensions import db
-from ..models import BallotIntegrity, Candidate, Election, Vote
+from ..models import Ballot, BallotEvidence, BallotIntegrity, Candidate, Election, Vote
 from . import ballot_integrity as integrity
 
 
 class StoredBallotIntegrityError(ValueError):
     def __init__(self):
         super().__init__('Results are unavailable because ballot verification failed.')
+
+
+def identity_separated_schema_exists():
+    """Allow unchanged legacy stores; a partially installed target fails closed."""
+    expected = {'ballot', 'ballot_preference', 'ballot_evidence', 'voter_participation'}
+    present = expected & set(inspect(db.session.connection()).get_table_names())
+    if present and present != expected:
+        raise StoredBallotIntegrityError()
+    return bool(present)
 
 
 def verify_stored_ballot(vote, evidence, candidates):
@@ -50,6 +60,13 @@ def load_verified_election_ballots(election_id):
     """
     db.session.execute(db.update(Election).where(Election.id == election_id)
                        .values(status=Election.status).execution_options(synchronize_session=False))
+    # SEC-06 transitional boundary: legacy readers must never report an empty or
+    # partial tally while the separated store contains accepted ballot content.
+    if identity_separated_schema_exists() and (
+            db.session.scalar(db.select(Ballot.id).where(Ballot.election_id == election_id).limit(1))
+            is not None or db.session.scalar(db.select(BallotEvidence.ballot_id).where(
+                BallotEvidence.election_id == election_id).limit(1)) is not None):
+        raise StoredBallotIntegrityError()
     candidates = db.session.scalars(db.select(Candidate).where(
         Candidate.election_id == election_id).order_by(Candidate.display_order, Candidate.id)
         .execution_options(populate_existing=True)).all()
@@ -75,3 +92,60 @@ def load_verified_election_ballots(election_id):
             raise StoredBallotIntegrityError()
         ballots.append(verify_stored_ballot(vote, by_vote.get(vote.id), snapshot))
     return candidates, ballots
+
+
+def verify_identity_separated_ballot(ballot, evidence, candidates):
+    """SEC-06 reconstruct content only; no participation/account query is needed."""
+    try:
+        if (evidence is None or evidence.ballot_id != ballot.id
+                or evidence.election_id != ballot.election_id):
+            raise integrity.BallotIntegrityError()
+        expected = [candidate['id'] for candidate in candidates]
+        preferences = ballot.preferences
+        ranking = [preference.candidate_id for preference in preferences]
+        if ([preference.rank for preference in preferences] != list(range(1, len(expected) + 1))
+                or len(ranking) != len(expected) or len(set(ranking)) != len(ranking)
+                or set(ranking) != set(expected)):
+            raise integrity.BallotIntegrityError()
+        digest = integrity.candidate_set_digest(ballot.election_id, candidates)
+        if not isinstance(evidence.candidate_set_digest, str) or not hmac.compare_digest(
+                digest, evidence.candidate_set_digest):
+            raise integrity.BallotIntegrityError()
+        fields = dict(ballot_id=ballot.id, election_id=ballot.election_id,
+                      first_choice_id=ballot.candidate_id, ranking=ranking, candidate_set_digest=digest)
+        return list(integrity.verify_identity_separated_storage(
+            fields, version=evidence.version, key_id=evidence.key_id, tag=evidence.tag))
+    except (integrity.BallotIntegrityError, TypeError, ValueError, KeyError):
+        raise StoredBallotIntegrityError() from None
+
+
+def load_verified_identity_separated_ballots(election_id):
+    """Read one locked snapshot of ballot-domain rows; callers release transaction.
+
+    Orphan/moved evidence is included, so a changed election ID cannot make a
+    ballot silently disappear. Results contain rankings, never identity mappings.
+    """
+    db.session.execute(db.update(Election).where(Election.id == election_id)
+                       .values(status=Election.status).execution_options(synchronize_session=False))
+    candidates = db.session.scalars(db.select(Candidate).where(
+        Candidate.election_id == election_id).order_by(Candidate.display_order, Candidate.id)
+        .execution_options(populate_existing=True)).all()
+    ballots = db.session.scalars(db.select(Ballot).outerjoin(
+        BallotEvidence, BallotEvidence.ballot_id == Ballot.id).where(db.or_(
+            Ballot.election_id == election_id, BallotEvidence.election_id == election_id))
+        .options(selectinload(Ballot.preferences)).order_by(Ballot.id)
+        .execution_options(populate_existing=True)).all()
+    evidence = db.session.scalars(db.select(BallotEvidence).outerjoin(
+        Ballot, Ballot.id == BallotEvidence.ballot_id).where(db.or_(
+            BallotEvidence.election_id == election_id, Ballot.election_id == election_id))
+        .execution_options(populate_existing=True)).all()
+    by_ballot = {row.ballot_id: row for row in evidence}
+    if set(by_ballot) != {ballot.id for ballot in ballots}:
+        raise StoredBallotIntegrityError()
+    snapshot = [candidate.integrity_data() for candidate in candidates]
+    rankings = []
+    for ballot in ballots:
+        if ballot.election_id != election_id:
+            raise StoredBallotIntegrityError()
+        rankings.append(verify_identity_separated_ballot(ballot, by_ballot.get(ballot.id), snapshot))
+    return candidates, rankings
