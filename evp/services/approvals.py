@@ -10,12 +10,22 @@ Every step is written to the SEC12 audit log.
 from datetime import datetime, timezone
 
 from ..extensions import db
-from ..models import ApprovalRequest
+from ..models import ApprovalRequest, User
+from ..security.permissions import Permission, role_has_permission
 from . import audit
 
 
 class ApprovalError(ValueError):
     pass
+
+
+def _require_permission(user, permission):
+    # Internal callers supply an actor, but only its stored identity grants rights.
+    user_id = user.id if user is not None else None
+    user = db.session.get(User, user_id, populate_existing=True) if user_id is not None else None
+    if user is None or not role_has_permission(user.role, permission):
+        raise ApprovalError("Only an authorised administrator can manage status approvals.")
+    return user
 
 
 def pending_request(election):
@@ -25,6 +35,7 @@ def pending_request(election):
 
 def request_status_change(election, new_status, user):
     """Create a pending request. The election itself is not changed."""
+    user = _require_permission(user, Permission.ADMIN_STATUS_REQUEST)
     if new_status == election.status:
         raise ApprovalError(f"The election is already {new_status}.")
     if pending_request(election) is not None:
@@ -52,6 +63,7 @@ def _decide(request, user, state):
 
 def approve(request, user):
     """Apply the change. Only a different administrator may approve."""
+    user = _require_permission(user, Permission.ADMIN_APPROVAL_DECIDE)
     _check_pending(request)
     if request.requested_by == user.id:
         audit.record("approval.approve", "denied", actor=user, target_type="election",
@@ -78,6 +90,7 @@ def approve(request, user):
 
 def reject(request, user):
     """Another administrator turns the request down. The election is not changed."""
+    user = _require_permission(user, Permission.ADMIN_APPROVAL_DECIDE)
     _check_pending(request)
     if request.requested_by == user.id:
         raise ApprovalError("Use cancel for your own request.")
@@ -89,6 +102,7 @@ def reject(request, user):
 
 def cancel(request, user):
     """The requester withdraws their own request."""
+    user = _require_permission(user, Permission.ADMIN_APPROVAL_DECIDE)
     _check_pending(request)
     if request.requested_by != user.id:
         raise ApprovalError("Only the administrator who made the request can cancel it.")
