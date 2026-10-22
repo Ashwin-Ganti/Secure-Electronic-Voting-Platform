@@ -5,14 +5,15 @@ must be separated from stored choices so a stored ballot does not directly
 identify its voter. Selected Part Two solution: separate identity/participation
 from ballot content using a single-use voting authorization.
 
-## Scope through checkpoint 4 and deployment state
+## Implementation and deployment state
 
-Checkpoint 1 added target models and a read-only migration preflight. Checkpoint
-2 added authenticated identity-separated persistence and stored verification.
-Checkpoint 3 makes this the production HTTP preparation/acceptance path, integrates
-participation-based dashboard/confirmation, and connects verified results and
-publication to the separated ballot domain. No persistent migration is executed;
-existing identifiable ballots have not become private.
+The implementation adds target models, a read-only migration preflight,
+authenticated identity-separated persistence and stored verification. The HTTP
+preparation/acceptance path, participation-based dashboard/confirmation, verified
+results and publication use these services. An explicit offline migration has
+been rehearsed on generated history and an isolated copy of existing project
+data. No real persistent store has been migrated; its old identified history
+has not become private. See [operations and recovery](docs/SEC06-operations.md).
 
 `prepare_identity_separated_ballot` and `accept_identity_separated_ballot` in
 `services/ballot_submission.py` reuse the existing SEC08 envelope/review checks,
@@ -46,9 +47,9 @@ new HTTP submission fails closed. A partial target schema also fails closed.
 
 Normal `create_all()` can add empty target tables; it does not transform old
 records. There is no automatic SEC-06 migration at startup, seeding or init-db.
-Checkpoint 4 adds the explicit offline migration service and tests it only on
-isolated fixtures/copies. Final operational instructions and verification remain
-in checkpoint 5. No approval has been requested for a real persistent cutover.
+Migration has been exercised only on isolated fixtures/copies. Final
+local/Docker and clean-install/copy verification is recorded below. No approval
+has been requested or granted for a real persistent cutover.
 
 ## Inspected baseline
 
@@ -66,15 +67,15 @@ participation with choices and has unique `(user_id, election_id)`. `BallotRevie
 is the expiring, session-bound single-use review claim; it cannot replace the
 permanent participation ledger because review supersession/expiry must not
 restore a consumed opportunity. The target participation table replaces Vote's
-participation role at cutover; there will be one authoritative ledger, not two
-competing acceptance paths.
+participation role at cutover; the new workflow uses one authoritative ledger, with historical checks only
+until reviewed cutover.
 
-## Current identity links and affected paths
+## Previous identity links and implemented changes
 
-| Location | Current coupling | Planned change in subsequent checkpoints |
+| Location | Previous coupling | Implemented behavior / compatibility |
 | --- | --- | --- |
-| `models.User.votes`, `Vote.user` | Account directly resolves choices | Remove legacy relationship at approved cutover |
-| `Vote` | Voter, election, first choice, integer ID and precise timestamp | Participation keys in identity domain; content under independent random ballot ID |
+| `models.User.votes`, `Vote.user` | Account directly resolves choices | Legacy ORM shells retained for history; rows empty/write-blocked after cutover. New Ballot has no identity relationship. |
+| `Vote` | Voter, election, first choice, integer ID and precise timestamp | Retired on approved cutover; participation keys in identity domain and content under independent random ballot ID |
 | `VotePreference` | Rankings link to an identified Vote | Rankings refer only to new Ballot |
 | `BallotIntegrity` | User, vote ID, nonce digest, acceptance time and signed JSON containing voter ID/ranking | New structured evidence without identity, authorization IDs or legacy JSON |
 | `BallotReview` | User/election, session binding, nonce/payload digests, expiry and consumed flag | Reuse authoritative single-use check; remove consumed review metadata at acceptance/cutover, with no ballot reference |
@@ -96,9 +97,11 @@ Read-only persistent inspection at checkpoint 1 found one application database:
 voter/election groups or missing voter/election/candidate references. This was
 a structural/count inspection, not a claim that its MAC was verified. The
 registry database has no ballot tables; no local `instance/evp.sqlite` was found.
-No persistent database was modified or reset.
+No persistent database was modified or reset. Checkpoint 5 subsequently verified
+its stored evidence and migration only on a temporary backup; see the final
+verification record. The original one-vote dataset remains intact.
 
-## Target schema
+## Separated schema
 
 All target tables use the existing application SQLite database. The registry
 bind remains separate. One database permits one atomic SQLite acceptance
@@ -110,6 +113,7 @@ transaction; two independent database commits would not provide that guarantee.
 | `ballot` | Random 256-bit hex `id`, `election_id`, first-choice `candidate_id` | Content domain. Independent primary key; no voter/account/card/session/participation/authorization ID or timestamp. |
 | `ballot_preference` | `ballot_id`, `rank`, `candidate_id` | Content domain. Composite primary key `(ballot_id, rank)`, unique `(ballot_id, candidate_id)`, positive rank. |
 | `ballot_evidence` | `ballot_id`, `election_id`, `candidate_set_digest`, `version`, `key_id`, `tag` | Content domain. Evidence reconstructed from actual target rows; no opaque legacy payload, nonce digest or acceptance time. |
+| `ballot_storage_version` | Singleton `id=1`, `version=1` | Global cutover metadata; no identity, ballot or timestamp references. Absent/empty before explicit cutover. |
 
 Ballot-domain foreign keys refer only to ballot, election and candidate tables.
 There is no user-to-ballot relationship, participation FK or token bridge. The
@@ -141,7 +145,7 @@ Candidate membership/full ranking checks remain in the authoritative service.
 SQLite still serializes writers; lock exhaustion must fail safely and permit
 an appropriate fresh retry. No multi-database atomicity is assumed.
 
-## Checkpoint 2 atomic acceptance and stored authentication
+## Atomic acceptance and stored authentication
 
 1. Obtain the existing SQLite election write lock before authoritative reads.
 2. Refresh the stored user/election, require voter role and an open election,
@@ -217,7 +221,7 @@ for unsigned/incomplete preferential history must not become a raw-count fallbac
 `migrate_verified_legacy_ballots(engine)` now implements the cutover. The engine
 argument is mandatory; the service is never called by startup, seeding, routes
 or normal init-db. Only disposable test stores/copies have been migrated. There
-is no CLI migration command at checkpoint 4.
+is no CLI migration command; operators use the explicit reviewed maintenance API.
 
 The service acquires `BEGIN IMMEDIATE` before preflight, verifies signed source
 rankings under the original SEC08 keys and rejects unsigned/incomplete history.
@@ -285,7 +289,7 @@ stopped and a version-compatible deployment, never an automatic downgrade.
 
 `tests/test_sec06_schema.py` checks exact target column allowlists/FKs, absence
 of identity relationships, random ID format, real uniqueness/rank constraints,
-per-election participation and unchanged legacy acceptance at this checkpoint.
+per-election participation and explicit historical-format compatibility fixtures.
 `tests/test_sec06_migration_preflight.py` uses generated votes and a SQLite backup
 into a temporary file; it checks aggregate counts, byte-identical snapshots,
 read-only statements, signed history verification, unsigned/legacy classification
@@ -317,10 +321,9 @@ commit, with rollback and successful retry. The source copy remains unchanged.
 `tests/test_sec06_privacy.py` checks persisted domains, responses and logs for
 receipt/authorization bridges and rejects inconsistent cutover state.
 
-These results are not proof of executed migration or final AC1–AC12 completion.
-Final traceability, operational documentation and local/Docker verification
-remain in checkpoint 5. The new MAC
-preserves the existing stored-integrity boundary; it adds no blind credentials,
+These tests demonstrate logical separation in new/migrated fixture stores;
+they do not establish historical unlinkability in the untouched project data.
+The new MAC preserves the existing stored-integrity boundary; it adds no blind credentials,
 voter receipts or broader SEC-09 protocol.
 
 This is logical separation in one database, not cryptographic anonymity or
@@ -332,3 +335,86 @@ backups and database internals may permit indirect correlation. Removing precise
 target timestamps reduces an avoidable linkage; it does not implement all of
 SEC-07 or promise traffic-analysis resistance. Broader SEC-09 credentials,
 SEC-18 receipts, mixnets and end-to-end verifiability remain outside SEC-06.
+
+## AC1–AC12 traceability
+
+The original AC1–AC4 remain authoritative. Claims below apply to the separated
+ballot domain and reviewed migrations on isolated stores. Real historical Vote
+records remain identified until an explicitly approved cutover. Test references
+are executable scenarios, not proof of cryptographic anonymity.
+
+| Criterion | Implementation | Evidence |
+| --- | --- | --- |
+| AC1: no voter identifier in stored ballots | Ballot, preferences and evidence have exact identity-free field/FK allowlists; legacy payloads are not copied | [Schema](tests/test_sec06_schema.py), [stored-field/MAC](tests/test_sec06_integrity.py), [privacy](tests/test_sec06_privacy.py) |
+| AC2: determine voter participation | Composite user/election ledger; historical identity-only projection before migration | [Acceptance](tests/test_sec06_acceptance.py), [dashboard/ownership](tests/test_sec06_integration.py), [migration](tests/test_sec06_migration.py) |
+| AC3: ballot-only query exposes no voter mapping | Content contains only independent ballot ID, election, choices and integrity metadata; no identity relationship | [Schema query/relationships](tests/test_sec06_schema.py), [SQL observation](tests/test_sec06_acceptance.py), [persisted domains](tests/test_sec06_privacy.py) |
+| AC4: counting works after separation | Same verified-ranking/counting algorithm; no user/participation joins; admin and SEC17 share verification gate | [Independent counting/release](tests/test_sec06_integration.py), [saved draws/multi-election totals](tests/test_sec06_migration.py), [preferential regressions](tests/test_preferential.py) |
+| AC5: no persistent ballot-to-participation FK/token bridge | No shared ID, nonce, acceptance time or legacy payload; consumed review deleted in the acceptance transaction; return contains election ID only | [Exact schema/FKs](tests/test_sec06_schema.py), [service response/cleanup](tests/test_sec06_acceptance.py), [response/log privacy](tests/test_sec06_privacy.py) |
+| AC6: duplicate submissions cannot create two ballots | Unique participation key, SQLite authoritative lock, existing signed review and current eligibility checks | [Service races/replays](tests/test_sec06_acceptance.py), [HTTP races](tests/test_sec02_security.py), [post-cutover races](tests/test_sec06_migration.py) |
+| AC7: failure consistency | One transaction claims review, writes both domains and cleans review; every error rolls back; migration also has one commit | [Acceptance failure injection](tests/test_sec06_acceptance.py), [migration write/DDL/retirement/signing/commit failures](tests/test_sec06_migration.py) |
+| AC8: SEC-01 preserved | Current card/profile, age/citizenship, registry decision and per-election application approval required at display, review and acceptance | [SEC-01 route/security tests](tests/test_eligibility_security.py), [revocation](tests/test_sec06_acceptance.py), [SEC08/SEC01 integration](tests/test_sec08_foundation_integration.py) |
+| AC9: status/confirmation independent of personal ballot | Dashboard/ownership read ledger; confirmation verifies election content without a voter-to-choice lookup or receipt | [Dashboard SQL/confirmation ownership](tests/test_sec06_integration.py), [migrated HTTP workflow](tests/test_sec06_migration.py) |
+| AC10: historical votes and participation preserved | Verify source; compare exact pairs/ranking multisets/tallies; preserve saved draws and release state; retire old identified rows and reviews only at commit | [Read-only preflight](tests/test_sec06_migration_preflight.py), [copied history/multiple elections/restart/rollback](tests/test_sec06_migration.py); real project-copy rehearsal below |
+| AC11: no new identity-to-choice log link | No ballot IDs, ranks, envelopes or tags in identity/audit/response records; existing audit chain remains unchanged | [Privacy/replay logs](tests/test_sec06_privacy.py), [HTTP audit](tests/test_sec06_integration.py), [audit regressions](tests/test_audit_events.py), [sanitized tamper incidents](tests/test_security_incidents.py) |
+| AC12: relevant functionality preserved | SEC-01/02/05, existing voter/admin roles, MFA/password/CSRF, SEC08/10/12/13/14/17, preferential counting and publication regressions | Full local/Docker suites below; [session tests](tests/test_session_security.py), [MFA tests](tests/test_mfa_login.py), [transport workflows](tests/test_transport_workflows.py). SEC-04 central RBAC is absent, so no SEC-04 completion claim. |
+
+## Manual verification on disposable data
+
+1. Initialize both isolated stores, configure independent test integrity keys and
+   complete the existing MFA/password flow. Provision eligibility only for the
+   selected synthetic voter/election; keep an ineligible/unmapped denial scenario.
+2. Review a full ranking: no accepted ballot/participation row yet. Confirm it:
+   one participation pair, one independent ballot, complete preferences and one
+   proof appear; the corresponding review disappears. Ballot data has no voter,
+   card, session, nonce or participation reference and no precise timestamp.
+3. Dashboard/confirmation show participation without a personal ranking or
+   independent ballot ID. Another voter cannot claim confirmation by sending a
+   user ID. Duplicate/replayed confirmation returns 409 and keeps one ballot.
+4. Use two eligible voters and another explicitly authorized election; compare
+   totals/first choices. Revoke permission after review and confirm denial.
+5. Close through the existing two-admin SEC13 workflow and publish through SEC17.
+   Admin/public results must verify. On a disposable copy only, alter a valid hex
+   proof tag or delete a ranking/proof: results and post-vote pages must fail
+   without partial totals or sensitive audit details. Restore known-good data.
+6. Rehearse the migration using [the operations guide](docs/SEC06-operations.md).
+   Verify old/new exact rankings, participation and tallies, pending-review
+   invalidation, fresh eligibility checks, restart and legacy-writer rejection.
+   Never use a reset or manual data deletion to hide a failed comparison.
+
+## Final verification record
+
+Verification date: 2026-10-23 (Australia/Melbourne). Runtime/test code was frozen
+at checkpoint 4 (`a70200e`); checkpoint 5 changes documentation only.
+
+- **Local:** Python 3.13.5, existing temporary test environment, temporary
+  OpenSSL 3.5.4 for TLS CLI compatibility: **1,161 passed, 21 skipped, 1 warning**
+  in 280.32 seconds. The warning is the existing SQLAlchemy reserved `metadata`
+  attribute warning. The original macOS LibreSSL limitation was resolved for
+  verification without changing system software or project dependencies.
+- **Docker:** rebuilt `development` image, Python 3.14.8,
+  `docker compose run --rm web python -m pytest -q`: **1,159 passed, 23 skipped,
+  1 existing warning** in 374.61 seconds. Docker has no Docker Compose CLI for
+  nested configuration probes, accounting for two additional skips compared
+  with the host. Opt-in live gateway/container tests were not enabled.
+- **Dedicated SEC-06 coverage:** 147 collected cases across schema, read-only
+  preflight, acceptance, integrity, HTTP integration, migration and privacy files.
+- **Clean installation:** actual `init-db` and `seed-demo` commands against two
+  temporary SQLite files; empty target/legacy ballot stores, explicit empty
+  cutover marker and `verify-ballots` all passed. No demo votes were invented.
+- **Existing project data rehearsal:** the application and registry stores were
+  copied read-only using SQLite backup into a private temporary directory. The
+  copy's **1 historical ballot and 1 participation pair** passed source-MAC
+  preflight, migration, exact internal comparisons and post-cutover CLI
+  verification. Temporary copies were removed; source files were not transformed.
+- **Generated history:** full tests additionally cover multiple elections and
+  voters, saved tie draws/publication, future ballots, concurrency and failures.
+- **Persistent-data check:** SHA-256 checksums for both original Docker SQLite
+  files were identical before and after local/Docker tests and rehearsals. No
+  local `instance/evp.sqlite` was created. Docker port 5056, host mounts, startup
+  behavior and dependencies remain unchanged.
+
+Both suites skip 21 opt-in SEC10 gateway/live-container cases. Docker also
+skips two Compose configuration checks because the container has no Docker CLI.
+A skip is not evidence of a live HTTPS deployment. No SEC-04 branch was merged. Real persistent migration,
+physical cleanup and backup-retention decisions remain unapproved maintenance
+work, not actions performed by these verification runs.
