@@ -13,5 +13,10 @@ services:
         "ballot_rate":"${EVP_BALLOT_RATE:-5r/s}","ballot_burst":"${EVP_BALLOT_BURST:-10}"}
   proxy:
     ports: !reset []
+  # SEC-20 — Keep all backup reads inside this disposable load project.
+  backup:
+    volumes: !override
+      - sec19_load_data:/app/instance:ro
+      - backup_data:/app/backups
 volumes:
   sec19_load_data:

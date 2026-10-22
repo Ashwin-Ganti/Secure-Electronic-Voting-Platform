@@ -229,3 +229,47 @@ def list_recovery_sets():
     except OSError:
         raise RecoveryError("Recovery storage cannot be listed.") from None
     return entries
+
+
+def positive_backup_setting(name):
+    """SEC-20 — Strict positive integers, from Flask config or environment."""
+    value = current_app.config[name]
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value):
+        value = int(value)
+    if type(value) is not int or not 1 <= value <= 2_147_483_647:
+        raise RecoveryError(f"{name} must be a positive integer.")
+    return value
+
+
+def prune_recovery_sets(protected_id):
+    """SEC-20 — Prune verified old sets only, after a successful new backup.
+
+    The worker is the sole automatic pruner. Never remove invalid/incomplete or
+    unrelated artifacts: those require explicit operator review. A failed new
+    backup never reaches retention, preserving the previous recovery points.
+    """
+    count = positive_backup_setting("BACKUP_RETENTION_COUNT")
+    verify_recovery_set(protected_id)  # Fail closed before deleting anything.
+    candidates = []
+    for entry in list_recovery_sets():
+        if entry["status"] == "verified":
+            candidates.append(entry)
+    candidates.sort(key=lambda entry: (entry["created_at"], entry["recovery_id"]), reverse=True)
+    keep = {entry["recovery_id"] for entry in candidates[:count]} | {protected_id}
+    removed = []
+    for entry in candidates:
+        identifier = entry["recovery_id"]
+        if identifier in keep:
+            continue
+        # Reverify immediately before pruning; a changed/invalid set is not an
+        # eligible deletion target. No symlinks or in-progress sets are followed.
+        try:
+            verify_recovery_set(identifier)
+        except RecoveryError:
+            continue
+        try:
+            shutil.rmtree(backup_directory() / identifier)
+        except OSError:
+            raise RecoveryError("Backup retention failed; retained recovery points were not removed.") from None
+        removed.append(identifier)
+    return removed

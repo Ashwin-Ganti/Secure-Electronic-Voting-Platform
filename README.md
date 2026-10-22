@@ -142,7 +142,7 @@ No Bootstrap JavaScript is needed.
 ├── .gitignore
 ├── .env.example               # Configuration example; no secret included
 ├── Dockerfile                 # Python runtime and development test target
-├── compose.yaml               # One web service + host-visible SQLite data
+├── compose.yaml               # Web, Nginx, backup worker and persistent data
 ├── .dockerignore
 ├── requirements.txt
 ├── requirements-dev.txt
@@ -254,8 +254,12 @@ For this election, `demo-voter1` is eligible, `demo-voter2` is ineligible, and
 
 ### How the Docker option works
 
-Two services run locally: Nginx publishes port 5056 and forwards requests to
-internal Gunicorn workers in `web`. The application uses `python:3.14-slim`,
+Three services run locally: Nginx publishes port 5056 and forwards requests to
+internal Gunicorn workers in `web`; the SEC-20 `backup` service periodically
+creates verified recovery sets in a separate named volume. Its default interval
+is 300 seconds, retaining the newest 10 verified sets after a successful backup.
+See [SEC-20 recovery](docs/sec20/README.md) for commands and limitations.
+The application uses `python:3.14-slim`,
 matching the tested Python minor version. Runtime dependencies come from
 `requirements.txt`; the development target also installs test dependencies and
 OpenSSL for the existing TLS tests. The separate SEC10 secured target remains
@@ -320,6 +324,10 @@ docker compose down
 ```
 
 Containers are removed; both host SQLite files under `instance/docker/` are preserved.
+SEC-20 recovery sets in the separate `backup_data` named volume are also preserved.
+**`docker compose down -v` removes that backup volume**, while still preserving
+the host live databases. See [SEC-20 recovery](docs/sec20/README.md) for automatic
+backups, retention, manual verification and the current checkpoint limitations.
 
 ### Start again
 
