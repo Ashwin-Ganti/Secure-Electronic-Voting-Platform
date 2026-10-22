@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+{% block title %}Manage voters · EVP{% endblock %}
+{% block content %}
+<h1>Manage voters</h1>
+<p>Verify synthetic card links and review voting eligibility for each election.</p>
+<div class="table-responsive"><table class="table">
+<thead><tr><th>Voter account</th><th>Linked card</th><th>Actions</th></tr></thead><tbody>
+{% for voter in voters %}
+<tr><td>{{ voter.username }}</td><td>{{ voter.registry_link.elector_reference if voter.registry_link else 'Not linked' }}</td>
+<td><a href="{{ url_for('admin.voter_detail', user_id=voter.id) }}">Review voter</a></td></tr>
+{% else %}<tr><td colspan="3">No voter accounts yet.</td></tr>{% endfor %}
+</tbody></table></div>
+<a href="{{ url_for('admin.dashboard') }}">Back to dashboard</a>
+{% endblock %}

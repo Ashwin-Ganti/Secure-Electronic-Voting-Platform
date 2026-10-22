@@ -114,15 +114,16 @@ def test_replay_is_not_accepted_twice(app, client, reviewed):
         assert db.session.scalar(db.select(db.func.count(BallotIntegrity.vote_id))) == 1
 
 
-def test_cross_voter_or_new_session_rejected(app, client, login, reviewed):
-    login('demo-voter2', 'DEMO-ONLY-voter2')
+def test_cross_voter_or_new_session_rejected(app, client, login, reviewed, grant_eligibility):
+    grant_eligibility('demo-voter2')
+    login('demo-voter2', 'TEST-ONLY-long-voter2-pass')
     assert client.post(URL + '/confirm', data=reviewed).status_code == 400
     login()
     assert client.post(URL + '/confirm', data=reviewed).status_code == 400
     assert_unaccepted(app)
 
 
-def test_cross_election_rejected(app, client, reviewed):
+def test_cross_election_rejected(app, client, reviewed, grant_eligibility):
     with app.app_context():
         other = Election(title='Other', created_by=1, status='open')
         db.session.add(other)
@@ -130,6 +131,8 @@ def test_cross_election_rejected(app, client, reviewed):
         db.session.add(Candidate(name='Other candidate', election=other))
         db.session.commit()
         other_id = other.id
+    # SEC-01 permission must pass so this specifically exercises SEC08 context binding.
+    grant_eligibility('demo-voter1', other_id)
     assert client.post(f'/voter/elections/{other_id}/confirm', data=reviewed).status_code == 400
     assert_unaccepted(app)
 
@@ -268,7 +271,8 @@ def test_acceptance_survives_app_restart_with_same_key(app, client, reviewed):
     restarted = create_app({'TESTING': True, 'SECRET_KEY': 'test-only-secret',
         'BALLOT_INTEGRITY_KEY': '11' * 32, 'BALLOT_INTEGRITY_KEY_ID': 'v1',
         'BALLOT_INTEGRITY_VERIFICATION_KEYS': None,
-        'SQLALCHEMY_DATABASE_URI': app.config['SQLALCHEMY_DATABASE_URI']})
+        'SQLALCHEMY_DATABASE_URI': app.config['SQLALCHEMY_DATABASE_URI'],
+        'SQLALCHEMY_BINDS': app.config['SQLALCHEMY_BINDS']})
     with restarted.app_context():
         vote = db.session.scalar(db.select(Vote))
         evidence = db.session.get(BallotIntegrity, vote.id)
@@ -282,7 +286,7 @@ def test_acceptance_survives_app_restart_with_same_key(app, client, reviewed):
         db.engine.dispose()
 
 
-def test_additive_initialization_preserves_unsigned_data_but_prevents_mixing(app, client, login):
+def test_additive_initialization_preserves_unsigned_data_but_prevents_mixing(app, client, login, grant_eligibility):
     with app.app_context():
         voter = db.session.scalar(db.select(User).where(User.username == 'demo-voter1'))
         vote = Vote(user_id=voter.id, election_id=1, candidate_id=1)
@@ -292,7 +296,8 @@ def test_additive_initialization_preserves_unsigned_data_but_prevents_mixing(app
         BallotIntegrity.__table__.drop(db.engine)
         BallotReview.__table__.drop(db.engine)
     assert app.test_cli_runner().invoke(args=['init-db']).exit_code == 0
-    login('demo-voter2', 'DEMO-ONLY-voter2')
+    grant_eligibility('demo-voter2')
+    login('demo-voter2', 'TEST-ONLY-long-voter2-pass')
     response = client.post(URL, data=RANKS)
     assert b'unsigned ballots' in response.data
     with app.app_context():
@@ -304,7 +309,7 @@ def test_additive_initialization_preserves_unsigned_data_but_prevents_mixing(app
 def test_confirm_enforces_authentication_and_role(app, client, login, reviewed):
     client.post('/logout')
     assert client.post(URL + '/confirm', data=reviewed).status_code == 302
-    login('demo-admin', 'DEMO-ONLY-admin')
+    login('demo-admin', 'TEST-ONLY-long-admin-pass')
     assert client.post(URL + '/confirm', data=reviewed).status_code == 403
     assert_unaccepted(app)
 

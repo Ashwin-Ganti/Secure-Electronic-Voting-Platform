@@ -14,10 +14,11 @@ RANKS = {'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}
 
 
 @pytest.fixture
-def first_vote(app, client, login):
+def first_vote(app, client, login, grant_eligibility):
     login()
     assert post_ballot(client, URL, data=RANKS).status_code == 302
-    login('demo-voter2', 'DEMO-ONLY-voter2')
+    grant_eligibility('demo-voter2')
+    login('demo-voter2', 'TEST-ONLY-long-voter2-pass')
     with app.app_context():
         return db.session.scalar(db.select(User.id).where(User.username == 'demo-voter2'))
 

@@ -51,7 +51,7 @@ def test_metadata_change_after_acceptance_blocks_all_results(app, client, login,
         db.session.get(Election, 1).status = status
         db.session.commit()
         change_metadata(kind)
-    login('demo-admin', 'DEMO-ONLY-admin')
+    login('demo-admin', 'TEST-ONLY-long-admin-pass')
     response = client.get('/admin/elections/1/results')
     assert response.status_code == 409
     assert b'ballot verification failed' in response.data
@@ -124,7 +124,7 @@ def test_genuine_v1_review_rejected(app, client, login):
         assert db.session.scalar(db.select(Vote)) is None
 
 
-def test_v1_evidence_blocks_tally_and_new_submissions_without_rewriting_data(app, client, login):
+def test_v1_evidence_blocks_tally_and_new_submissions_without_rewriting_data(app, client, login, grant_eligibility):
     login()
     post_ballot(client, URL, data=RANKS)
     with app.app_context():
@@ -134,10 +134,11 @@ def test_v1_evidence_blocks_tally_and_new_submissions_without_rewriting_data(app
         evidence.candidate_set_digest = data['candidate_set_digest']
         evidence.payload, evidence.tag = old['payload'], old['tag']
         db.session.commit()
-    login('demo-voter2', 'DEMO-ONLY-voter2')
+    grant_eligibility('demo-voter2')
+    login('demo-voter2', 'TEST-ONLY-long-voter2-pass')
     response = client.post(URL, data=RANKS)
     assert b'older ballot evidence' in response.data
-    login('demo-admin', 'DEMO-ONLY-admin')
+    login('demo-admin', 'TEST-ONLY-long-admin-pass')
     response = client.get('/admin/elections/1/results')
     assert response.status_code == 409
     assert b'Total votes recorded' not in response.data
@@ -171,7 +172,7 @@ def test_unchanged_metadata_remains_verifiable_across_reads(app, client, login):
         digest = current_candidate_digest(1)
         evidence = db.session.scalar(db.select(BallotIntegrity))
         assert evidence.version == 2 and evidence.candidate_set_digest == digest
-    login('demo-admin', 'DEMO-ONLY-admin')
+    login('demo-admin', 'TEST-ONLY-long-admin-pass')
     for _ in range(2):
         assert client.get('/admin/elections/1/results').status_code == 200
 
@@ -180,7 +181,7 @@ def test_result_render_uses_verified_labels_without_post_commit_orm_reads(app, c
     from evp.services import audit
     login()
     post_ballot(client, URL, data=RANKS)
-    login('demo-admin', 'DEMO-ONLY-admin')
+    login('demo-admin', 'TEST-ONLY-long-admin-pass')
     record = audit.record
 
     def change_after_verified_commit(action, *args, **kwargs):

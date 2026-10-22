@@ -19,7 +19,7 @@ def accepted(app, login):
         voter = db.session.scalar(db.select(User).where(User.username == 'demo-voter1'))
         vote = cast_vote(voter, db.session.get(Election, 1), [1, 2, 3])
         vote_id = vote.id
-    login('demo-admin', 'DEMO-ONLY-admin')
+    login('demo-admin', 'TEST-ONLY-long-admin-pass')
     return vote_id
 
 
@@ -132,9 +132,10 @@ def test_candidate_membership_change_blocks_tally(app, client, accepted):
     assert_blocked(client.get(RESULTS))
 
 
-def test_evidence_copy_cannot_authenticate_another_ballot(app, client, accepted):
+def test_evidence_copy_cannot_authenticate_another_ballot(app, client, accepted, grant_eligibility):
     with app.app_context():
         voter = db.session.scalar(db.select(User).where(User.username == 'demo-voter2'))
+        grant_eligibility(voter.username)
         other = cast_vote(voter, db.session.get(Election, 1), [2, 1, 3])
         source = db.session.get(BallotIntegrity, accepted)
         destination = db.session.get(BallotIntegrity, other.id)
@@ -164,18 +165,19 @@ def test_failure_event_write_failure_never_publishes_results(app, client, accept
     assert b'should not appear' not in response.data
 
 
-def test_tamper_blocks_draw_even_when_clean_ballots_would_require_one(app, client, login):
+def test_tamper_blocks_draw_even_when_clean_ballots_would_require_one(app, client, login, grant_eligibility):
     with app.app_context():
         election = db.session.get(Election, 1)
         for index, ranking in enumerate([[1, 2, 3], [2, 3, 1], [3, 1, 2]]):
             voter = User(username=f'closed-tie-{index}', role='voter', password_hash='unused')
             db.session.add(voter)
             db.session.flush()
+            grant_eligibility(voter.username, election.id)
             vote = cast_vote(voter, election, ranking)
         election.status = 'closed'
         db.session.commit()
         mutate('tag', vote.id)
-    login('demo-admin', 'DEMO-ONLY-admin')
+    login('demo-admin', 'TEST-ONLY-long-admin-pass')
     assert_blocked(client.get(RESULTS))
     with app.app_context():
         assert db.session.get(ElectionTieDraw, 1) is None

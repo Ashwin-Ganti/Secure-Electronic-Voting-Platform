@@ -74,4 +74,13 @@ endif %}
 {% endif %}
 {% endif %}
 <a href="{{ url_for('admin.manage_election', election_id=election.id) }}">Back to election</a>
+{# SEC17 — Offer publication only for closed, unpublished elections.
+   The server independently checks permission and election state. #}
+{% if not counting_error and election.status == 'closed' and not election.results_released %}
+<form method="post"
+      action="{{ url_for('admin.release_results', election_id=election.id) }}"
+      class="mt-3">
+  <button class="btn btn-success">Publish Results</button>
+</form>
+{% endif %}
 {% endblock %}

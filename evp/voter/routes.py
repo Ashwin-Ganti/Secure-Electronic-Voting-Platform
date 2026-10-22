@@ -6,27 +6,76 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from ..auth.routes import role_required
 from ..extensions import db
-from ..models import Election, Vote
+from ..models import Election, Vote, VoterRegistryLink
 from ..services import audit, ballot_integrity
 from ..services.ballot_submission import BallotConflict, ElectionIntegrityConflict, prepare_ballot
 from ..services.ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
 from ..services.voting import LEGACY_MESSAGE, cast_vote, existing_vote, has_legacy_votes
+from ..services.eligibility import EligibilityDenied, EligibilityStatus, check_eligibility
+from ..services.forms import protected_form
+from ..services.registry import RegistryValidationError, link_voter_card
+from ..services.voting import are_results_public, get_election_tally
 
 bp = Blueprint("voter", __name__, url_prefix="/voter")
+
+
+def _deny_ballot(election, decision):
+    # SEC-01 — A denial page exposes no candidates or ballot form. A registry
+    # outage is unavailable service (503), never an implicit eligibility grant.
+    status = 503 if decision.status is EligibilityStatus.REGISTRY_UNAVAILABLE else 403
+    return render_template("voter/eligibility_denied.html", election=election,
+                           message=decision.message), status
 
 
 @bp.get("/")
 @role_required("voter")
 def dashboard():
     elections = db.session.scalars(db.select(Election).where(Election.status == "open").order_by(Election.id.desc())).all()
+    # SEC17: Also fetch explicitly released elections so voters can view past results
+    released_elections = db.session.scalars(db.select(Election).where(Election.results_released == True).order_by(Election.id.desc())).all()
     voted_ids = set(db.session.scalars(db.select(Vote.election_id).where(Vote.user_id == g.user.id)).all())
-    return render_template("voter/dashboard.html", elections=elections, voted_ids=voted_ids)
+    return render_template("voter/dashboard.html", elections=elections, released_elections=released_elections, voted_ids=voted_ids)
+
+
+@bp.route("/card", methods=["GET", "POST"])
+@role_required("voter")
+@protected_form
+def card():
+    if request.method == "POST":
+        try:
+            # SEC-01 — Ownership comes from the authenticated session. Submitted
+            # user IDs, roles and eligibility claims cannot target another voter.
+            link_voter_card(g.user, g.user, request.form.get("elector_reference", ""),
+                            request.form.get("verification_code", ""))
+            db.session.commit()
+        except RegistryValidationError as error:
+            db.session.rollback()
+            flash(str(error), "danger")
+        except IntegrityError:
+            db.session.rollback()
+            flash("Card details could not be verified or the card is already linked.", "danger")
+        except SQLAlchemyError:
+            db.session.rollback()
+            abort(503, description="Card verification is unavailable. Please try again later.")
+        else:
+            flash("Card linked. Ask an administrator to approve you for each election.", "success")
+            return redirect(url_for("voter.card"))
+    link = db.session.get(VoterRegistryLink, g.user.id)
+    elections = db.session.scalars(db.select(Election).order_by(Election.id.desc())).all()
+    decisions = [(election, check_eligibility(g.user, election)) for election in elections]
+    return render_template("voter/card.html", link=link, decisions=decisions)
 
 
 @bp.route("/elections/<int:election_id>", methods=["GET", "POST"])
 @role_required("voter")
 def election_detail(election_id):
     election = db.get_or_404(Election, election_id)
+    # SEC-01 — Gate BOTH GET and POST before rendering candidates or processing
+    # submitted choices. Login alone, direct URLs, and form fields grant no access.
+    decision = check_eligibility(g.user, election)
+    if not decision.allowed:
+        return _deny_ballot(election, decision)
+
     if existing_vote(g.user.id, election.id) is not None:
         return _recorded_ballot_page(election)
     legacy = has_legacy_votes(election.id)
@@ -60,6 +109,9 @@ def election_detail(election_id):
         except SQLAlchemyError:
             db.session.rollback()
             return _failure_page("Your ballot was not accepted. Please try again later.", 503)
+        except EligibilityDenied as error:
+            # SEC-01 — A revoked grant must not fall back to rendering a ballot.
+            return _deny_ballot(election, error.decision)
         except ValueError as error:
             flash(str(error), "danger")
         else:
@@ -135,12 +187,18 @@ def ballot_too_large(error):
 @role_required("voter")
 def confirm_ballot(election_id):
     election = db.get_or_404(Election, election_id)
+    # SEC-01 — Confirmation is also a ballot submission endpoint, not an exemption.
+    decision = check_eligibility(g.user, election)
+    if not decision.allowed:
+        return _deny_ballot(election, decision)
     if set(request.form) != {"payload", "tag"} or any(
             len(request.form.getlist(key)) != 1 for key in request.form):
         return _rejected(election_id)
     try:
         cast_vote(g.user, election, payload=request.form["payload"], tag=request.form["tag"],
                   session_binding=session.get("ballot_binding"))
+    except EligibilityDenied as error:
+        return _deny_ballot(election, error.decision)
     except ElectionIntegrityConflict:
         return _rejected(election_id, election_blocked=True)
     except ballot_integrity.BallotIntegrityConfigurationError:
@@ -165,3 +223,43 @@ def confirmation(election_id):
     if vote is None:
         abort(404)
     return _recorded_ballot_page(election, confirmation=True)
+
+
+#SEC17: Public/Voter endpoint to view officially released results
+@bp.get("/elections/<int:election_id>/results")
+@role_required("voter")
+def results(election_id):
+    election = db.get_or_404(Election, election_id)
+
+    #AC1 & AC2: Block access if the election is not explicitly released
+    if not are_results_public(election):
+        flash("Results for this election are not yet available to the public.", "warning")
+        return redirect(url_for("voter.dashboard"))
+
+    #AC3: Allow access because results_released is True
+    try:
+        rows, total = get_election_tally(election)
+        # SEC17 — Refresh publication state under the same lock as verification.
+        db.session.refresh(election)
+        if not are_results_public(election):
+            db.session.rollback()
+            flash("Results for this election are not yet available to the public.", "warning")
+            return redirect(url_for("voter.dashboard"))
+        # SEC08 — Render verified labels before releasing the snapshot lock.
+        response = render_template("voter/results.html", election=election, rows=rows, total=total)
+    except StoredBallotIntegrityError:
+        db.session.rollback()
+        try:
+            # SEC08 — Public tally failures use the same secret-free audit event.
+            audit.record("integrity.tally_blocked", "failure", actor=None,
+                target_type="election", target_id=election_id,
+                details={"reason": "verification_failed"}, include_source_ip=False, commit=True)
+        except (audit.AuditLogError, SQLAlchemyError):
+            db.session.rollback()
+            return _failure_page("Results verification is temporarily unavailable.", 503)
+        return _failure_page("Results are unavailable because ballot verification failed.", 409)
+    except (ballot_integrity.BallotIntegrityConfigurationError, SQLAlchemyError):
+        db.session.rollback()
+        return _failure_page("Results verification is temporarily unavailable.", 503)
+    db.session.rollback()
+    return response, 200, {"Cache-Control": "no-store"}

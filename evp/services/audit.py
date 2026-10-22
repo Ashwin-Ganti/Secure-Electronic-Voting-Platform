@@ -28,7 +28,8 @@ OUTCOMES = ("success", "failure", "denied")
 FORBIDDEN_DETAIL_KEYS = {
     "ballot", "candidate", "candidate_id", "candidate_name", "choice", "preference",
     "preferences", "selection", "vote", "password", "confirm_password", "secret",
-    "otp", "totp", "token",
+    "otp", "totp", "token", "verification_code", "verification_code_hash",
+    "current_password", "new_password",
 }
 
 _CURRENT_USER = object()

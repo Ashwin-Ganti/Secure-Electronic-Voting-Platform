@@ -3,7 +3,9 @@ from random import SystemRandom
 from sqlalchemy.dialects.sqlite import insert
 
 from ..extensions import db
-from ..models import ElectionTieDraw, Vote
+from ..models import Candidate, ElectionTieDraw, Vote, VotePreference, utc_now
+from .eligibility import EligibilityDenied, check_eligibility
+
 
 LEGACY_MESSAGE = (
     "This election contains legacy single-choice votes. Create a new election "
@@ -143,3 +145,46 @@ def election_result(election):
     resolved = count_preferences(candidates, ballots, draw_order=draw.candidate_order)
     resolved["first_choices"] = first_choices
     return resolved
+
+
+# SEC17 — Closing an election alone must not expose its results.
+def are_results_public(election):
+    return election.status == "closed" and bool(election.results_released)
+
+
+# SEC17 — Only an administrator can explicitly publish closed results.
+# The route commits this change together with its audit record.
+def release_election_results(user, election):
+    if user is None or user.role != "admin":
+        raise PermissionError(
+            "Only authorised administrators can release election results."
+        )
+    if election.status != "closed":
+        raise ValueError(
+            "Election must be closed before results can be released."
+        )
+    if election.results_released:
+        raise ValueError("Election results have already been released.")
+
+    # SEC08 + SEC17 — Never publish results from unsigned or modified stored ballots.
+    from .ballot_verification import load_verified_election_ballots
+    load_verified_election_ballots(election.id)
+    db.session.refresh(election)
+    if election.status != "closed" or election.results_released:
+        raise ValueError("Election state changed; reload before publishing results.")
+    election.results_released = True
+    election.results_released_at = utc_now()
+    election.results_released_by = user.id
+    return election
+
+
+# SEC17 — First-choice totals used by the existing public results page.
+# Preferential counting remains in election_result().
+def get_election_tally(election):
+    # SEC08 — Reconstruct the public first-choice tally only from verified rows.
+    from .ballot_verification import load_verified_election_ballots
+    candidates, ballots = load_verified_election_ballots(election.id)
+    counts = {candidate.id: 0 for candidate in candidates}
+    for ballot in ballots:
+        counts[ballot[0]] += 1
+    return [(candidate, counts[candidate.id]) for candidate in candidates], len(ballots)

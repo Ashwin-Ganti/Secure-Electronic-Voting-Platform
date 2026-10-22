@@ -10,6 +10,7 @@ from ..models import BallotIntegrity, BallotReview, Election, User, Vote, VotePr
 from . import ballot_integrity as integrity
 from .ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
 from .voting import LEGACY_MESSAGE, existing_vote, has_legacy_votes
+from .eligibility import EligibilityDenied, check_eligibility
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,11 @@ def _lock_and_check(user_id, election_id):
         raise BallotConflict('Only voters can cast a vote.')
     if election is None or election.status != 'open':
         raise BallotConflict('This election is not open.')
+    # SEC-01 + SEC08 — Re-read registry permission for both review and confirmation.
+    # A valid MAC never substitutes for current citizenship, age or admin approval.
+    decision = check_eligibility(user, election)
+    if not decision.allowed:
+        raise EligibilityDenied(decision)
     if existing_vote(user_id, election_id) is not None:
         raise BallotConflict('You have already voted in this election.')
     if has_legacy_votes(election_id):
