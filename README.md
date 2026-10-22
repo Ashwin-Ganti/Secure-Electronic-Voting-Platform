@@ -1752,3 +1752,420 @@ Enforces strict server-side access control preventing premature exposure of elec
   - Added a "Completed elections" section to `voter/dashboard.html` that exposes results only once published.
 - **Automated Verification (`tests/test_results_release.py`):**
   - Unit tests covering AC1 (blocking unreleased view), AC3 (authorized admin publication), and AC4 (unauthorized voter rejection).
+
+## SEC10: Transport policy (increment 1)
+
+The reusable `evp/security/transport.py` module provides transport admission policy.
+`SEC10_TRANSPORT_MODE=development` is the default and preserves existing local HTTP
+workflows. `secured` requires `SEC10_HTTPS_ORIGIN` to be a fixed HTTPS origin, such
+as `https://evp.test:5443`, and rejects invalid configuration or debug mode.
+
+In secured mode, plaintext GET/HEAD requests redirect to the configured HTTPS
+root, discarding the original path/query. Other plaintext methods return 403.
+Invalid hosts return 400. These responses occur before Flask opens sessions or
+runs authentication, CSRF or database handlers, and do not refresh session cookies.
+HTTPS requests must match the configured host and port; existing application
+permissions still apply. Forwarded headers alone never establish HTTPS authority.
+
+Secured mode enforces Secure and HttpOnly session cookies while preserving other
+cookie defaults. Admitted HTTPS responses receive HSTS with
+`SEC10_HSTS_MAX_AGE=300` by default (configurable from 1 to 31536000 seconds), without
+includeSubDomains or preload. Use a dedicated test hostname: browsers apply HSTS
+to a hostname across ports. Runtime debug/cookie downgrades return 503.
+
+This increment does not create a TLS listener or provision certificates. Keep
+local `.env` in development mode until the TLS server and gateway increments are
+installed. The secured deployment must supply the actual encrypted socket scheme
+and disable forwarded-header scheme rewriting; do not add an unrestricted
+ProxyFix. Browser-to-gateway and gateway-to-application TLS remain deployment work.
+No database migration is needed.
+
+### Staging and production configuration
+
+Both staging and production should use `secured` mode after the TLS server,
+certificates and gateway are configured. Replace these example origins with the
+actual hostname for each environment.
+
+Staging:
+
+```dotenv
+SEC10_TRANSPORT_MODE=secured
+SEC10_HTTPS_ORIGIN=https://staging.example.com
+SEC10_HSTS_MAX_AGE=300
+```
+
+Production:
+
+```dotenv
+SEC10_TRANSPORT_MODE=secured
+SEC10_HTTPS_ORIGIN=https://vote.example.com
+SEC10_HSTS_MAX_AGE=300
+```
+
+Use separate configuration, certificates, secrets and databases for each
+environment. Increase the production HSTS duration after validating HTTPS
+deployment. Local development can continue using `development` mode.
+
+These settings enforce transport policy; they do not encrypt connections by
+themselves. Both browser-to-gateway and gateway-to-application traffic require
+TLS before enabling secured mode in staging or production. Completing these
+deployment steps does not by itself make this prototype production ready.
+
+Run policy checks with `python -m pytest -q tests/test_transport.py`. These use
+synthetic WSGI schemes to check admission behavior; they do not demonstrate a real
+TLS handshake. SEC10 acceptance requires the subsequent TLS deployment and live
+certificate/connection checks.
+
+### SEC10 increment 2: certificates and TLS application listener
+
+Install the updated dependencies (`python -m pip install -r requirements-dev.txt`)
+with OpenSSL 3.x available on PATH. The explicit TLS launcher uses Gunicorn
+26.2.0 and supports Unix platforms (including Linux/macOS); use Docker on Windows.
+The normal Flask/Compose development launch is unchanged. The Docker development
+image includes the OpenSSL CLI and certificate script for running these tests.
+
+Generate disposable local certificates from the project root:
+
+```bash
+python scripts/generate_tls_certs.py
+```
+
+This exclusively creates `local-certs/` with owner-only directories/files, a
+365-day test CA and separate 30-day server certificates: `gateway/tls.crt` and
+`gateway/tls.key` for `evp.test`, and `app/tls.crt` and `app/tls.key` for `app`.
+The public trust anchor is `ca/ca.crt`; `ca/ca.key` is the CA signing secret.
+Existing destinations are never overwritten. A failed generation can leave an
+incomplete directory; inspect it and explicitly choose a new destination to retry.
+Git and Docker context exclusions cover the default certificate directory.
+Do not put generated material elsewhere in the source tree or copy it into images.
+
+No system/browser trust is installed. Keep the CA signing key offline and out of
+all containers; mount only each service's own leaf key/certificate and required
+public CA, read-only. Local test certificates are for synthetic demonstrations.
+Staging/production require environment-specific certificates and managed issuance
+and renewal; do not reuse this local CA or its keys there.
+
+To smoke-test the application listener alone, keep the existing SECRET_KEY and
+other required application variables exported in your shell (without printing
+them). This module does not load `.env` automatically. In a dedicated terminal:
+
+```bash
+SEC10_TRANSPORT_MODE=secured SEC10_HTTPS_ORIGIN=https://app:5444 FLASK_DEBUG=0 \
+python -m evp.security.serve \
+  --cert local-certs/app/tls.crt \
+  --key local-certs/app/tls.key \
+  --ca local-certs/ca/ca.crt \
+  --bind 127.0.0.1:5444
+```
+
+From another terminal, verify the certificate and hostname without bypassing trust:
+
+```bash
+curl --noproxy '*' --cacert local-certs/ca/ca.crt \
+  --resolve app:5444:127.0.0.1 https://app:5444/login
+```
+
+The launcher validates certificate chain, expiry, server purpose, DNS hostname and
+matching key before binding. Private keys accessible to group/others are rejected.
+TLS 1.2 is the minimum; TLS 1.3 is supported. Missing or invalid material stops
+launch; there is no HTTP fallback. Plain HTTP sent to this TLS socket cannot reach
+Flask. Access logging is disabled to avoid recording sensitive request URLs, and
+forwarded headers/Gunicorn environment arguments cannot change the socket scheme
+or override the secured launch settings. Existing authentication and permissions
+still apply. The launcher neither initializes, seeds nor resets either database.
+
+Inspect expiry with `openssl x509 -in local-certs/app/tls.crt -noout -dates`.
+For local renewal, generate into a new private directory, verify both new leaf
+certificates and update service mounts together; a new CA also requires updating
+client/gateway trust explicitly. Restart to load replacement material. The server
+checks validity at startup and clients check it on new handshakes; it does not
+hot-reload certificates or terminate existing connections at certificate expiry.
+Never overwrite an in-use key or relax trust checks to recover a failed launch.
+
+Run `python -m pytest -q tests/test_tls_server.py tests/test_transport.py` for real
+loopback handshakes and policy checks. Tests generate temporary certificates,
+isolate both SQLite binds, reject plaintext/obsolete TLS/wrong trust/hostname,
+and check that existing database files are preserved. A runner must permit local
+socket binding. The verified HTTPS gateway and isolated secured Compose deployment
+remain the next increment; the complete SEC10 deployment is not finished yet.
+
+Implementation references: [Gunicorn TLS and forwarding settings](https://gunicorn.org/reference/settings/)
+and the [pinned Gunicorn release](https://pypi.org/project/gunicorn/26.2.0/).
+
+### SEC10 increment 3: verified HTTPS gateway and secured Compose
+
+`compose.secure.yaml` is a standalone local secured configuration. Its connection
+path is browser -> Caddy HTTPS -> certificate-verified Gunicorn HTTPS. Caddy pins
+upstream trust to the supplied public CA and verifies the application DNS name
+`app`. The external origin is fixed at `https://evp.test:5443`. These hostname/port
+values are deliberately fixed together in Compose and `deploy/Caddyfile`; changing
+only `.env` does not retarget this demonstration deployment.
+
+Only the gateway publishes ports, both on host loopback: HTTPS 5443 and the HTTP
+landing/rejection port 5080. The app listens on TLS 5444 on an internal Docker
+network and has no published port. Only the gateway also joins an edge network
+for its published ports. Both TLS services require TLS 1.2 or newer.
+Each service mounts its own leaf certificate/key and the public CA read-only;
+neither receives the CA signing key or the other service's private key. Missing
+certificate bind sources fail instead of becoming directories.
+
+Use the existing local test certificates from increment 2; generate them only if
+`local-certs/` does not yet exist. Keep the existing local `.env` SECRET_KEY,
+SEC08 verification keys and audit configuration. This configuration preserves the
+whole `instance/docker/` directory, including both SQLite files. Do not run the
+normal development Compose deployment against that directory concurrently. Stop
+it explicitly with `docker compose -f compose.yaml down` before switching, and
+retain a backup of both database files. Stop the standalone increment-2 TLS
+listener with Ctrl+C before checking Docker port isolation. No reset or re-signing
+is required.
+
+Build and, on a first launch, initialize missing tables without resetting data:
+
+```bash
+docker compose -f compose.secure.yaml build app
+docker compose -f compose.secure.yaml run --rm --no-deps app \
+  python -m flask --app evp init-db
+```
+
+For a fresh synthetic demonstration only, optionally run the existing `seed-demo`
+command in the same way. The secured server does not automatically seed accounts
+or reset databases. Start the services:
+
+```bash
+docker compose -f compose.secure.yaml up --build -d
+docker compose -f compose.secure.yaml ps
+```
+
+Always specify this file explicitly. Do not merge it with the development Compose
+file, which publishes an HTTP application port. For isolated manual experiments,
+`SEC10_INSTANCE_DIR` can select another host directory and `SEC10_CERT_DIR` another
+certificate directory; default paths are `./instance/docker` and `./local-certs`.
+The directory must retain the certificate layout documented above.
+
+Verify the complete proxy connection with explicit certificate trust:
+
+```bash
+curl --noproxy '*' --cacert local-certs/ca/ca.crt \
+  --resolve evp.test:5443:127.0.0.1 -i https://evp.test:5443/login
+```
+
+Expect HTTP 200 and HSTS. A plaintext GET/HEAD returns a 302 to the fixed HTTPS
+root, dropping path/query; plaintext writes return 403 without a redirect or
+session cookie. Use synthetic payloads for negative checks:
+
+```bash
+curl --noproxy '*' --resolve evp.test:5080:127.0.0.1 \
+  -I 'http://evp.test:5080/login?discard-this-query'
+curl --noproxy '*' --resolve evp.test:5080:127.0.0.1 \
+  -i -X POST http://evp.test:5080/login
+```
+
+Unknown Host values are rejected. HTTP requests are never sent upstream. The
+HTTPS proxy preserves the fixed external Host, strips client forwarding claims,
+and relies on the actual upstream TLS socket; no ProxyFix is installed. The
+application sees the gateway address as its network peer; audit client-IP
+reconstruction is not added by this increment. Invalid
+upstream CA/name/expiry causes a generic 502, with no plaintext retry. Gateway
+error responses retain HSTS. Requests may briefly receive 502 while the app starts.
+No gateway access log is enabled; gateway runtime logging is restricted to fatal
+messages to avoid proxy errors containing sensitive request URLs. This limits
+transport diagnostics; it does not modify the application's existing audit events.
+
+Stop this configuration while preserving host-mounted data:
+
+```bash
+docker compose -f compose.secure.yaml down
+```
+
+Configuration checks are in `tests/test_secure_compose.py`. Real gateway tests are
+explicitly opt-in because they build/start Docker services:
+
+```bash
+SEC10_DOCKER_TESTS=1 python -m pytest -q tests/test_gateway_tls.py
+```
+
+These tests require Docker Compose 2.24.4+ (for isolated port overrides), generate
+temporary certificates and both SQLite stores, and use a unique Compose project
+with temporary loopback ports. They verify encrypted proxying, plaintext/Host
+handling, port isolation, and wrong upstream CA/name failures. Test services are
+removed afterward; the existing `.env`, certificates, databases and running
+application are not used. Ordinary Pytest runs skip these live Docker checks when
+not explicitly enabled; those skips are not evidence that gateway TLS works.
+
+This provides a reproducible local secured deployment. Staging/production require
+an environment-specific hostname, certificates, trust and deployment configuration;
+a managed hosting gateway can replace Caddy when it provides equivalent verified
+transport. Workflow acceptance evidence and operational threat modelling are documented
+in the increment 4 and increment 5 sections below.
+
+Gateway implementation reference: [Caddy verified upstream TLS and Host handling](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy).
+
+### SEC10 increment 4: workflow acceptance and smoke verification
+
+Run the read-only gateway smoke check against an already running secured Compose
+instance from the project root:
+
+```bash
+python scripts/check_tls_deployment.py
+```
+
+It verifies the gateway certificate chain and `evp.test` hostname using the local
+public CA, reports the negotiated TLS version, checks HTTPS/HSTS, and checks the
+fixed HTTP redirect and plaintext POST rejection. It submits no credentials or
+ballots and never bypasses certificate verification. Failure exits nonzero with a
+sanitized message. `--ca`, `--connect-address`, `--https-port` and `--http-port` can
+select another trust file or connection address/port; the expected local identity
+and authority remain `evp.test:5443` / `evp.test:5080`. This smoke check verifies the
+frontend connection and responses; upstream verification is covered separately
+by the live Docker tests and their wrong-CA/hostname cases.
+
+Acceptance evidence is split deliberately between policy tests and real sockets:
+
+| SEC10 criterion | Automated evidence |
+| --- | --- |
+| AC1: protected endpoints require encrypted transport in secured configuration | `test_transport.py` rejects plaintext before Flask sessions/auth/database work; `test_secure_compose.py` checks exposed ports; `test_transport_live_workflows.py` exercises actual protected requests through both TLS hops |
+| AC2: plaintext is rejected or redirected as designed | `test_gateway_tls.py` checks HTTP methods, fixed redirects, forwarding spoofing and hostile hosts; the live workflow deliberately supplies an authenticated cookie over HTTP and verifies no vote is accepted |
+| AC3: configuration/tests demonstrate encryption | `test_tls_server.py` and `test_gateway_tls.py` perform certificate-verified TLS 1.2/1.3 handshakes, reject obsolete TLS/wrong trust/name, and verify upstream trust failures; the smoke command provides repeatable frontend evidence |
+
+`tests/test_transport_workflows.py` uses the real application in secured mode with
+synthetic WSGI HTTPS requests. It checks voter/admin MFA, registry/application and
+age eligibility, CSRF/password replacement, the weak-password gate, authenticated
+SEC08 review/acceptance and replay rejection, SEC13 separate approval, SEC17 release
+and verification of public tallies. These logical tests are not handshake evidence.
+
+`tests/test_transport_live_workflows.py` repeats the protected voting/publication
+flow using real browser-session cookies through Caddy and Gunicorn, with valid
+TOTP codes and actual rendered CSRF tokens. It accepts one signed ballot, rejects
+modified/replayed submissions, denies ineligible/unmapped voters, rejects own
+status approval, and blocks admin/public tallies and a fresh publication attempt
+after controlled corruption of disposable evidence. No authenticated session or
+MFA result is injected. The application container runs its normal configuration;
+there is no TESTING transport bypass. It also checks that fixture passwords and
+signed envelopes do not appear in container logs.
+
+All acceptance fixtures isolate both SQLite binds and provision only the existing
+explicit synthetic eligibility scenarios. Controlled SQLite mutation while the
+Docker app is active is performed inside the disposable container so host/VM
+filesystem synchronization cannot distort the test. Tests never use live instance
+data or `.env` and clean up their unique Compose projects afterward.
+
+Run all tests, including the opt-in real deployment checks:
+
+```bash
+SEC10_DOCKER_TESTS=1 python -m pytest -q
+```
+
+The existing GitHub Actions `Pytest` job keeps its name and normal regression
+coverage. A separate `SEC10 TLS integration` job enables the live Docker checks on
+the existing workflow triggers. Its configuration is included for review; local
+execution does not claim that the hosted Actions job has already run. Docker-only
+skips in an ordinary local run are not proof of AC3. These checks do not certify
+this demonstration prototype for production use; see increment 5 for the threat
+model and operational review.
+
+
+### SEC10 increment 5: threat model and operations
+
+The tracked [SEC10 threat model and operator guide](docs/security/SEC10-operations.md)
+contains the architecture/trust-boundary diagram, UML sequence, attack tree, STRIDE
+assessment, AC1–AC3 evidence map, certificate inspection/rotation and failure
+handling, staging/production checklist and remaining issue boundaries. The guide
+is under `docs/security/` so the existing ignore rule for root `docs/*.md` planning
+files does not hide it. No ignore rules or local planning-document policy changed.
+
+TLS rollout does not require a database reset. Existing schema incompatibilities
+(such as missing SEC17 `election.results_released` columns) need separate migration
+review: `init-db` creates missing tables but does not upgrade existing columns.
+Do not use `--reset` as an implicit transport setup step; it deletes both stores.
+The local certificate generator also does not install trust, move its CA signing
+key offline, automate renewal or configure a production hostname. Those operator
+actions and the chosen hosting architecture must be reviewed explicitly.
+
+## Security incidents and SEC08 tamper detections
+
+Admins can open `/admin/audit` and choose **Failures** or **Denied**, or use
+`/admin/audit?outcome=failure`. The entire SEC12 HMAC chain is verified before the
+filtered newest entries are displayed. Authentication/authorization events already
+recorded by SEC12 remain available. New failure paths use the same signed chain;
+there is no new table or database migration.
+
+| Event | Detection |
+| --- | --- |
+| `integrity.stored_ballot_failed` | Stored vote, preferences, evidence or candidate snapshot fails verification on a post-vote/confirmation page or operator scan |
+| `integrity.tally_blocked` | Admin/public tally or fresh result publication fails stored verification |
+| `integrity.submission_rejected` | Invalid reviewed envelope, election integrity failure or oversized submission |
+| `integrity.submission_conflict` | Conflicting/repeated confirmation; this may be an ordinary retry, not malicious activity |
+| `integrity.verification_unavailable` | Verification configuration/storage prevents a check; not proof of tampering |
+| `security.csrf_rejected` | A protected form token is absent or invalid |
+| `application.error` | Unhandled application error returning 500 |
+| `transport.request_rejected` | Direct WSGI admission rejects host, plaintext write, unknown scheme or downgraded secured configuration; server event only |
+| `audit.chain_verification_failed` | Admin page or `audit-verify` detects an invalid audit chain; independent server event, with existing audit-page verification record preserved |
+| `audit.persistence_failed` | An incident could not be written to the audit store; independent server event only |
+
+Each new incident has a UTC **detection** timestamp, fixed event/reason code and,
+for SEC08 events, an election ID. Ballot-related incidents deliberately omit voter
+identity, source IP, vote IDs, preferences, payloads, tags and keys. Operational
+error text, SQL statements, request URLs/query strings and form contents are not
+copied into these records. An integrity failure can result from corruption,
+legacy/missing evidence or wrong configuration as well as an attacker; it does not
+identify the person who made a direct SQL edit or the exact original edit time.
+
+Failure handlers roll back failed/pending changes before appending their audit
+entry, so recording an incident cannot commit a rejected ballot. Invalid data
+remains blocked; an incident-write failure on an integrity rejection yields an
+unavailable response rather than a success. When storage has already failed, no
+additional database query is attempted to record the incident. Healthy read-only
+post-vote pages do not create incident entries.
+
+The dedicated Python logger `evp.security.events` also emits sanitized JSON with
+`detected_at`, `action`, `reason`, `status` and optional `election_id` to the normal
+server logging pipeline. This provides evidence when the database audit write
+fails. These independent log records are **not HMAC-protected** and need operator
+retention/access control; no external log collector or alerting service is set up.
+Existing framework/server diagnostic logging is separate from this event stream.
+Pre-Flask transport rejections only emit server events, preserving the rule that
+plaintext admission must not open Flask sessions or access the database. Requests
+rejected by Caddy or TLS handshakes never reach Flask and are not recorded by this
+application trail; their separate gateway/transport observability remains outside
+this change.
+
+Inspect the secured app's server output with:
+
+```bash
+docker compose -f compose.secure.yaml logs --since 1h app
+```
+
+For ordinary development Compose use `docker compose logs --since 1h web`.
+
+Run an operator scan without accepting, repairing or re-signing any ballot:
+
+```bash
+python -m flask --app evp verify-ballots
+python -m flask --app evp verify-ballots --election-id 1
+```
+
+Use the same loaded environment and original integrity keys as the application.
+For a running secured Docker deployment:
+
+```bash
+docker compose -f compose.secure.yaml exec -T app \
+  python -m flask --app evp verify-ballots
+```
+
+The command scans the specified election or all current elections, records detected
+failures and exits nonzero if any check fails or is unavailable. Successful scans
+report only election IDs/status; no ballot content is printed or rewritten.
+It is an operator-triggered scan, not a background database watcher. Verification
+also runs at the existing protected reads/submission/tally boundaries. It cannot
+detect every arbitrary database edit: information never authenticated by SEC08,
+or deletion of both a ballot and all its evidence without an independent inventory,
+requires additional trusted monitoring/backups. Scheduling scans, alerts and
+broader recovery belong to separately reviewed SEC14/20 work.
+
+To reproduce a tamper detection, use a disposable synthetic election with an
+accepted signed ballot. Alter one evidence tag or candidate snapshot inside its
+application container, then open its post-vote page or run `verify-ballots`. Expect
+409 on the page (503 if incident persistence is unavailable), a failed scan and a
+new timestamped incident visible to an MFA-authenticated administrator. Do not
+edit live ballots for a demonstration, re-sign changed data, or reset databases
+to conceal an incident; investigate against independently known-good evidence.

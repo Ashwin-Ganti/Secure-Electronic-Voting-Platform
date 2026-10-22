@@ -13,6 +13,9 @@ def create_app(test_config=None):
         app.config.update(test_config)
     if not app.config.get("SECRET_KEY"):
         raise RuntimeError("Set SECRET_KEY in your environment or .env; see README.md.")
+    # SEC10: intercept plaintext before Flask session/authentication/DB handlers.
+    from .security.transport import init_app as init_transport
+    init_transport(app)
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     db.init_app(app)
 
@@ -73,5 +76,12 @@ def create_app(test_config=None):
     @app.errorhandler(503)
     def error_page(error):
         return render_template("error.html", error=error), error.code
+
+    @app.errorhandler(500)
+    def internal_error(error):
+        from .services import audit
+        audit.security_failure("application.error", "unhandled_error", status=500)
+        # Avoid querying failed/expired ORM state through the shared navigation.
+        return "The service encountered an unexpected error.", 500, {"Cache-Control": "no-store"}
 
     return app

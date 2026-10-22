@@ -181,6 +181,8 @@ def register_commands(app):
         if result.ok:
             click.echo(f"Audit log OK: {result.checked} entries verified.")
             return
+        from .security.events import emit
+        emit("audit.chain_verification_failed", "chain_verification_failed", 409)
         click.echo(f"Audit log FAILED: {len(result.problems)} problem(s) found in {result.checked} entries.")
         for problem in result.problems:
             click.echo(f"  - {problem}")
@@ -230,3 +232,46 @@ def register_commands(app):
                      details={"username": username, "source": "cli"})
         db.session.commit()
         click.echo(f"Administrator {username} created. They will set up MFA at their first login.")
+
+    @app.cli.command("verify-ballots")
+    @click.option("--election-id", type=click.IntRange(min=1), default=None,
+                  help="Check one election; omitted means all elections.")
+    def verify_ballots(election_id):
+        """Verify stored SEC08 evidence and audit detected failures; never repair it."""
+        from sqlalchemy.exc import SQLAlchemyError
+        from .services.ballot_integrity import BallotIntegrityConfigurationError
+        from .services.ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
+        try:
+            query = db.select(Election.id).order_by(Election.id)
+            if election_id is not None:
+                query = query.where(Election.id == election_id)
+            identifiers = list(db.session.scalars(query))
+            db.session.rollback()
+        except SQLAlchemyError:
+            audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                                   status=503, persist=False)
+            raise click.ClickException("Ballot verification store is unavailable.") from None
+        if election_id is not None and not identifiers:
+            raise click.ClickException("Election not found.")
+        failures = 0
+        for identifier in identifiers:
+            try:
+                load_verified_election_ballots(identifier)
+            except StoredBallotIntegrityError:
+                failures += 1
+                saved = audit.security_failure("integrity.stored_ballot_failed", "verification_failed",
+                                               election_id=identifier, status=409)
+                click.echo(f"Election {identifier}: integrity failure detected; "
+                           + ("audit event saved." if saved else "audit unavailable; server event emitted."))
+            except (BallotIntegrityConfigurationError, SQLAlchemyError) as error:
+                failures += 1
+                audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                                       election_id=identifier, status=503,
+                                       persist=not isinstance(error, SQLAlchemyError))
+                click.echo(f"Election {identifier}: verification unavailable.")
+            else:
+                db.session.rollback()
+                click.echo(f"Election {identifier}: stored ballot verification passed.")
+        click.echo(f"Checked {len(identifiers)} elections; {failures} failed or unavailable.")
+        if failures:
+            raise click.ClickException("Stored ballot verification did not pass.")

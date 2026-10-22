@@ -210,17 +210,13 @@ def release_results(election_id):
     try:
         release_election_results(g.user, election)
     except StoredBallotIntegrityError:
-        db.session.rollback()
-        try:
-            audit.record("integrity.tally_blocked", "failure", actor=None,
-                target_type="election", target_id=election_id,
-                details={"reason": "verification_failed"}, include_source_ip=False, commit=True)
-        except (audit.AuditLogError, SQLAlchemyError):
-            db.session.rollback()
+        if not audit.security_failure("integrity.tally_blocked", "verification_failed",
+                                      election_id=election_id, status=409):
             return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
         return _results_unavailable(election, "Results are unavailable because ballot verification failed.", 409)
-    except (BallotIntegrityConfigurationError, SQLAlchemyError):
-        db.session.rollback()
+    except (BallotIntegrityConfigurationError, SQLAlchemyError) as error:
+        audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                               election_id=election_id, status=503, persist=not isinstance(error, SQLAlchemyError))
         return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
     except (ValueError, PermissionError) as error:
         audit.record("election.release_results", "failure", target_type="election", target_id=election.id,
@@ -241,18 +237,14 @@ def results(election_id):
     try:
         result = election_result(election)
     except StoredBallotIntegrityError:
-        db.session.rollback()
-        try:
-            audit.record("integrity.tally_blocked", "failure", actor=None,
-                target_type="election", target_id=election_id,
-                details={"reason": "verification_failed"}, include_source_ip=False, commit=True)
-        except (audit.AuditLogError, SQLAlchemyError):
-            db.session.rollback()
+        if not audit.security_failure("integrity.tally_blocked", "verification_failed",
+                                      election_id=election_id, status=409):
             return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
         return _results_unavailable(election,
             "Results are unavailable because ballot verification failed. Legacy or unsigned ballots cannot be certified.", 409)
-    except (BallotIntegrityConfigurationError, SQLAlchemyError):
-        db.session.rollback()
+    except (BallotIntegrityConfigurationError, SQLAlchemyError) as error:
+        audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                               election_id=election_id, status=503, persist=not isinstance(error, SQLAlchemyError))
         return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
     except ValueError:
         db.session.rollback()
@@ -291,14 +283,22 @@ AUDIT_PAGE_SIZE = 100
 @role_required("admin")
 def audit_log():
     # SEC12: check the whole chain every time the page is opened.
+    outcome_filter = request.args.get("outcome", "")
+    if outcome_filter and outcome_filter not in audit.OUTCOMES:
+        abort(400)
     result = audit.verify_chain()
-    entries = db.session.scalars(
-        db.select(AuditLog).order_by(AuditLog.sequence.desc()).limit(AUDIT_PAGE_SIZE)
-    ).all()
+    if not result.ok:
+        from ..security.events import emit
+        emit("audit.chain_verification_failed", "chain_verification_failed", 409)
+    query = db.select(AuditLog)
+    if outcome_filter:
+        query = query.where(AuditLog.outcome == outcome_filter)
+    entries = db.session.scalars(query.order_by(AuditLog.sequence.desc()).limit(AUDIT_PAGE_SIZE)).all()
     audit.record("audit.view", details={"chain_ok": result.ok, "entries_checked": result.checked},
                  commit=True)
     rows = [(entry, json.loads(entry.details)) for entry in entries]
-    return render_template("admin/audit.html", result=result, rows=rows, page_size=AUDIT_PAGE_SIZE)
+    return render_template("admin/audit.html", result=result, rows=rows, page_size=AUDIT_PAGE_SIZE,
+                           outcome_filter=outcome_filter)
 
 
 @bp.get("/approvals")
