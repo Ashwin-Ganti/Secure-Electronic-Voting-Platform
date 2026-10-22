@@ -66,14 +66,14 @@ def seed_symmetric_ballots(app):
             cast_vote(voter, election, ranking)
 
 
-def test_closed_results_save_draw_and_reuse_after_session_reload(app, client, login, monkeypatch):
+def test_closed_results_save_draw_and_reuse_after_session_reload(app, client, login, monkeypatch, change_status):
     seed_symmetric_ballots(app)
     login("demo-admin", "DEMO-ONLY-admin")
     provisional = client.get("/admin/elections/1/results")
     assert b"Second-preference totals are also tied" in provisional.data
     with app.app_context():
         assert db.session.get(ElectionTieDraw, 1) is None
-    client.post("/admin/elections/1/status", data={"status": "closed"})
+    change_status(1, "closed")  # SEC13: requested by one admin, approved by another
     response = client.get("/admin/elections/1/results")
     assert response.status_code == 200
     assert b"Round 2" in response.data

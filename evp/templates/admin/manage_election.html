@@ -15,13 +15,6 @@
 <select name="status" id="status" class="form-select w-auto">
 {% for status in ['draft', 'open', 'closed'] %}<option value="{{ status }}" {% if election.status == status %}selected{% endif %}>{{ status }}</option>{% endfor %}
 </select><button class="btn btn-primary">Request status change</button>
-<form method="post" action="{{ url_for('admin.change_status', election_id=election.id) }}"
-    class="d-flex gap-2 align-items-center mb-4">
-    <label for="status">Status</label>
-    <select name="status" id="status" class="form-select w-auto">
-        {% for status in ['draft', 'open', 'closed'] %}<option value="{{ status }}" {% if election.status==status
-            %}selected{% endif %}>{{ status }}</option>{% endfor %}
-    </select><button class="btn btn-primary">Update status</button>
 </form>
 <h2 class="h4">Candidates / options</h2>
 <ul class="list-group mb-3">

@@ -117,12 +117,12 @@ def test_no_votes_and_one_candidate():
         count_preferences([1, 2], [[1]])
 
 
-def test_candidates_frozen_after_first_ballot(app, client, login):
+def test_candidates_frozen_after_first_ballot(app, client, login, change_status):
     login()
     client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     login("demo-admin", "DEMO-ONLY-admin")
     for status in ("open", "closed", "draft"):
-        client.post("/admin/elections/1/status", data={"status": status})
+        change_status(1, status)  # SEC13: requested by one admin, approved by another
         response = client.post("/admin/elections/1/candidates/new", data={"name": "Late"}, follow_redirects=True)
         assert b"Candidates cannot be added" in response.data
     with app.app_context():
@@ -147,7 +147,7 @@ def test_legacy_election_preserved_but_not_mixed(app, client, login):
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
 
 
-def test_results_render_transfers_and_final_winner(app, client, login):
+def test_results_render_transfers_and_final_winner(app, client, login, change_status):
     with app.app_context():
         election = db.session.get(Election, 1)
         for index, ranking in enumerate([[1, 2, 3]] * 4 + [[2, 1, 3]] * 3 + [[3, 2, 1]] * 2):
@@ -160,7 +160,7 @@ def test_results_render_transfers_and_final_winner(app, client, login):
     assert b"Round 2" in response.data
     assert b"Eliminated: Casey Example" in response.data
     assert re.search(rb"Provisional winner:\s*<strong>Blair Example", response.data)
-    client.post("/admin/elections/1/status", data={"status": "closed"})
+    change_status(1, "closed")  # SEC13: requested by one admin, approved by another
     assert re.search(rb"Winner:\s*<strong>Blair Example", client.get("/admin/elections/1/results").data)
 
 
@@ -246,7 +246,7 @@ def test_partial_submission_preserves_entered_rank(client, login):
 
 
 @pytest.mark.parametrize("candidate_count", [1, 2, 4, 7])
-def test_dynamic_candidate_count_full_workflow(app, client, login, candidate_count):
+def test_dynamic_candidate_count_full_workflow(app, client, login, change_status, candidate_count):
     """Exercise real admin/voter routes with IDs beyond the three demo candidates."""
     from html.parser import HTMLParser
 
@@ -277,7 +277,7 @@ def test_dynamic_candidate_count_full_workflow(app, client, login, candidate_cou
     for index in range(candidate_count):
         response = client.post(base + "/candidates/new", data={"name": f"Option {index}"})
         assert response.status_code == 302
-    client.post(base + "/status", data={"status": "open"})
+    change_status(election_id, "open")  # SEC13: requested by one admin, approved by another
     empty_results = client.get(base + "/results")
     assert b"No ballots recorded. No winner declared." in empty_results.data
     with app.app_context():
@@ -317,7 +317,7 @@ def test_dynamic_candidate_count_full_workflow(app, client, login, candidate_cou
         assert election_result(election)["winner"] == ranking[0]
 
     login("demo-admin", "DEMO-ONLY-admin")
-    client.post(base + "/status", data={"status": "closed"})
+    change_status(election_id, "closed")  # SEC13: requested by one admin, approved by another
     results = client.get(base + "/results")
     assert re.search(rb"Winner:\s*<strong>" + re.escape(winner_name.encode()) + rb"</strong>", results.data)
     assert b"Total votes recorded: <strong>1</strong>" in results.data
