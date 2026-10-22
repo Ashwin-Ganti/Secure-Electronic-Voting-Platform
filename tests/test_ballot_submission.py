@@ -39,11 +39,10 @@ def test_review_acceptance_and_storage_evidence(app, client, reviewed):
     with app.app_context():
         vote = db.session.scalar(db.select(Vote))
         evidence = db.session.get(BallotIntegrity, vote.id)
-        assert db.session.get(BallotReview, (vote.user_id, vote.election_id)) is None
-        expected = dict(vote_id=vote.id, voter_id=vote.user_id, election_id=vote.election_id,
+        assert db.session.scalar(db.select(BallotReview)) is None
+        expected = dict(vote_id=vote.id, election_id=vote.election_id,
             ranking=[p.candidate_id for p in vote.preferences], first_choice_id=vote.candidate_id,
-            candidate_set_digest=current_candidate_digest(1),
-            nonce_digest=evidence.nonce_digest, accepted_at=evidence.accepted_at)
+            candidate_set_digest=current_candidate_digest(1))
         assert integrity.verify_storage(evidence.payload, evidence.tag, expected_fields=expected) == (2, 1, 3)
         assert db.session.scalar(db.select(db.func.count(BallotIntegrity.vote_id))) == 1
 
@@ -276,10 +275,9 @@ def test_acceptance_survives_app_restart_with_same_key(app, client, reviewed):
     with restarted.app_context():
         vote = db.session.scalar(db.select(Vote))
         evidence = db.session.get(BallotIntegrity, vote.id)
-        expected = dict(vote_id=vote.id, voter_id=vote.user_id, election_id=vote.election_id,
+        expected = dict(vote_id=vote.id, election_id=vote.election_id,
             ranking=[p.candidate_id for p in vote.preferences], first_choice_id=vote.candidate_id,
-            candidate_set_digest=evidence.candidate_set_digest,
-            nonce_digest=evidence.nonce_digest, accepted_at=evidence.accepted_at)
+            candidate_set_digest=evidence.candidate_set_digest)
         assert integrity.verify_storage(evidence.payload, evidence.tag, expected_fields=expected) == (2, 1, 3)
         assert db.session.scalar(db.select(BallotReview)) is None
         db.session.remove()
@@ -289,7 +287,7 @@ def test_acceptance_survives_app_restart_with_same_key(app, client, reviewed):
 def test_additive_initialization_preserves_unsigned_data_but_prevents_mixing(app, client, login, grant_eligibility):
     with app.app_context():
         voter = db.session.scalar(db.select(User).where(User.username == 'demo-voter1'))
-        vote = Vote(user_id=voter.id, election_id=1, candidate_id=1)
+        vote = Vote(election_id=1, candidate_id=1)
         vote.preferences = [VotePreference(candidate_id=candidate, rank=candidate) for candidate in (1, 2, 3)]
         db.session.add(vote)
         db.session.commit()

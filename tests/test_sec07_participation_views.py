@@ -1,4 +1,4 @@
-"""SEC07 participation-driven UI, legacy compatibility and authority boundaries."""
+"""SEC07 participation-driven UI and authority boundaries without ballot joins."""
 from contextlib import contextmanager
 
 import pytest
@@ -42,22 +42,21 @@ def test_current_participation_check_does_not_read_ballot(app):
         assert 'FROM vote ' not in queries[0] and 'FROM vote\n' not in queries[0]
 
 
-def test_legacy_participation_reads_existence_without_loading_choices(app):
+def test_ballots_cannot_reconstruct_missing_participation(app):
     with app.app_context():
-        voter = account()
+        voter, election = account(), db.session.get(Election, 1)
         voter_id = voter.id
-        election = db.session.get(Election, 1)
         cast_vote(voter, election, [candidate.id for candidate in election.candidates])
         db.session.execute(db.delete(VoterParticipation))
         db.session.commit()
-        db.session.remove()
         with statements() as queries:
-            assert has_participated(voter_id, 1) is True
-        assert len(queries) == 2
-        assert 'EXISTS' in queries[1]
-        assert 'candidate_id' not in queries[1] and 'created_at' not in queries[1]
-        assert not any(isinstance(row, Vote) for row in db.session.identity_map.values())
-        assert participated_election_ids(voter_id) == {1}
+            assert has_participated(voter_id, 1) is False
+        assert len(queries) == 1
+        assert not any('FROM vote ' in query for query in queries)
+        assert participated_election_ids(voter_id) == set()
+        from evp.services.ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
+        with pytest.raises(StoredBallotIntegrityError):
+            load_verified_election_ballots(1)
 
 
 def test_participation_is_scoped_to_voter_and_election(app):
@@ -75,7 +74,7 @@ def test_participation_is_scoped_to_voter_and_election(app):
         assert participated_election_ids(voter_id) == {1}
 
 
-def test_dashboard_projection_combines_old_and_new_history_without_duplicates(app):
+def test_dashboard_projection_uses_only_identity_side_state(app):
     with app.app_context():
         voter, election = account(), db.session.get(Election, 1)
         voter_id = voter.id
@@ -86,23 +85,19 @@ def test_dashboard_projection_combines_old_and_new_history_without_duplicates(ap
         other_id = other.id
         db.session.add(VoterParticipation(user_id=voter_id, election_id=other_id))
         db.session.commit()
-        # Election 1 is present in both stores; the other is participation only.
+        # Only identity-side participation determines dashboard status.
         assert participated_election_ids(voter_id) == {1, other_id}
         db.session.execute(db.delete(VoterParticipation).where(
             VoterParticipation.election_id == 1))
         db.session.commit()
-        # A mixed pre/post-checkpoint history gives the same election projection.
-        assert participated_election_ids(voter_id) == {1, other_id}
+        # The anonymous ballot cannot restore an identity association.
+        assert participated_election_ids(voter_id) == {other_id}
 
 
-@pytest.mark.parametrize('historical', [False, True])
-def test_current_and_legacy_ui_keep_confirmation_and_reject_duplicates(app, client, login, historical):
+def test_current_ui_keeps_confirmation_and_rejects_duplicates(app, client, login):
     with app.app_context():
         voter, election = account(), db.session.get(Election, 1)
         cast_vote(voter, election, [candidate.id for candidate in election.candidates])
-        if historical:
-            db.session.execute(db.delete(VoterParticipation))
-            db.session.commit()
     login()
     assert b'You have voted.' in client.get('/voter/').data
     page = client.get(URL)
@@ -115,8 +110,7 @@ def test_current_and_legacy_ui_keep_confirmation_and_reject_duplicates(app, clie
     assert client.post(URL, data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}).status_code == 409
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 1
-        assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation)) == (
-            0 if historical else 1)  # Reading old state never backfills it silently.
+        assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation)) == 1
 
 
 def test_participation_state_drives_ui_without_a_voter_ballot_lookup(app, client, login):
@@ -128,7 +122,7 @@ def test_participation_state_drives_ui_without_a_voter_ballot_lookup(app, client
     login()
     assert b'You have voted.' in client.get('/voter/').data
     assert b'name="rank_' not in client.get(URL).data
-    assert client.get(URL + '/confirmation').status_code == 200
+    assert client.get(URL + '/confirmation').status_code == 409
     assert client.post(URL, data={}).status_code == 409
 
 

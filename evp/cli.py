@@ -12,19 +12,19 @@ from .models import (
     User, VoterElectionApproval, VoterRegistryLink,
 )
 from .services import audit
-from .services.participation_schema import ParticipationUpgradeConflict, ensure_vote_uniqueness
+from .services.participation_schema import ParticipationUpgradeConflict, ensure_ballot_schema
 
 
 def _prepare_database():
-    # SEC-02 — Upgrade before seeding or creating other missing tables. A
-    # conflict leaves historical rows intact and stops Docker's startup chain.
+    # SEC07 — Check compatibility before seeding or creating missing tables.
+    # A conflict leaves historical rows intact and stops Docker's startup chain.
     try:
-        ensure_vote_uniqueness()
+        ensure_ballot_schema()
     except ParticipationUpgradeConflict as error:
         raise click.ClickException(str(error)) from error
     except SQLAlchemyError as error:
         raise click.ClickException(
-            "SEC-02 schema upgrade failed. Stop application writers, back up both "
+            "SEC07 schema validation failed. Stop application writers, back up both "
             "databases and retry init-db; no votes were deleted."
         ) from error
     db.create_all()
