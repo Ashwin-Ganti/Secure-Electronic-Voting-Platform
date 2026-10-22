@@ -188,6 +188,7 @@ def secured_factory(tmp_path):
     # SEC-01: isolate both binds even when a transport test should never reach DB.
     return create_app({'TESTING': True, 'SECRET_KEY': 'transport-factory-test-only',
         'SEC10_TRANSPORT_MODE': 'secured', 'SEC10_HTTPS_ORIGIN': ORIGIN,
+                      'TRUST_PROXY_HEADERS': False,
         'SQLALCHEMY_DATABASE_URI': f'sqlite:///{tmp_path / "app.sqlite"}',
         'SQLALCHEMY_BINDS': {'registry': f'sqlite:///{tmp_path / "registry.sqlite"}'}})
 

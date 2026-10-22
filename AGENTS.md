@@ -44,7 +44,8 @@ Git operations are controlled manually by the project maintainer.
 - Preserve normal framework defaults, including Jinja escaping.
 - Do not describe the functional baseline as a secure or production voting system.
 - Demo credentials are public and development-only; never reuse for real accounts.
-- Vote retains its first-choice candidate and full VotePreference rankings; ballot secrecy is deferred.
+- SEC07 stores anonymous ballot IDs and separate voter participation; preserve review cleanup.
+- Vote retains first-choice candidate and full VotePreference rankings without voter identity fields.
 - Preserve foundations preferential counting, voter/admin MFA, SEC13 status-change approvals and SEC17 publishing alongside SEC-01 gates.
 - Eligibility approval and dual approval of election status are separate workflows.
 - The duplicate submission check is simple business logic, not a security control.
@@ -65,6 +66,21 @@ Docker Compose runs the existing baseline on localhost:5056 with the host folder
 instance/docker mounted at /app/instance. Open instance/docker/evp.sqlite in a
 VS Code SQLite viewer to inspect Docker data. Local Python uses instance/evp.sqlite
 and keeps Flask's default port 5000.
+SEC-19 publishes only the Nginx `proxy`; `web` runs two Gunicorn worker processes
+on the internal network. Preserve the header-replacing proxy boundary and keep
+TRUST_PROXY_HEADERS disabled for direct local Python. See docker/nginx/README.md.
+SEC-19 bounds SQLite busy waits on both binds without changing journal/isolation
+mode. Use `python -m flask --app evp check-db-integrity` for explicit read-only
+structure/foreign-key checks. The real proxy ballot regression requires the
+isolated docker/compose.sec19-test.yaml project documented in docker/nginx/README.md;
+never opt that test into a development database. Preserve existing SEC-02 locks,
+uniqueness and acceptance transactions; SEC-19 does not introduce duplicate voting controls.
+SEC-19 load profiles are opt-in via docker/compose.sec19-load.yaml and
+`python -m tools.load_test`; use only its disposable volume/project. See
+tools/README.md for exact commands and docs/sec19/README.md for measured results.
+Do not add timing-sensitive benchmarks to mandatory CI or report rejected-request
+throughput as successful voting capacity. Keep credentials and row snapshots out
+of aggregate reports.
 See README.md for the local .env setup. Source files are copied during build;
 rebuild after source or dependency changes. No host virtual environment is mounted.
 
@@ -147,3 +163,11 @@ and repository-settings restrictions still apply.
 - Preserve SEC13 two-admin status changes and voter/admin MFA/password policy.
 - Integrity keys are independent local configuration; never print or commit them.
 - Isolate both SQLite binds in tests and provision eligibility only per scenario.
+
+## SEC-19 integration maintenance
+
+- Keep health.live and health.ready explicitly public in SEC-04 policy and route inventory.
+- Preserve SEC07 participation uniqueness, anonymous ballots and completed-review deletion.
+- Load verification compares votes, participation, evidence and tally counts; consumed reviews must be zero.
+- Proxy header trust is for HTTP development only; SEC10 secured mode rejects it.
+- Keep compose.secure.yaml, its secured image target and the TLS CI job intact.

@@ -232,7 +232,7 @@ containers. **Python does not need to be installed on your computer.**
    docker compose up --build
    ```
 
-6. Open <http://localhost:5056> after the startup log shows Flask is running.
+6. Open <http://localhost:5056> after both Compose services are running.
 
 The first startup creates the SQLite tables and seeds the existing demo data.
 Use these **DEMO-ONLY** accounts:
@@ -254,14 +254,15 @@ For this election, `demo-voter1` is eligible, `demo-voter2` is ineligible, and
 
 ### How the Docker option works
 
-One service, `web`, uses the official `python:3.14-slim` image, matching the
-baseline's tested Python minor version. Runtime dependencies are installed from
-`requirements.txt`. Compose builds the Dockerfile's `development` target, which
-also installs `requirements-dev.txt` and copies the existing tests. There are no
-extra OS packages, database servers, or production web servers.
+Two services run locally: Nginx publishes port 5056 and forwards requests to
+internal Gunicorn workers in `web`. The application uses `python:3.14-slim`,
+matching the tested Python minor version. Runtime dependencies come from
+`requirements.txt`; the development target also installs test dependencies and
+OpenSSL for the existing TLS tests. The separate SEC10 secured target remains
+available through `compose.secure.yaml`.
 
-Startup runs the existing `init-db` and `seed-demo` commands, followed by Flask
-bound to `0.0.0.0:5056`, with debug mode off. Repeated startup preserves existing
+Startup runs the existing `init-db` and `seed-demo` commands, followed by two
+Gunicorn workers bound internally to `0.0.0.0:5056`, with debug mode off. Repeated startup preserves existing
 demo records and votes. Compose reads `SECRET_KEY` from the local `.env` (or shell
 environment); the file itself is not copied into the image. A blank or missing
 secret produces a clear Compose configuration error.
@@ -1601,7 +1602,7 @@ This modifies demo data permanently. Reset the demo database afterwards
   migration supports signed v2 ballots only. There is no general-purpose migration framework.
 
 Intentionally deferred controls include
-lockout, rate limiting, session controls beyond the SEC-05 inactivity lifecycle
+lockout, session controls beyond the SEC-05 inactivity lifecycle
 (such as an absolute session lifetime and session-management UI), RBAC redesign,
 application-wide CSRF protection,
 security headers, ballot secrecy/anonymity,
@@ -2355,8 +2356,33 @@ matching record and verified stored election ballots, not independent receipt
 mapping authenticity, voter intent, published tally inclusion or encryption.
 
 
+## SEC-19 availability and load resilience
+
+The default development Compose stack publishes Nginx at `http://localhost:5056`
+and runs two configurable Gunicorn workers internally. Run `docker compose up
+--build` after source changes. Existing host-visible `instance/docker` databases,
+SEC07 schema compatibility checks and explicit offline migration remain in use.
+The standalone SEC10 `compose.secure.yaml` TLS deployment is preserved separately.
+
+Public `/health/live` and `/health/ready` endpoints do not refresh browser sessions;
+readiness checks both required databases. SEC-04 explicitly classifies these routes.
+Nginx limits general, authentication and ballot request bursts before forwarding.
+SQLite lock waits are bounded, with controlled busy responses and no automatic
+ballot replay. Existing participation uniqueness and acceptance transactions remain
+unchanged. Local Python still supports the documented Flask development command.
+
+See [SEC-19 architecture and traceability](docs/sec19/IMPLEMENTATION.md),
+[proxy configuration](docker/nginx/README.md), and
+[isolated load-test commands](tools/README.md). The load verifier uses current
+SEC07 participation and review-cleanup invariants, not identity-bearing Vote rows
+or retained consumed reviews. Checked-in original measurements describe the
+pre-integration SEC-19 branch; fresh integration evidence is recorded separately.
+
+**THIS PROTOTYPE DOES NOT DEMONSTRATE NATIONAL-SCALE DDoS CAPACITY.**
+
+
 ### SEC15 - Independent Tally Validation
-Before any election result is officially published by an administrator, the system independently recalculates the tally directly from the verified ballot subset. 
+Before any election result is officially published by an administrator, the system independently recalculates the tally directly from the verified ballot subset.
 - **Validation:** Compares the primary counting engine's output against the raw recalculation.
 - **Enforcement:** If a mismatch is detected, a `ValueError` is raised, permanently blocking publication.
 - **Auditing:** Every validation attempt (success or failure) generates a tamper-evident audit log under the `integrity.tally_validation` event type.

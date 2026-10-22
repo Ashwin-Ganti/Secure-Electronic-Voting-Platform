@@ -1,0 +1,21 @@
+# SEC-19 — Opt-in real-proxy test. Never mounts the maintainer's instance data.
+# Use ONLY with -p evp-sec19-test -f compose.yaml -f docker/compose.sec19-test.yaml.
+services:
+  web:
+    volumes: !override
+      - sec19_test_data:/app/instance
+    environment:
+      EVP_DISPOSABLE_PROXY_URL: http://proxy:5056
+  proxy:
+    ports: !reset []
+    environment:
+      # Isolate the ballot bucket: two review POSTs fill its allowance, then
+      # confirmation must be rejected before reaching the application.
+      EVP_GENERAL_RATE: 1000r/s
+      EVP_GENERAL_BURST: "1000"
+      EVP_AUTH_RATE: 1000r/s
+      EVP_AUTH_BURST: "1000"
+      EVP_BALLOT_RATE: 1r/m
+      EVP_BALLOT_BURST: "1"
+volumes:
+  sec19_test_data:

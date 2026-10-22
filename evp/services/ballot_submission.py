@@ -18,6 +18,7 @@ from .ballot_verification import StoredBallotIntegrityError, load_verified_elect
 from .voting import LEGACY_MESSAGE, has_legacy_votes
 from .participation import has_participated
 from .eligibility import EligibilityDenied, check_eligibility
+from .database_resilience import is_sqlite_busy as _sqlite_busy
 
 
 @dataclass(frozen=True)
@@ -42,14 +43,6 @@ class BallotBusy(SQLAlchemyError):
 
     def __init__(self):
         super().__init__('Voting is temporarily busy. Please try again later.')
-
-
-def _sqlite_busy(error):
-    # Include extended codes (e.g. SQLITE_BUSY_SNAPSHOT). Do not retry a stale
-    # transaction or translate unrelated operational errors into lock failures.
-    return (isinstance(error.orig, sqlite3.OperationalError)
-            and getattr(error.orig, 'sqlite_errorcode', 0) & 0xff
-            in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
 
 
 def _duplicate_vote_constraint(error):

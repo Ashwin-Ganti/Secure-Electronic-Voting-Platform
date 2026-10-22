@@ -159,6 +159,16 @@ def seed_demo_data():
 
 
 def register_commands(app):
+    @app.cli.command("check-db-integrity")
+    def check_db_integrity():
+        """SEC-19: read-only SQLite structure and foreign-key checks on both stores."""
+        from .services.database_resilience import check_database_integrity
+        results = check_database_integrity()
+        for label, ok in results.items():
+            click.echo(f"{label}: {'ok' if ok else 'FAILED'}")
+        if not all(results.values()):
+            raise click.ClickException("Database integrity verification failed.")
+
     @app.cli.command("init-db")
     @click.option("--reset", is_flag=True, help="Delete application and synthetic registry data; recreate tables.")
     def init_db(reset):
