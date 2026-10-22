@@ -2360,3 +2360,12 @@ Before any election result is officially published by an administrator, the syst
 - **Validation:** Compares the primary counting engine's output against the raw recalculation.
 - **Enforcement:** If a mismatch is detected, a `ValueError` is raised, permanently blocking publication.
 - **Auditing:** Every validation attempt (success or failure) generates a tamper-evident audit log under the `integrity.tally_validation` event type.
+
+
+### SEC16 - Digitally Verifiable Election Results
+Official election-result data includes cryptographic integrity and authenticity protection that can be independently verified before use, publication, or consumption.
+- **Canonical Result Package (AC1):** Official election results are serialized into a deterministic, sorted JSON payload containing election metadata, winner, total ballot count, first-choice tallies, and round-by-round preferential distributions.
+- **Cryptographic Sealing (AC1):** A domain-separated HMAC-SHA256 digital signature (`evp-result-package-v1`) is generated using the platform's integrity key and persisted in the `ElectionResultCertificate` model.
+- **Verification Routine (AC2 & AC3):** The package is verified via constant-time signature comparison (`hmac.compare_digest`). Unmodified packages verify successfully; any alteration to the payload (such as modifying the winner, vote counts, or round data) or signature immediately causes verification failure (`ResultIntegrityError`).
+- **Enforcement Gating (AC4):** Verification is enforced prior to election result publication in `release_election_results()`. Any verification failure immediately blocks publication and rolls back changes. Furthermore, the voter-facing results route verifies stored certificate integrity before rendering; tampered certificates are rejected with `409 Conflict`.
+- **Auditing:** Successful result certification is permanently logged in the audit chain under `integrity.result_certified`.
