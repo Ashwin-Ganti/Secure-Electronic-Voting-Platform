@@ -48,7 +48,9 @@ def test_scoped_read_only_certificates_and_preserved_binds(configuration):
         for mount in mounts:
             if mount['target'].startswith('/run/tls/'):
                 assert mount['read_only'] is True
-                assert mount['bind']['create_host_path'] is False
+                # Older Compose serializers omit false-valued bind options.
+                # The live gateway test also checks actual missing-source behavior.
+                assert mount.get('bind', {}).get('create_host_path', False) is False
                 assert mount['source'].endswith(('tls.key', 'tls.crt', 'ca.crt'))
                 assert '/ca/ca.key' not in mount['source']
                 assert f'/{"gateway" if name == "app" else "app"}/' not in mount['source']

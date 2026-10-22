@@ -160,13 +160,37 @@ def test_missing_certificates_fail_launch(tmp_path):
 
 def test_expired_certificate_rejected(certificates, tmp_path):
     expired = tmp_path / 'expired.crt'
-    subprocess.run(['openssl', 'x509', '-in', str(certificates / 'app/tls.crt'),
-                    '-CA', str(certificates / 'ca/ca.crt'),
-                    '-CAkey', str(certificates / 'ca/ca.key'), '-set_serial', '123456',
-                    '-days', '0', '-out', str(expired)], check=True, capture_output=True)
-    time.sleep(1.1)  # The zero-day fixture is now expired on OpenSSL 3.x.
-    with pytest.raises(subprocess.CalledProcessError):
+    # Signing a CSR with explicit historical dates works across OpenSSL versions.
+    # Re-signing an issued certificate with x509 differs across versions, and
+    # zero-day validity also requires a timing delay.
+    (tmp_path / 'index').touch()
+    (tmp_path / 'serial').write_text('01\n')
+    config = tmp_path / 'ca.cnf'
+    config.write_text(
+        '[ca]\ndefault_ca = test_ca\n[test_ca]\n'
+        f'database = {tmp_path / "index"}\nserial = {tmp_path / "serial"}\n'
+        f'new_certs_dir = {tmp_path}\n'
+        f'certificate = {certificates / "ca/ca.crt"}\n'
+        f'private_key = {certificates / "ca/ca.key"}\n'
+        'default_md = sha256\npolicy = subject_policy\nx509_extensions = server\n'
+        '[subject_policy]\ncommonName = supplied\n[server]\n'
+        'basicConstraints = critical,CA:FALSE\n'
+        'keyUsage = critical,digitalSignature,keyEncipherment\n'
+        'extendedKeyUsage = serverAuth\nsubjectAltName = DNS:app\n')
+    request = tmp_path / 'app.csr'
+    subprocess.run(['openssl', 'req', '-new', '-key', str(certificates / 'app/tls.key'),
+                    '-subj', '/CN=app', '-out', str(request)], check=True, capture_output=True)
+    subprocess.run(['openssl', 'ca', '-batch', '-notext', '-config', str(config),
+                    '-in', str(request), '-out', str(expired),
+                    '-startdate', '20000101000000Z', '-enddate', '20000102000000Z'],
+                   check=True, capture_output=True)
+    # Prove the fixture has valid trust, purpose and hostname; only expiry fails.
+    subprocess.run(['openssl', 'verify', '-no_check_time', '-CAfile',
+                    str(certificates / 'ca/ca.crt'), '-purpose', 'sslserver',
+                    '-verify_hostname', 'app', str(expired)], check=True, capture_output=True)
+    with pytest.raises(subprocess.CalledProcessError) as rejected:
         tls_context(expired, certificates / 'app/tls.key', certificates / 'ca/ca.crt', 'app')
+    assert b'certificate has expired' in rejected.value.stderr
 
 
 @pytest.mark.parametrize('mode,debug', [('development', '0'), ('secured', '1')])

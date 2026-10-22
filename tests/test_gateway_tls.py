@@ -131,6 +131,16 @@ def isolated_deployment(tmp_path_factory, hashes=None):
                     assert connection.execute('SELECT value FROM preserved').fetchall() == [('synthetic existing record',)]
 
 
+def test_missing_certificate_source_is_not_created(deployment, tmp_path):
+    missing = tmp_path / 'missing-certificates'
+    env = dict(deployment.env, SEC10_CERT_DIR=str(missing))
+    result = subprocess.run([*deployment.command, 'run', '--rm', '--no-deps', 'app'],
+                            env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0
+    assert 'does not exist' in result.stderr.lower(), result.stderr
+    assert not missing.exists(), 'Compose must not create missing certificate sources.'
+
+
 @pytest.mark.parametrize('version', [ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3])
 def test_verified_gateway_and_upstream(deployment, version):
     status, headers, body = deployment.request(extra='X-Forwarded-Proto: http\r\nForwarded: proto=http;host=evil.example\r\n', version=version)
