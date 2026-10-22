@@ -2243,3 +2243,11 @@ Receipt lookup establishes that a matching row exists. It does not prove ballot
 integrity, inclusion in a published tally, encryption or anonymity of the stored
 data. The underlying baseline still links votes to voter identities. Existing
 SEC08 verification remains required for confirmation and results.
+
+
+
+### SEC15 - Independent Tally Validation
+Before any election result is officially published by an administrator, the system independently recalculates the tally directly from the verified ballot subset. 
+- **Validation:** Compares the primary counting engine's output against the raw recalculation.
+- **Enforcement:** If a mismatch is detected, a `ValueError` is raised, permanently blocking publication.
+- **Auditing:** Every validation attempt (success or failure) generates a tamper-evident audit log under the `integrity.tally_validation` event type.
