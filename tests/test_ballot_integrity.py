@@ -15,6 +15,11 @@ OTHER_KEY = '22' * 32
 NOW = 2_000_000_000
 
 
+def snapshot(election_id, ids):
+    return [dict(id=candidate, election_id=election_id, name=f'Candidate {candidate}',
+                 description='Test description', display_order=candidate) for candidate in ids]
+
+
 @pytest.fixture
 def configured():
     app = Flask(__name__)
@@ -28,7 +33,7 @@ def configured():
 @pytest.fixture
 def fields():
     return dict(election_id=9, voter_id=12,
-                candidate_set_digest=integrity.candidate_set_digest(9, [31, 7, 44]),
+                candidate_set_digest=integrity.candidate_set_digest(9, snapshot(9, [31, 7, 44])),
                 ranking=[31, 7, 44], session_binding='ab' * 32, nonce='cd' * 32,
                 issued_at=NOW, expires_at=NOW + 300)
 
@@ -60,7 +65,7 @@ def test_unmodified_roundtrip_and_immutable_result(configured, fields):
 def test_canonical_order_and_independent_mac_calculation(configured, fields):
     envelope = integrity.seal_submission(fields)
     assert integrity.seal_submission(dict(reversed(list(fields.items())))) == envelope
-    label = b'evp-sec08:submission:v1'
+    label = b'evp-sec08:submission:v2'
     subkey = hmac.digest(bytes.fromhex(KEY), label + b':key', 'sha256')
     expected = hmac.new(subkey, label + b'\0' + envelope['payload'].encode(), hashlib.sha256).hexdigest()
     assert envelope['tag'] == expected
@@ -68,7 +73,7 @@ def test_canonical_order_and_independent_mac_calculation(configured, fields):
 
 
 @pytest.mark.parametrize('field,value', [
-    ('version', 2), ('key_id', 'other'), ('election_id', 10), ('voter_id', 13),
+    ('version', 3), ('key_id', 'other'), ('election_id', 10), ('voter_id', 13),
     ('candidate_set_digest', 'ff' * 32), ('ranking', [7, 31, 44]),
     ('session_binding', 'ac' * 32), ('nonce', 'ce' * 32),
     ('issued_at', NOW + 1), ('expires_at', NOW + 299),
@@ -140,17 +145,17 @@ def test_signer_rejects_invalid_schema(configured, fields, change):
 @pytest.mark.parametrize('count', [1, 2, 7, 1000])
 def test_dynamic_candidate_rankings(configured, fields, count):
     fields['ranking'] = list(range(count, 0, -1))
-    fields['candidate_set_digest'] = integrity.candidate_set_digest(9, fields['ranking'])
+    fields['candidate_set_digest'] = integrity.candidate_set_digest(9, snapshot(9, fields['ranking']))
     assert verify(integrity.seal_submission(fields), fields).ranking == tuple(fields['ranking'])
 
 
-def test_candidate_digest_binds_membership_not_display_order():
-    digest = integrity.candidate_set_digest(9, [31, 7, 44])
-    assert digest == integrity.candidate_set_digest(9, [44, 31, 7])
-    assert digest != integrity.candidate_set_digest(10, [31, 7, 44])
-    assert digest != integrity.candidate_set_digest(9, [31, 7, 45])
+def test_candidate_digest_binds_membership_independent_of_input_order():
+    digest = integrity.candidate_set_digest(9, snapshot(9, [31, 7, 44]))
+    assert digest == integrity.candidate_set_digest(9, snapshot(9, [44, 31, 7]))
+    assert digest != integrity.candidate_set_digest(10, snapshot(10, [31, 7, 44]))
+    assert digest != integrity.candidate_set_digest(9, snapshot(9, [31, 7, 45]))
     with pytest.raises(integrity.BallotIntegrityError):
-        integrity.candidate_set_digest(9, [31, 31])
+        integrity.candidate_set_digest(9, snapshot(9, [31, 31]))
 
 
 def test_new_nonces_are_random_hex():

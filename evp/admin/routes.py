@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 from flask import Blueprint, flash, g, redirect, render_template, request, url_for
 from sqlalchemy.exc import SQLAlchemyError
@@ -125,16 +126,21 @@ def results(election_id):
     except ValueError:
         db.session.rollback()
         return _results_unavailable(election, "Results are unavailable because counting data is invalid.", 409)
-    rows = [(candidate, result["first_choices"][candidate.id]) for candidate in election.candidates]
+    # Freeze the verified labels while the snapshot lock is still held. Commit
+    # expires ORM objects; rendering them afterward could publish changed names.
+    rows = [(SimpleNamespace(id=candidate.id, name=candidate.name), result["first_choices"][candidate.id])
+            for candidate in election.candidates]
+    names = {candidate.id: candidate.name for candidate, _ in rows}
+    display_election = SimpleNamespace(id=election.id, title=election.title, status=election.status)
     try:
         audit.record("election.results_view", target_type="election", target_id=election.id,
                      details={"status": election.status}, commit=True)
     except (audit.AuditLogError, SQLAlchemyError):
         db.session.rollback()
         return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
-    return render_template("admin/results.html", election=election, rows=rows,
+    return render_template("admin/results.html", election=display_election, rows=rows,
                            total=result["total"], result=result, counting_error=None,
-                           candidate_names={candidate.id: candidate.name for candidate in election.candidates}), 200, {"Cache-Control": "no-store"}
+                           candidate_names=names), 200, {"Cache-Control": "no-store"}
 
 
 def _results_unavailable(election, message, status):

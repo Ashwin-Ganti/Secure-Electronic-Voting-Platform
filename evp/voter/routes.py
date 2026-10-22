@@ -57,9 +57,8 @@ def election_detail(election_id):
         except ValueError as error:
             flash(str(error), "danger")
         else:
-            names = {candidate.id: candidate.name for candidate in election.candidates}
             response = render_template("voter/review.html", election=election, envelope=envelope,
-                choices=[names[candidate_id] for candidate_id in verified.ranking])
+                choices=verified.choices)
             return response, 200, {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
     return render_template("voter/election.html", election=election,
                            vote=existing_vote(g.user.id, election.id), ranks=ranks,

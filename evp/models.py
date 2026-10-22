@@ -52,6 +52,11 @@ class Candidate(db.Model):
     election = db.relationship("Election", back_populates="candidates")
     votes = db.relationship("Vote", back_populates="candidate")
 
+    def integrity_data(self):
+        """SEC08 semantic candidate snapshot; retain exact displayed text/order."""
+        return {"id": self.id, "election_id": self.election_id, "name": self.name,
+                "description": self.description, "display_order": self.display_order}
+
 
 class Vote(db.Model):
     id = db.Column(db.Integer, primary_key=True)

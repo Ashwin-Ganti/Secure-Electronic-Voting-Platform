@@ -34,3 +34,11 @@ def cast_vote(user, election, ranking):
     binding = new_nonce()
     envelope, _ = prepare_ballot(user.id, election.id, ranking, binding)
     return accept_vote(user, election, **envelope, session_binding=binding)
+
+
+def current_candidate_digest(election_id):
+    from evp.extensions import db
+    from evp.models import Candidate
+    from evp.services.ballot_integrity import candidate_set_digest
+    candidates = db.session.scalars(db.select(Candidate).where(Candidate.election_id == election_id)).all()
+    return candidate_set_digest(election_id, [candidate.integrity_data() for candidate in candidates])

@@ -47,7 +47,7 @@ def mutate(kind, vote_id):
             'evidence_election': 'UPDATE ballot_integrity SET election_id=999 WHERE vote_id=:id',
             'tag': "UPDATE ballot_integrity SET tag='bad' WHERE vote_id=:id",
             'payload': "UPDATE ballot_integrity SET payload='{}' WHERE vote_id=:id",
-            'version': 'UPDATE ballot_integrity SET version=2 WHERE vote_id=:id',
+            'version': 'UPDATE ballot_integrity SET version=3 WHERE vote_id=:id',
             'key_id': "UPDATE ballot_integrity SET key_id='fake' WHERE vote_id=:id",
             'nonce': "UPDATE ballot_integrity SET nonce_digest='bad' WHERE vote_id=:id",
             'digest': "UPDATE ballot_integrity SET candidate_set_digest='bad' WHERE vote_id=:id",

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from flask import current_app
 
-VERSION = 1
+VERSION = 2  # v1 authenticated only candidate IDs, not their displayed meaning.
 MAX_PAYLOAD_BYTES = 65536
 MAX_CANDIDATES = 1000
 MAX_LIFETIME_SECONDS = 300
@@ -193,15 +193,41 @@ def new_nonce():
     return secrets.token_hex(32)
 
 
-def candidate_set_digest(election_id, candidate_ids):
-    """Bind membership to an election; display order does not change membership."""
-    if (not _integer(election_id) or not isinstance(candidate_ids, (list, tuple))
-            or not 1 <= len(candidate_ids) <= MAX_CANDIDATES
-            or any(not _integer(candidate) for candidate in candidate_ids)
-            or len(set(candidate_ids)) != len(candidate_ids)):
+def candidate_set_digest(election_id, candidates):
+    """v2 binds IDs, election membership, names, descriptions and display order.
+
+    Input collection order is irrelevant; the explicit display_order values are
+    authenticated. Bare ID lists are rejected to prevent accidental v1 fallback.
+    """
+    fields = {"id", "election_id", "name", "description", "display_order"}
+    if (not _integer(election_id) or not isinstance(candidates, (list, tuple))
+            or not 1 <= len(candidates) <= MAX_CANDIDATES):
         raise BallotIntegrityError()
-    data = {"election_id": election_id, "candidate_ids": sorted(candidate_ids)}
-    return hashlib.sha256(b"evp-sec08:candidate-set:v1\x00" + _canonical(data).encode()).hexdigest()
+    for candidate in candidates:
+        if (not isinstance(candidate, dict) or set(candidate) != fields
+                or not _integer(candidate["id"]) or type(candidate["election_id"]) is not int
+                or candidate["election_id"] != election_id
+                or not isinstance(candidate["name"], str) or not candidate["name"]
+                or not isinstance(candidate["description"], str)
+                or type(candidate["display_order"]) is not int
+                or not -MAX_INTEGER <= candidate["display_order"] <= MAX_INTEGER):
+            raise BallotIntegrityError()
+        try:
+            candidate["name"].encode("utf-8")
+            candidate["description"].encode("utf-8")
+        except UnicodeError:
+            raise BallotIntegrityError() from None
+    if len({candidate["id"] for candidate in candidates}) != len(candidates):
+        raise BallotIntegrityError()
+    data = {"version": VERSION, "election_id": election_id,
+            "candidates": sorted(candidates, key=lambda candidate: candidate["id"])}
+    # Metadata is hashed, not embedded in the envelope. Stream canonical JSON so
+    # 1,000 candidates/long descriptions need not fit the 64-KiB envelope limit.
+    digest = hashlib.sha256(b"evp-sec08:candidate-set:v2\x00")
+    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    for chunk in encoder.iterencode(data):
+        digest.update(chunk.encode("utf-8"))
+    return digest.hexdigest()
 
 
 def seal_submission(fields):

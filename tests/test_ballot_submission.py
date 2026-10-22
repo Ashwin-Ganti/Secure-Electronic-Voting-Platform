@@ -11,7 +11,7 @@ from evp.models import AuditLog, BallotIntegrity, BallotReview, Candidate, Elect
 from evp.services import audit, ballot_integrity as integrity
 from evp.services.ballot_submission import BallotConflict, accept_ballot, prepare_ballot
 from evp.services.voting import cast_vote
-from tests.ballot_helpers import review_fields
+from tests.ballot_helpers import review_fields, current_candidate_digest
 
 URL = '/voter/elections/1'
 RANKS = {'rank_1': '2', 'rank_2': '1', 'rank_3': '3'}
@@ -42,7 +42,7 @@ def test_review_acceptance_and_storage_evidence(app, client, reviewed):
         assert db.session.get(BallotReview, (vote.user_id, vote.election_id)).consumed
         expected = dict(vote_id=vote.id, voter_id=vote.user_id, election_id=vote.election_id,
             ranking=[p.candidate_id for p in vote.preferences], first_choice_id=vote.candidate_id,
-            candidate_set_digest=integrity.candidate_set_digest(1, [1, 2, 3]),
+            candidate_set_digest=current_candidate_digest(1),
             nonce_digest=evidence.nonce_digest, accepted_at=evidence.accepted_at)
         assert integrity.verify_storage(evidence.payload, evidence.tag, expected_fields=expected) == (2, 1, 3)
         assert db.session.scalar(db.select(db.func.count(BallotIntegrity.vote_id))) == 1
@@ -60,7 +60,7 @@ def test_review_shows_signed_order_and_no_cache(app, client, login):
 @pytest.mark.parametrize('change', [
     {'ranking': [1, 2, 3]}, {'election_id': 2}, {'voter_id': 3},
     {'session_binding': 'ab' * 32}, {'nonce': 'cd' * 32},
-    {'candidate_set_digest': 'ef' * 32}, {'version': 2}, {'key_id': 'unknown'},
+    {'candidate_set_digest': 'ef' * 32}, {'version': 3}, {'key_id': 'unknown'},
 ])
 def test_modified_envelope_not_accepted(app, client, reviewed, change):
     payload = json.loads(reviewed['payload']) | change
@@ -160,7 +160,7 @@ def test_no_server_review_or_direct_unsigned_service_bypass(app):
         now = int(time.time())
         binding = integrity.new_nonce()
         envelope = integrity.seal_submission(dict(election_id=1, voter_id=voter.id,
-            ranking=[1, 2, 3], candidate_set_digest=integrity.candidate_set_digest(1, [1, 2, 3]),
+            ranking=[1, 2, 3], candidate_set_digest=current_candidate_digest(1),
             issued_at=now, expires_at=now + 300, session_binding=binding, nonce=integrity.new_nonce()))
         with pytest.raises(integrity.BallotIntegrityError):
             cast_vote(voter, election, **envelope, session_binding=binding)

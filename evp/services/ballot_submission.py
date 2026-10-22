@@ -3,11 +3,18 @@ import hashlib
 import hmac
 import json
 import time
+from dataclasses import dataclass
 
 from ..extensions import db
 from ..models import BallotIntegrity, BallotReview, Candidate, Election, User, Vote, VotePreference
 from . import ballot_integrity as integrity
 from .voting import LEGACY_MESSAGE, existing_vote, has_legacy_votes
+
+
+@dataclass(frozen=True)
+class PreparedReview:
+    ranking: tuple[int, ...]
+    choices: tuple[str, ...]
 
 
 class BallotConflict(ValueError):
@@ -38,15 +45,22 @@ def _lock_and_check(user_id, election_id):
             Vote.election_id == election_id, BallotIntegrity.vote_id.is_(None)).limit(1))
     if unsigned is not None:
         raise BallotConflict('This election contains unsigned ballots. Create a new election for verified submissions.')
-    candidates = list(db.session.scalars(db.select(Candidate.id).where(
-        Candidate.election_id == election_id)).all())
+    old_evidence = db.session.scalar(db.select(BallotIntegrity.vote_id).where(
+        BallotIntegrity.election_id == election_id,
+        BallotIntegrity.version != integrity.VERSION).limit(1))
+    if old_evidence is not None:
+        raise BallotConflict('This election contains older ballot evidence. Create a new election for metadata-verified ballots.')
+    candidates = [candidate.integrity_data() for candidate in db.session.scalars(
+        db.select(Candidate).where(Candidate.election_id == election_id)
+        .execution_options(populate_existing=True)).all()]
     return user, election, candidates
 
 
 def _ranking(candidate_ids, candidates):
+    expected = {candidate['id'] for candidate in candidates}
     if (not candidates or not isinstance(candidate_ids, (list, tuple))
             or any(type(candidate) is not int for candidate in candidate_ids)
-            or len(candidate_ids) != len(candidates) or set(candidate_ids) != set(candidates)):
+            or len(candidate_ids) != len(candidates) or set(candidate_ids) != expected):
         raise ValueError('Rank every candidate exactly once, using candidates from this election.')
 
 
@@ -75,8 +89,10 @@ def prepare_ballot(user_id, election_id, candidate_ids, session_binding):
         review.payload_digest = _digest(envelope['payload'])
         review.expires_at = verified.expires_at
         review.consumed = False
+        names = {candidate['id']: candidate['name'] for candidate in candidates}
+        prepared = PreparedReview(verified.ranking, tuple(names[candidate] for candidate in verified.ranking))
         db.session.commit()
-        return envelope, verified
+        return envelope, prepared
     except Exception:
         db.session.rollback()
         raise

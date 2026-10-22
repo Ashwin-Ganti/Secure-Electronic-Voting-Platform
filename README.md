@@ -701,7 +701,7 @@ including template escaping; they have not been deliberately disabled.
 SEC08 now covers preparation and final acceptance. The UI requires **Review ballot**
 then **Confirm vote**. Preparing a review creates no accepted Vote. Its authenticated
 payload is rendered in rank order, bound to the voter, session, election and current
-candidate membership. A new review replaces the older server-side review for that
+candidate IDs, names, descriptions, display orders and election membership. A new review replaces the older server-side review for that
 voter/election, even if an old signed cookie is replayed. Confirmation accepts only
 the payload and tag, revalidates them and checks current eligibility/candidate state.
 
@@ -721,7 +721,8 @@ independent raw-count query. A SQLite write transaction keeps verification, coun
 and any saved-draw creation coherent with concurrent application writes. ORM state
 is refreshed on every count, so an earlier successful verification cannot certify
 later-modified rows. Missing evidence, unsigned ballots, altered records or metadata,
-and moved/orphaned ballot/evidence records block the entire election result.
+candidate text/display-order changes, and moved/orphaned ballot/evidence records
+block the entire election result.
 
 The application returns HTTP 409 with no counts, rounds, winner or draw on integrity
 failure, and records a sanitized `integrity.tally_blocked` event without voter/ballot
@@ -734,7 +735,7 @@ These controls cover the AC1–AC4 flow for the documented server-issued payload
 per-record tampering threat model. They do not implement ballot secrecy, voter
 signatures, encryption or end-to-end verifiable voting. Complete deletion of a Vote
 and its evidence together, whole-database rollback, and tampering with a valid saved
-draw or election metadata beyond candidate membership are not authenticated by the
+draw or election-level metadata (such as the election title) are not authenticated by the
 per-ballot MAC. Do not claim election completeness or universal tally integrity.
 
 ### Setup and existing data
@@ -864,3 +865,38 @@ rotation, and database/event failures without exposing payloads or driver errors
 These tests validate the scoped threat model; they do not establish protection
 against a compromised browser before review, stolen session, compromised server
 key, whole-election deletion/rollback, or altered saved-draw priorities.
+
+
+### SEC08 version 2 — authenticated candidate meaning
+
+Version 2 binds each candidate's exact ID, election ID, name, description and
+integer display order into the authenticated candidate-set digest. The snapshot
+is canonically sorted by candidate ID, so query/input ordering is irrelevant;
+changing a display-order value, candidate label or description changes the digest.
+The candidate metadata is hashed rather than embedded in ballot envelopes. Hashing
+streams canonical JSON, so long descriptions and 1,000 candidates do not consume
+the envelope's 64-KiB allowance. Ranking order remains authenticated separately.
+
+Preparation and confirmation query fresh candidate metadata under the acceptance
+lock; tally verification reconstructs the same snapshot from fresh rows. Review
+names come from the exact prepared snapshot, and result labels are copied while
+the verified snapshot lock is held. Rendering does not reload changed labels after
+the commit. Changes after preparation reject the confirmation; changes after
+acceptance block all results without publishing altered candidate names or counts.
+
+This is an authenticated format change from version 1 to version 2, not a key-ID
+change: `BALLOT_INTEGRITY_KEY_ID=v1` can remain unchanged. No new tables or key
+rotation are required. **Version-1 pending reviews must be prepared again. Existing
+version-1 accepted ballots are preserved but cannot produce verified results or
+share an election with new version-2 submissions. Create a new election for the
+new format.** Do not change their version column or re-sign them from current
+metadata: version 1 never authenticated those original labels, so their historical
+meaning cannot be certified retrospectively. No automatic reset, data deletion or
+historical re-signing is performed.
+
+Additional regression checks are in `tests/test_candidate_metadata_integrity.py`:
+SQL name swaps, descriptions, display order and membership changes; corrupted
+snapshot fields; large Unicode metadata; genuine old-format signatures; and label
+changes between verification commit and template rendering. Foreign-key policy,
+request throttling, recovery workflows and saved-draw authentication remain
+separately scoped as described in the issue dependency assessment.
