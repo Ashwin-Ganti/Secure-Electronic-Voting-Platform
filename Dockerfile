@@ -17,3 +17,4 @@ FROM runtime AS development
 COPY requirements-dev.txt ./
 RUN python -m pip install --no-cache-dir -r requirements-dev.txt
 COPY tests/ ./tests/
+COPY tools/ ./tools/

@@ -74,6 +74,12 @@ structure/foreign-key checks. The real proxy ballot regression requires the
 isolated docker/compose.sec19-test.yaml project documented in docker/nginx/README.md;
 never opt that test into a development database. Preserve existing SEC-02 locks,
 uniqueness and acceptance transactions; SEC-19 does not introduce duplicate voting controls.
+SEC-19 load profiles are opt-in via docker/compose.sec19-load.yaml and
+`python -m tools.load_test`; use only its disposable volume/project. See
+tools/README.md for exact commands and docs/sec19/README.md for measured results.
+Do not add timing-sensitive benchmarks to mandatory CI or report rejected-request
+throughput as successful voting capacity. Keep credentials and row snapshots out
+of aggregate reports.
 See README.md for the local .env setup. Source files are copied during build;
 rebuild after source or dependency changes. No host virtual environment is mounted.
 

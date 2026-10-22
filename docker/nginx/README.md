@@ -100,8 +100,9 @@ Local rate/burst filtering cannot protect a saturated host/network or identify
 distributed hostile clients. Managed DDoS mitigation, WAF/CDN, distributed load
 balancing, horizontally scaled application instances and a production database
 architecture are outside scope. Existing SEC-01/SEC-05/MFA/audit/SEC-02 controls
-are reused, not newly implemented by SEC-19. Measured load targets and SQLite
-load profiles are addressed in later SEC-19 checkpoints.
+are reused, not newly implemented by SEC-19. See the [load tool](../../tools/README.md)
+and [measured prototype results](../../docs/sec19/README.md) for the workload,
+recovery and post-load data evidence.
 
 ## SQLite pressure and explicit integrity checks
 
