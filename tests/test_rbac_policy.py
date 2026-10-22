@@ -138,7 +138,7 @@ def test_documented_inventory_matches_registered_paths_and_methods(policy_app):
 def test_only_explicit_public_workflows_have_public_application_methods():
     public = {endpoint for endpoint, methods in ROUTE_POLICIES.items()
               if any(policy.access is Access.PUBLIC for policy in methods.values())}
-    assert public == {'index', 'static', 'auth.login', 'auth.register',
+    assert public == {'index', 'static', 'auth.login', 'auth.register', 'auth.forgot_password',
                       'auth.mfa_verify', 'auth.mfa_setup', 'auth.logout'}
 
 
@@ -146,6 +146,8 @@ def test_only_explicit_public_workflows_have_public_application_methods():
     ('index', 'GET'), ('static', 'GET'), ('static', 'HEAD'),
     ('auth.login', 'GET'), ('auth.login', 'POST'),
     ('auth.register', 'GET'), ('auth.register', 'POST'),
+    ('auth.forgot_password', 'GET'), ('auth.forgot_password', 'HEAD'),
+    ('auth.forgot_password', 'POST'),
     ('auth.mfa_verify', 'POST'), ('auth.mfa_setup', 'GET'), ('auth.logout', 'POST'),
 ])
 def test_public_workflow_decisions_allow_anonymous_and_pending_mfa(endpoint, method):

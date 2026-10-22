@@ -136,6 +136,9 @@ ROUTE_POLICIES = MappingProxyType({
     "static": _get(_PUBLIC),
     "auth.login": _get_post(_PUBLIC, _PUBLIC),
     "auth.register": _get_post(_PUBLIC, _PUBLIC),
+    # SEC-04 / FEA-005 — Recovery must be reachable before authentication.
+    # Public routing retains the handler's CSRF, TOTP and password-policy checks.
+    "auth.forgot_password": _get_post(_PUBLIC, _PUBLIC),
     "auth.mfa_verify": _get_post(_PUBLIC, _PUBLIC),
     "auth.mfa_setup": _get_post(_PUBLIC, _PUBLIC),
     # Logout must remain available to anonymous and MFA-pending browsers too.

@@ -103,6 +103,7 @@ Permission names are the exact declarations in the policy module.
 | `static` | `/static/<path:filename>` | GET | Public assets |
 | `auth.login` | `/login` | GET, POST | Public authentication flow |
 | `auth.register` | `/register` | GET, POST | Public verified synthetic-card registration; existing CSRF and password policy |
+| `auth.forgot_password` | `/forgot-password` | GET, POST | Public recovery entry; existing CSRF, authenticator verification and password policy; authenticated users redirect to password update |
 | `auth.mfa_verify` | `/mfa` | GET, POST | Public entry to existing server-validated pending-MFA flow |
 | `auth.mfa_setup` | `/mfa/setup` | GET, POST | Public entry to existing server-validated pending-MFA enrollment |
 | `auth.logout` | `/logout` | POST | Public session termination, including anonymous/pending-MFA browsers |
