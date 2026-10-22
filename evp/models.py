@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from unicodedata import normalize
 
 from sqlalchemy import DDL, event
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -20,12 +21,61 @@ class User(db.Model):
 
     elections = db.relationship("Election", foreign_keys="Election.created_by", back_populates="creator")
     votes = db.relationship("Vote", back_populates="user")
+    # SEC-01 — A stored account link identifies which synthetic elector to query;
+    # it is not an eligibility decision or proof of real-world identity.
+    registry_link = db.relationship("VoterRegistryLink", back_populates="user", uselist=False)
 
     def set_password(self, password):
-        self.password_hash = generate_password_hash(password)
+        # Password policy — Canonically equivalent Unicode passphrases should
+        # authenticate consistently. Werkzeug still supplies salted scrypt.
+        self.password_hash = generate_password_hash(normalize("NFC", password))
 
     def check_password(self, password):
-        return check_password_hash(self.password_hash, password)
+        normalized = normalize("NFC", password)
+        if check_password_hash(self.password_hash, normalized):
+            return True
+        # Password policy — Preserve access to pre-policy Unicode credentials
+        # until their owner can authenticate and replace them through the form.
+        return normalized != password and check_password_hash(self.password_hash, password)
+
+
+# Password policy — Hashes do not reveal password length or weakness. Record an
+# assessment only after checking the entered password, bound to that credential
+# and policy version. A separate table preserves existing User rows on upgrade.
+class PasswordPolicyAssessment(db.Model):
+    __tablename__ = "password_policy_assessment"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    credential_digest = db.Column(db.String(64), nullable=False)
+    policy_version = db.Column(db.Integer, nullable=False)
+    compliant = db.Column(db.Boolean, nullable=False, default=False)
+
+
+# SEC-01 — Account-to-authority mapping: keep this in the application database
+# without adding columns to existing User rows. A reference alone grants no vote.
+class VoterRegistryLink(db.Model):
+    __tablename__ = "voter_registry_link"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    # Cross-database foreign keys are unavailable; the eligibility service must
+    # independently confirm this reference exists in citizen_registry.sqlite.
+    elector_reference = db.Column(db.String(80), unique=True, nullable=False)
+
+    user = db.relationship("User", back_populates="registry_link")
+
+
+# SEC-01 — Explicit administrator approval belongs to an account, its current
+# card, and one election. A verified card alone must never grant ballot access.
+# Separate tables let init-db extend existing databases without changing User.
+class VoterElectionApproval(db.Model):
+    __tablename__ = "voter_election_approval"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), primary_key=True)
+    elector_reference = db.Column(db.String(80), nullable=False)
+    approved = db.Column(db.Boolean, nullable=False, default=False)
+    reviewed_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    reviewed_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
 
 
 class Election(db.Model):
@@ -175,3 +225,125 @@ for trigger_name, operation in (("audit_log_no_update", "UPDATE"), ("audit_log_n
         f"CREATE TRIGGER IF NOT EXISTS {trigger_name} BEFORE {operation} ON audit_log "
         "BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END"
     ).execute_if(dialect="sqlite"))
+
+
+# SEC-01 — Synthetic authoritative elector registry (coursework data only).
+# These models use a separate SQLite bind; they are not application User records
+# and do not assert real-world identity or connect to an electoral-roll service.
+class SyntheticElector(db.Model):
+    __bind_key__ = "registry"
+    __tablename__ = "synthetic_elector"
+
+    reference = db.Column(db.String(80), primary_key=True)
+    active = db.Column(db.Boolean, nullable=False, default=True)
+    enrolled = db.Column(db.Boolean, nullable=False, default=True)
+
+    citizen_profile = db.relationship("SyntheticCitizenProfile", back_populates="elector", uselist=False)
+
+    election_eligibilities = db.relationship(
+        "ElectionEligibility", back_populates="elector"
+    )
+
+
+# SEC-01 — Synthetic demographic authority: use an additive profile table so
+# existing registry rows, card hashes and eligibility decisions need no reset or
+# ALTER TABLE. Unknown profiles grant no citizenship/age permission.
+class SyntheticCitizenProfile(db.Model):
+    __bind_key__ = "registry"
+    __tablename__ = "synthetic_citizen_profile"
+
+    elector_reference = db.Column(db.String(80), db.ForeignKey("synthetic_elector.reference"), primary_key=True)
+    full_name = db.Column(db.String(160), nullable=False)
+    date_of_birth = db.Column(db.Date, nullable=False)
+    is_citizen = db.Column(db.Boolean, nullable=False, default=False)
+
+    elector = db.relationship("SyntheticElector", back_populates="citizen_profile")
+
+    def age_on(self, on_date=None):
+        # SEC-01 — Derive completed years from DOB; use the UTC calendar date in
+        # Python and SQLite alike for consistent local/Docker behavior. In this
+        # demo a leap-day birthday advances on March 1 in a non-leap year.
+        today = on_date or utc_now().date()
+        born = self.date_of_birth
+        if born is None or born > today:
+            return None
+        return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+
+    @property
+    def age(self):
+        return self.age_on()
+
+
+# SEC-01 — Election-specific authority: each decision belongs to one elector
+# and one application election, rather than a global User.is_eligible flag.
+class ElectionEligibility(db.Model):
+    __bind_key__ = "registry"
+    __tablename__ = "election_eligibility"
+
+    id = db.Column(db.Integer, primary_key=True)
+    elector_reference = db.Column(
+        db.String(80), db.ForeignKey("synthetic_elector.reference"), nullable=False
+    )
+    # SQLite cannot enforce foreign keys across these database files. This ID
+    # refers to Election.id in evp.sqlite; server-side code supplies it at seeding.
+    election_id = db.Column(db.Integer, nullable=False)
+    eligible = db.Column(db.Boolean, nullable=False, default=False)
+    reason = db.Column(db.String(200), nullable=False, default="")
+    __table_args__ = (
+        db.UniqueConstraint("elector_reference", "election_id"),
+    )
+
+    elector = db.relationship("SyntheticElector", back_populates="election_eligibilities")
+
+
+# SEC-01 — Card verification credential: store a salted Werkzeug hash, never
+# the submitted code. Knowledge of this synthetic credential demonstrates only
+# the coursework card-linking workflow, not a person's real-world identity.
+class ElectorVerificationCredential(db.Model):
+    __bind_key__ = "registry"
+    __tablename__ = "elector_verification_credential"
+
+    elector_reference = db.Column(
+        db.String(80), db.ForeignKey("synthetic_elector.reference"), primary_key=True
+    )
+    verification_code_hash = db.Column(db.String(255), nullable=False)
+
+    def set_code(self, code):
+        self.verification_code_hash = generate_password_hash(code)
+
+    def check_code(self, code):
+        return check_password_hash(self.verification_code_hash, code)
+
+
+# SEC-01 — Read-only SQLite inspection view. Age is calculated on every query,
+# rather than persisted as a number that becomes wrong after a birthday. This
+# is registry eligibility only; admin approval lives in the application DB.
+_CITIZEN_OVERVIEW = """
+CREATE VIEW IF NOT EXISTS citizen_registry_overview AS
+WITH details AS (
+    SELECT s.reference AS elector_reference, p.full_name, p.date_of_birth,
+           CASE WHEN p.date_of_birth <= date('now') THEN
+               CAST(strftime('%%Y', 'now') AS INTEGER) - CAST(strftime('%%Y', p.date_of_birth) AS INTEGER)
+               - (strftime('%%m-%%d', 'now') < strftime('%%m-%%d', p.date_of_birth))
+           ELSE NULL END AS age,
+           p.is_citizen, s.active, s.enrolled
+    FROM synthetic_elector s
+    LEFT JOIN synthetic_citizen_profile p ON p.elector_reference = s.reference
+)
+SELECT d.*,
+       CASE WHEN d.age IS NULL THEN 'Unknown'
+            WHEN d.age < 13 THEN '0-12' WHEN d.age < 18 THEN '13-17'
+            WHEN d.age < 25 THEN '18-24' WHEN d.age < 40 THEN '25-39'
+            WHEN d.age < 60 THEN '40-59' ELSE '60+' END AS age_group,
+       e.election_id, COALESCE(e.eligible, 0) AS registry_eligible,
+       CASE WHEN trim(d.full_name) <> '' AND d.age >= 18 AND d.is_citizen = 1 AND d.active = 1 AND d.enrolled = 1
+            THEN 1 ELSE 0 END AS citizen_eligible,
+       CASE WHEN trim(d.full_name) <> '' AND d.age >= 18 AND d.is_citizen = 1 AND d.active = 1 AND d.enrolled = 1 AND e.eligible = 1
+            THEN 1 ELSE 0 END AS eligible
+FROM details d
+LEFT JOIN election_eligibility e ON e.elector_reference = d.elector_reference
+"""
+event.listen(db.metadatas["registry"], "after_create", DDL(_CITIZEN_OVERVIEW).execute_if(dialect="sqlite"))
+event.listen(db.metadatas["registry"], "before_drop", DDL(
+    "DROP VIEW IF EXISTS citizen_registry_overview"
+).execute_if(dialect="sqlite"))

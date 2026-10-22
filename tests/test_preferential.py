@@ -54,7 +54,7 @@ def test_service_rejects_invalid_ranking(app, ranking):
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
 
-def test_service_role_status_and_empty_election(app):
+def test_service_role_status_and_empty_election(app, grant_eligibility):
     with app.app_context():
         admin = db.session.scalar(db.select(User).where(User.role == "admin"))
         voter = db.session.scalar(db.select(User).where(User.role == "voter"))
@@ -67,6 +67,7 @@ def test_service_role_status_and_empty_election(app):
         empty = Election(title="Empty", creator=admin, status="open")
         db.session.add(empty)
         db.session.flush()
+        grant_eligibility(voter.username, empty.id)
         with pytest.raises(ValueError, match="Rank every candidate"):
             cast_vote(voter, empty, [])
 
@@ -120,7 +121,7 @@ def test_no_votes_and_one_candidate():
 def test_candidates_frozen_after_first_ballot(app, client, login, change_status):
     login()
     client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     for status in ("open", "closed", "draft"):
         change_status(1, status)  # SEC13: requested by one admin, approved by another
         response = client.post("/admin/elections/1/candidates/new", data={"name": "Late"}, follow_redirects=True)
@@ -129,16 +130,17 @@ def test_candidates_frozen_after_first_ballot(app, client, login, change_status)
         assert db.session.scalar(db.select(db.func.count(Candidate.id))) == 3
 
 
-def test_legacy_election_preserved_but_not_mixed(app, client, login):
+def test_legacy_election_preserved_but_not_mixed(app, client, login, grant_eligibility):
     with app.app_context():
         voter = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
         db.session.add(Vote(user_id=voter.id, election_id=1, candidate_id=1))
         db.session.commit()
-    login("demo-voter2", "DEMO-ONLY-voter2")
+    grant_eligibility("demo-voter2")
+    login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     assert b"legacy single-choice" in client.get("/voter/elections/1").data
     response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     assert b"legacy single-choice" in response.data
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     response = client.get("/admin/elections/1/results")
     assert b"legacy single-choice" in response.data
     assert b"Total votes recorded: <strong>1</strong>" in response.data
@@ -147,15 +149,16 @@ def test_legacy_election_preserved_but_not_mixed(app, client, login):
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
 
 
-def test_results_render_transfers_and_final_winner(app, client, login, change_status):
+def test_results_render_transfers_and_final_winner(app, client, login, change_status, grant_eligibility):
     with app.app_context():
         election = db.session.get(Election, 1)
         for index, ranking in enumerate([[1, 2, 3]] * 4 + [[2, 1, 3]] * 3 + [[3, 2, 1]] * 2):
             voter = User(username=f"count-voter-{index}", role="voter", password_hash="unused")
             db.session.add(voter)
             db.session.flush()
+            grant_eligibility(voter.username, election.id)
             cast_vote(voter, election, ranking)
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     response = client.get("/admin/elections/1/results")
     assert b"Round 2" in response.data
     assert b"Eliminated: Casey Example" in response.data
@@ -171,7 +174,8 @@ def test_additive_initialization_preserves_old_schema(tmp_path):
                            "election_id INTEGER NOT NULL, candidate_id INTEGER NOT NULL, created_at DATETIME NOT NULL)")
         connection.execute("INSERT INTO vote VALUES (1, 1, 1, 1, '2026-01-01 00:00:00')")
     app = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
-                      "SQLALCHEMY_DATABASE_URI": f"sqlite:///{path}"})
+                      "SQLALCHEMY_DATABASE_URI": f"sqlite:///{path}",
+                      "SQLALCHEMY_BINDS": {"registry": f"sqlite:///{tmp_path / 'registry.sqlite'}"}})
     assert app.test_cli_runner().invoke(args=["init-db"]).exit_code == 0
     with app.app_context():
         vote = db.session.get(Vote, 1)
@@ -216,21 +220,22 @@ def test_invalid_stored_preferences_stop_counting(app, client, login, damage):
             db.session.flush()
             vote.preferences[-1].candidate_id = candidate.id
         db.session.commit()
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     response = client.get("/admin/elections/1/results")
     assert response.status_code == 200
     assert b"incomplete or invalid" in response.data
     assert b"Provisional winner:" not in response.data
 
 
-def test_tie_results_and_preserved_invalid_input(app, client, login):
+def test_tie_results_and_preserved_invalid_input(app, client, login, grant_eligibility):
     login()
     response = client.post("/voter/elections/1", data={"rank_1": "3", "rank_2": "3", "rank_3": "1"})
     assert b'value="3" selected' in response.data
     client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
-    login("demo-voter2", "DEMO-ONLY-voter2")
+    grant_eligibility("demo-voter2")
+    login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     client.post("/voter/elections/1", data={"rank_1": "2", "rank_2": "1", "rank_3": "3"})
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     response = client.get("/admin/elections/1/results")
     assert b"Round 2" in response.data
     assert b"Unresolved tie for elimination" in response.data
@@ -246,7 +251,7 @@ def test_partial_submission_preserves_entered_rank(client, login):
 
 
 @pytest.mark.parametrize("candidate_count", [1, 2, 4, 7])
-def test_dynamic_candidate_count_full_workflow(app, client, login, change_status, candidate_count):
+def test_dynamic_candidate_count_full_workflow(app, client, login, change_status, candidate_count, grant_eligibility):
     """Exercise real admin/voter routes with IDs beyond the three demo candidates."""
     from html.parser import HTMLParser
 
@@ -268,7 +273,7 @@ def test_dynamic_candidate_count_full_workflow(app, client, login, change_status
             if tag == "select":
                 self.current = None
 
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     title = f"Dynamic {candidate_count} candidates"
     client.post("/admin/elections/new", data={"title": title})
     with app.app_context():
@@ -287,6 +292,7 @@ def test_dynamic_candidate_count_full_workflow(app, client, login, change_status
     assert len(candidate_ids) == candidate_count
     assert min(candidate_ids) > 3
 
+    grant_eligibility("demo-voter1", election_id)
     login()
     voter_url = f"/voter/elections/{election_id}"
     response = client.get(voter_url)
@@ -316,7 +322,7 @@ def test_dynamic_candidate_count_full_workflow(app, client, login, change_status
         assert [preference.rank for preference in ballot.preferences] == list(range(1, candidate_count + 1))
         assert election_result(election)["winner"] == ranking[0]
 
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     change_status(election_id, "closed")  # SEC13: requested by one admin, approved by another
     results = client.get(base + "/results")
     assert re.search(rb"Winner:\s*<strong>" + re.escape(winner_name.encode()) + rb"</strong>", results.data)

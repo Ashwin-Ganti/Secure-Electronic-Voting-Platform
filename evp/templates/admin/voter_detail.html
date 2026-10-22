@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+{% block title %}Review voter · EVP{% endblock %}
+{% block content %}
+<h1>Review voter: {{ voter.username }}</h1>
+{% if link %}
+<p>Linked card: <strong>{{ link.elector_reference }}</strong></p>
+{% else %}
+<div class="card form-card mb-4"><div class="card-body">
+<h2 class="h4">Link a synthetic voter card</h2>
+<p>The card reference and verification code must match the existing synthetic registry.</p>
+<form method="post" action="{{ url_for('admin.link_card', user_id=voter.id) }}">
+  <input type="hidden" name="csrf_token" value="{{ registry_csrf_token() }}">
+  {% include '_card_fields.html' %}
+  <button class="btn btn-primary">Verify and link card</button>
+</form></div></div>
+{% endif %}
+<h2 class="h4">Review election eligibility</h2>
+<p>Approval applies only to this account, its linked card and the selected election. Inactive or unenrolled electors cannot be approved.</p>
+<div class="table-responsive"><table class="table">
+<thead><tr><th>Election</th><th>Status</th><th>Eligibility</th><th>Actions</th></tr></thead><tbody>
+{% for election, decision in decisions %}
+<tr><td>{{ election.title }}</td><td>{{ election.status }}</td><td>{{ decision.message }}</td><td>
+{% if link %}
+{# SEC-01 — These forms request review; server-side admin/MFA, CSRF and registry
+   validation decide permission even if a caller constructs their own POST. #}
+<form method="post" action="{{ url_for('admin.review_eligibility', user_id=voter.id) }}" class="d-flex gap-2">
+  <input type="hidden" name="csrf_token" value="{{ registry_csrf_token() }}">
+  <input type="hidden" name="election_id" value="{{ election.id }}">
+  <button class="btn btn-success btn-sm" name="action" value="approve">Approve</button>
+  <button class="btn btn-outline-danger btn-sm" name="action" value="revoke">Revoke</button>
+</form>
+{% else %}Link a card first.{% endif %}
+</td></tr>
+{% else %}<tr><td colspan="4">No elections yet.</td></tr>{% endfor %}
+</tbody></table></div>
+<a href="{{ url_for('admin.voters') }}">Back to voters</a>
+{% endblock %}

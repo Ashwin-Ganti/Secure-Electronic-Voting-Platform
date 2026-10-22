@@ -12,7 +12,7 @@ def admins(app):
     """demo-admin plus a second administrator account."""
     with app.app_context():
         second = User(username="demo-admin2", role="admin")
-        second.set_password("DEMO-ONLY-admin2")
+        second.set_password("TEST-ONLY-long-admin2-pass")
         db.session.add(second)
         db.session.commit()
     return "demo-admin", "demo-admin2"

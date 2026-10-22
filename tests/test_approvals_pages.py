@@ -2,7 +2,7 @@
 from evp.extensions import db
 from evp.models import ApprovalRequest, Election, User
 
-ADMIN = ("demo-admin", "DEMO-ONLY-admin")
+ADMIN = ("demo-admin", "TEST-ONLY-long-admin-pass")
 
 
 def _status(app, election_id=1):
@@ -93,13 +93,13 @@ def test_dashboard_shows_pending_count(client, login, second_admin):
 
 def test_create_admin_command(app):
     runner = app.test_cli_runner()
-    result = runner.invoke(args=["create-admin", "demo-admin2"], input="DEMO-ONLY-admin2\nDEMO-ONLY-admin2\n")
+    result = runner.invoke(args=["create-admin", "demo-admin2"], input="TEST-ONLY-long-admin2-pass\nTEST-ONLY-long-admin2-pass\n")
     assert result.exit_code == 0 and "Administrator demo-admin2 created" in result.output
     with app.app_context():
         user = db.session.scalar(db.select(User).where(User.username == "demo-admin2"))
-        assert user.role == "admin" and user.check_password("DEMO-ONLY-admin2")
+        assert user.role == "admin" and user.check_password("TEST-ONLY-long-admin2-pass")
     # The new admin must use MFA like every other admin (SEC03).
-    response = app.test_client().post("/login", data={"username": "demo-admin2", "password": "DEMO-ONLY-admin2"})
+    response = app.test_client().post("/login", data={"username": "demo-admin2", "password": "TEST-ONLY-long-admin2-pass"})
     assert response.headers["Location"] == "/mfa"
 
 
@@ -108,6 +108,6 @@ def test_create_admin_rejects_bad_input(app):
     result = runner.invoke(args=["create-admin", "demo-voter1"], input="long-enough-pass\nlong-enough-pass\n")
     assert result.exit_code == 1 and "already exists" in result.output
     result = runner.invoke(args=["create-admin", "new-admin"], input="short\nshort\n")
-    assert result.exit_code == 1 and "at least 8 characters" in result.output
+    assert result.exit_code == 1 and "15–128 characters" in result.output
     with app.app_context():
         assert db.session.scalar(db.select(User).where(User.username == "new-admin")) is None

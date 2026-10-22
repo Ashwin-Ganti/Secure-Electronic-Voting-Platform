@@ -1,0 +1,26 @@
+{% extends 'base.html' %}
+{% block title %}My voter card · EVP{% endblock %}
+{% block content %}
+<h1>My voter card</h1>
+<p>Use only synthetic coursework card details. Card verification does not prove real identity.</p>
+{% if link %}
+<p>Linked card: <strong>{{ link.elector_reference }}</strong></p>
+<p>An administrator must approve your eligibility separately for each election. Linking a card alone does not allow voting.</p>
+{% else %}
+<div class="card form-card mb-4"><div class="card-body">
+<h2 class="h4">Link your card</h2>
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ registry_csrf_token() }}">
+  {% include '_card_fields.html' %}
+  <button class="btn btn-primary">Verify and link card</button>
+</form></div></div>
+{% endif %}
+<h2 class="h4">Election eligibility</h2>
+<div class="table-responsive"><table class="table">
+<thead><tr><th>Election</th><th>Status</th><th>Eligibility</th></tr></thead><tbody>
+{% for election, decision in decisions %}
+<tr><td>{{ election.title }}</td><td>{{ election.status }}</td><td>{{ decision.message }}</td></tr>
+{% else %}<tr><td colspan="3">No elections yet.</td></tr>{% endfor %}
+</tbody></table></div>
+<a href="{{ url_for('voter.dashboard') }}">Back to dashboard</a>
+{% endblock %}

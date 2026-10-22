@@ -4,6 +4,7 @@ from sqlalchemy.dialects.sqlite import insert
 
 from ..extensions import db
 from ..models import Candidate, ElectionTieDraw, Vote, VotePreference, utc_now
+from .eligibility import EligibilityDenied, check_eligibility
 
 
 LEGACY_MESSAGE = (
@@ -44,6 +45,11 @@ def cast_vote(user, election, candidate_ids):
         raise ValueError("Only voters can cast a vote.")
     if election.status != "open":
         raise ValueError("This election is not open.")
+    # SEC-01 — Recheck authority at submission time, even if a ballot was shown
+    # earlier. Calling this service directly must not bypass election eligibility.
+    decision = check_eligibility(user, election)
+    if not decision.allowed:
+        raise EligibilityDenied(decision)
     if existing_vote(user.id, election.id) is not None:
         raise ValueError("You have already voted in this election.")
     if has_legacy_votes(election.id):

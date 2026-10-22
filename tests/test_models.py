@@ -1,4 +1,5 @@
 from evp import create_app
+from evp.cli import DEMO_ACCOUNTS
 from evp.extensions import db
 from evp.models import Candidate, Election, User, Vote
 from evp.services.voting import cast_vote
@@ -20,18 +21,20 @@ def test_models_relationships_and_persistence(app):
         assert vote.user.votes[0].id == vote.id
         assert vote.candidate.votes[0].id == vote.id
         assert vote.created_at is not None
-        assert vote.user.password_hash != "DEMO-ONLY-voter1"
-        assert vote.user.check_password("DEMO-ONLY-voter1")
+        assert vote.user.password_hash != "TEST-ONLY-long-voter1-pass"
+        assert vote.user.check_password("TEST-ONLY-long-voter1-pass")
     # A second application instance verifies data survived beyond the original session.
     second = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
-                         "SQLALCHEMY_DATABASE_URI": app.config["SQLALCHEMY_DATABASE_URI"]})
+                         "SQLALCHEMY_DATABASE_URI": app.config["SQLALCHEMY_DATABASE_URI"],
+                         "SQLALCHEMY_BINDS": app.config["SQLALCHEMY_BINDS"]})
     with second.app_context():
-        assert db.session.scalar(db.select(db.func.count(User.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
         assert db.session.scalar(db.select(db.func.count(Election.id))) == 1
         assert db.session.scalar(db.select(db.func.count(Candidate.id))) == 3
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
         db.session.remove()
-        db.engine.dispose()
+        for engine in db.engines.values():
+            engine.dispose()
 
 
 def test_cli_initialization_and_repeatable_seed(app):
@@ -42,7 +45,7 @@ def test_cli_initialization_and_repeatable_seed(app):
         assert result.exit_code == 0
         assert "DEMO-ONLY" in result.output
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(User.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
         assert db.session.scalar(db.select(db.func.count(Election.id))) == 1
         assert db.session.scalar(db.select(db.func.count(Candidate.id))) == 3
         voter = db.session.scalar(db.select(User).where(User.role == "voter"))
@@ -66,11 +69,15 @@ def test_cli_initialization_and_repeatable_seed(app):
 
 def test_cli_on_fresh_database(tmp_path):
     app = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
-                      "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'fresh.sqlite'}"})
+                      "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'fresh.sqlite'}",
+                      "SQLALCHEMY_BINDS": {
+                          "registry": f"sqlite:///{tmp_path / 'fresh-registry.sqlite'}"
+                      }})
     runner = app.test_cli_runner()
     assert runner.invoke(args=["init-db"]).exit_code == 0
     assert runner.invoke(args=["seed-demo"]).exit_code == 0
-    assert app.test_client().post("/login", data={"username": "demo-admin", "password": "DEMO-ONLY-admin"}, follow_redirects=True).status_code == 200
+    assert app.test_client().post("/login", data={"username": "demo-admin", "password": "TEST-ONLY-long-admin-pass"}, follow_redirects=True).status_code == 200
     with app.app_context():
         db.session.remove()
-        db.engine.dispose()
+        for engine in db.engines.values():
+            engine.dispose()
