@@ -1,0 +1,13 @@
+{% extends 'base.html' %}
+{% block content %}
+<h1>Review your ballot</h1>
+<h2 class="h4">{{ election.title }}</h2>
+<p>Your vote has not been submitted. Check your preferences, then confirm within five minutes.</p>
+<ol>{% for choice in choices %}<li>{{ choice }}</li>{% endfor %}</ol>
+<form method="post" action="{{ url_for('voter.confirm_ballot', election_id=election.id) }}" id="ballot-confirmation">
+    <input type="hidden" name="payload" value="{{ envelope.payload }}">
+    <input type="hidden" name="tag" value="{{ envelope.tag }}">
+    <button class="btn btn-primary">Confirm vote</button>
+</form>
+<a class="btn btn-link" href="{{ url_for('voter.election_detail', election_id=election.id) }}">Edit preferences</a>
+{% endblock %}

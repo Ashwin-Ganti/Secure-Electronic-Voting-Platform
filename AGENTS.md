@@ -135,3 +135,15 @@ and repository-settings restrictions still apply.
   deliberate policy/list changes. Do not describe the finite list as exhaustive.
 - Legacy regression fixtures use compliant TEST-ONLY credentials; policy tests
   explicitly set weak passwords. Never bypass policy checks with TESTING flags.
+
+## SEC08 integration maintenance
+
+- Preserve SEC-01 checks on ballot GET/POST and /confirm, plus current eligibility
+  checks inside ballot_submission._lock_and_check for review AND acceptance.
+- cast_vote accepts only authenticated SEC08 envelopes; never restore an unsigned
+  list-based production path. tests.ballot_helpers explicitly performs both steps.
+- SEC17 publication and public tallies must verify stored ballots, using the same
+  verification gate as admin results. No raw count fallback on verification failure.
+- Preserve SEC13 two-admin status changes and voter/admin MFA/password policy.
+- Integrity keys are independent local configuration; never print or commit them.
+- Isolate both SQLite binds in tests and provision eligibility only per scenario.

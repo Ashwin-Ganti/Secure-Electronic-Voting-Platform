@@ -1,3 +1,4 @@
+from tests.ballot_helpers import post_ballot
 """SEC-01 — Acceptance and bypass tests against server-side registry authority.
 
 All database changes below affect pytest's temporary application/registry files.
@@ -121,7 +122,7 @@ def test_voter_can_be_ineligible_for_sample_but_eligible_for_another_election(ap
     login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     _assert_denied_without_ballot(app, client.get("/voter/elections/1"))
     assert client.get(f"/voter/elections/{other_id}").status_code == 200
-    response = client.post(f"/voter/elections/{other_id}", data={f"rank_{option_id}": "1"}, follow_redirects=True)
+    response = post_ballot(client, f"/voter/elections/{other_id}", data={f"rank_{option_id}": "1"}, follow_redirects=True)
     assert b"Vote recorded" in response.data
     with app.app_context():
         [vote] = db.session.scalars(db.select(Vote)).all()
@@ -194,7 +195,7 @@ def test_submission_rechecks_authority_after_route_check(app, client, login, mon
         return decision
 
     monkeypatch.setattr(voter_routes, "check_eligibility", check_then_revoke)
-    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
+    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     _assert_denied_without_ballot(app, response)
     assert b"not eligible for this election" in response.data
 
@@ -207,7 +208,7 @@ def test_removed_account_mapping_is_rechecked_on_submission(app, client, login):
         user = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
         db.session.delete(user.registry_link)
         db.session.commit()
-    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
+    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     _assert_denied_without_ballot(app, response)
     assert b"no linked elector record" in response.data
 
@@ -222,6 +223,11 @@ def test_authoritative_grant_is_used_instead_of_conflicting_client_claim(app, cl
     }, follow_redirects=True)
     assert response.status_code == 200
     if method == "POST":
+        assert b"Rank every candidate exactly once" in response.data
+        # SEC08 rejects extra fields; an ordinary full ranking still uses server authority.
+        response = post_ballot(client, "/voter/elections/1", data={
+            "rank_1": "1", "rank_2": "2", "rank_3": "3",
+        }, follow_redirects=True)
         assert b"Vote recorded" in response.data
     else:
         assert b'name="rank_1"' in response.data

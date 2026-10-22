@@ -1,3 +1,4 @@
+from tests.ballot_helpers import post_ballot
 """SEC-01 checkpoint 3: eligibility enforcement in the ballot workflow."""
 
 import pytest
@@ -5,7 +6,7 @@ import pytest
 from evp.extensions import db
 from evp.models import Election, ElectionEligibility, User, Vote
 from evp.services.eligibility import EligibilityDenied
-from evp.services.voting import cast_vote
+from tests.ballot_helpers import cast_vote
 
 
 def test_eligible_voter_can_view_and_submit_ballot(app, client, login):
@@ -14,7 +15,7 @@ def test_eligible_voter_can_view_and_submit_ballot(app, client, login):
     assert ballot.status_code == 200
     assert b'Alex Example' in ballot.data
     assert b'name="rank_1"' in ballot.data
-    confirmation = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True)
+    confirmation = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True)
     assert confirmation.status_code == 200
     assert confirmation.request.path == "/voter/elections/1/confirmation"
     assert b"Vote recorded" in confirmation.data
@@ -50,7 +51,7 @@ def test_eligibility_is_rechecked_on_submission_after_ballot_view(app, client, l
         ))
         record.eligible = False
         db.session.commit()
-    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
+    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     assert response.status_code == 403
     assert b'name="rank_1"' not in response.data
     with app.app_context():
@@ -61,7 +62,7 @@ def test_vote_service_rejects_ineligible_user_without_route(app):
     with app.app_context():
         user = db.session.scalar(db.select(User).where(User.username == "demo-voter2"))
         with pytest.raises(EligibilityDenied, match="not eligible"):
-            cast_vote(user, db.session.get(Election, 1), 1)
+            cast_vote(user, db.session.get(Election, 1), [1, 2, 3])
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
 

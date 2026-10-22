@@ -5,7 +5,8 @@ import pytest
 
 from evp.extensions import db
 from evp.models import Election, ElectionTieDraw, User
-from evp.services.voting import cast_vote, count_preferences, election_result
+from evp.services.voting import count_preferences, election_result
+from tests.ballot_helpers import cast_vote
 
 
 SCREENSHOT_BALLOTS = [

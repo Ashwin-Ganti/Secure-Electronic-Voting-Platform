@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -16,6 +17,9 @@ from ..services.voting import (
     has_legacy_votes,
     release_election_results,
 )
+from types import SimpleNamespace
+from ..services.ballot_integrity import BallotIntegrityConfigurationError
+from ..services.ballot_verification import StoredBallotIntegrityError
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -139,6 +143,13 @@ def manage_election(election_id):
 @role_required("admin")
 def create_candidate(election_id):
     election = db.get_or_404(Election, election_id)
+    if request.method == "POST":
+        # SEC08: serialize the candidate-freeze check with reviewed acceptance.
+        # A check made before acquiring the write lock could miss a concurrent vote.
+        db.session.execute(db.update(Election).where(Election.id == election_id)
+                           .values(status=Election.status)
+                           .execution_options(synchronize_session=False))
+        db.session.refresh(election)
     if election.votes:
         flash("Candidates cannot be added after voting has begun.", "danger")
         return redirect(url_for("admin.manage_election", election_id=election.id))
@@ -193,6 +204,19 @@ def release_results(election_id):
     election = db.get_or_404(Election, election_id)
     try:
         release_election_results(g.user, election)
+    except StoredBallotIntegrityError:
+        db.session.rollback()
+        try:
+            audit.record("integrity.tally_blocked", "failure", actor=None,
+                target_type="election", target_id=election_id,
+                details={"reason": "verification_failed"}, include_source_ip=False, commit=True)
+        except (audit.AuditLogError, SQLAlchemyError):
+            db.session.rollback()
+            return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
+        return _results_unavailable(election, "Results are unavailable because ballot verification failed.", 409)
+    except (BallotIntegrityConfigurationError, SQLAlchemyError):
+        db.session.rollback()
+        return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
     except (ValueError, PermissionError) as error:
         audit.record("election.release_results", "failure", target_type="election", target_id=election.id,
                      details={"reason": str(error)}, commit=True)
@@ -209,28 +233,50 @@ def release_results(election_id):
 @role_required("admin")
 def results(election_id):
     election = db.get_or_404(Election, election_id)
-    rows = db.session.execute(
-        db.select(Candidate, db.func.count(Vote.id))
-        .outerjoin(Vote, Vote.candidate_id == Candidate.id)
-        .where(Candidate.election_id == election.id)
-        .group_by(Candidate.id).order_by(Candidate.display_order, Candidate.id)
-    ).all()
-    result = None
-    counting_error = None
-    if has_legacy_votes(election.id):
-        counting_error = LEGACY_MESSAGE
-    else:
+    try:
+        result = election_result(election)
+    except StoredBallotIntegrityError:
+        db.session.rollback()
         try:
-            result = election_result(election)
-        except ValueError as error:
-            counting_error = str(error)
-    # SEC12: viewing results is logged because it matters while an election is still open.
-    audit.record("election.results_view", target_type="election", target_id=election.id,
-                 details={"status": election.status}, commit=True)
-    return render_template("admin/results.html", election=election, rows=rows,
-                           total=sum(count for _, count in rows), result=result,
-                           counting_error=counting_error,
-                           candidate_names={candidate.id: candidate.name for candidate in election.candidates})
+            audit.record("integrity.tally_blocked", "failure", actor=None,
+                target_type="election", target_id=election_id,
+                details={"reason": "verification_failed"}, include_source_ip=False, commit=True)
+        except (audit.AuditLogError, SQLAlchemyError):
+            db.session.rollback()
+            return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
+        return _results_unavailable(election,
+            "Results are unavailable because ballot verification failed. Legacy or unsigned ballots cannot be certified.", 409)
+    except (BallotIntegrityConfigurationError, SQLAlchemyError):
+        db.session.rollback()
+        return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
+    except ValueError:
+        db.session.rollback()
+        return _results_unavailable(election, "Results are unavailable because counting data is invalid.", 409)
+    # Freeze the verified labels while the snapshot lock is still held. Commit
+    # expires ORM objects; rendering them afterward could publish changed names.
+    rows = [(SimpleNamespace(id=candidate.id, name=candidate.name), result["first_choices"][candidate.id])
+            for candidate in election.candidates]
+    names = {candidate.id: candidate.name for candidate, _ in rows}
+    display_election = SimpleNamespace(id=election.id, title=election.title, status=election.status,
+                                       results_released=election.results_released)
+    try:
+        audit.record("election.results_view", target_type="election", target_id=election.id,
+                     details={"status": election.status}, commit=True)
+    except (audit.AuditLogError, SQLAlchemyError):
+        db.session.rollback()
+        return _results_unavailable(election, "Results verification is temporarily unavailable.", 503)
+    return render_template("admin/results.html", election=display_election, rows=rows,
+                           total=result["total"], result=result, counting_error=None,
+                           candidate_names=names), 200, {"Cache-Control": "no-store"}
+
+
+def _results_unavailable(election, message, status):
+    if status == 503:
+        # Rollback expires ORM objects. Do not render the database-backed layout
+        # on an operational failure: it could query the unavailable DB again.
+        return message, status, {"Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8"}
+    return render_template("admin/results.html", election=election, result=None,
+                           counting_error=message), status, {"Cache-Control": "no-store"}
 
 
 AUDIT_PAGE_SIZE = 100

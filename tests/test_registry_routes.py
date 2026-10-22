@@ -1,3 +1,4 @@
+from tests.ballot_helpers import post_ballot
 """SEC-01 checkpoint 7: browser workflows and state-changing form boundaries."""
 
 import pytest
@@ -39,7 +40,7 @@ def test_registration_creates_verified_link_but_waits_for_admin_approval(app, cl
         assert audit.verify_chain().ok
     login("Amelia Patel", "test-only-registration-pass")
     assert client.get("/voter/elections/1").status_code == 403
-    assert client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}).status_code == 403
+    assert post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}).status_code == 403
     response = client.get("/voter/card")
     assert b"DEMO-ELECTOR-004" in response.data
     assert b"administrator must approve" in response.data
@@ -129,7 +130,7 @@ def test_admin_can_make_prelinked_ineligible_voter_eligible_for_only_one_electio
     login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     assert client.get("/voter/elections/1").status_code == 200
     assert client.get(f"/voter/elections/{other_id}").status_code == 403
-    assert client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True).status_code == 200
+    assert post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True).status_code == 200
 
 
 def test_newly_registered_voter_can_vote_after_admin_review(app, client, login, submit_registration, form_post):
@@ -141,7 +142,7 @@ def test_newly_registered_voter_can_vote_after_admin_review(app, client, login, 
     client.post("/logout")
     login("Amelia Patel", "test-only-registration-pass")
     assert client.get("/voter/elections/1").status_code == 200
-    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True)
+    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True)
     assert b"Vote recorded" in response.data
 
 

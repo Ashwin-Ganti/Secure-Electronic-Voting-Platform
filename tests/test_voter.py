@@ -1,3 +1,4 @@
+from tests.ballot_helpers import post_ballot
 import re
 
 from evp.extensions import db
@@ -13,7 +14,7 @@ def test_voter_workflow_and_results(app, client, login, grant_eligibility):
     assert b"Alex Example" in details.data
     assert b'name="rank_1"' in details.data
     assert b"Full preferential voting" in details.data
-    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True)
+    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True)
     assert response.status_code == 200
     assert response.request.path == "/voter/elections/1/confirmation"
     assert b"Vote recorded" in response.data
@@ -28,7 +29,7 @@ def test_voter_workflow_and_results(app, client, login, grant_eligibility):
     # ineligible scenario is retained and tested separately by the denial tests.
     grant_eligibility("demo-voter2")
     login("demo-voter2", "TEST-ONLY-long-voter2-pass")
-    client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
+    post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     login("demo-admin", "TEST-ONLY-long-admin-pass")
     results = client.get("/admin/elections/1/results").data
     assert b"Total votes recorded: <strong>2</strong>" in results
@@ -38,8 +39,8 @@ def test_voter_workflow_and_results(app, client, login, grant_eligibility):
 
 def test_repeat_submission_shows_existing_vote(app, client, login):
     login()
-    client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
-    response = client.post("/voter/elections/1", data={"rank_1": "2", "rank_2": "1", "rank_3": "3"}, follow_redirects=True)
+    post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
+    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "2", "rank_2": "1", "rank_3": "3"}, follow_redirects=True)
     assert b"already voted" in response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
@@ -47,13 +48,13 @@ def test_repeat_submission_shows_existing_vote(app, client, login):
 
 def test_closed_election_and_missing_selection(app, client, login):
     login()
-    assert b"Rank every candidate" in client.post("/voter/elections/1", data={}).data
-    assert b"Rank every candidate" in client.post("/voter/elections/1", data={"candidate_id": "abc"}).data
+    assert b"Rank every candidate" in post_ballot(client, "/voter/elections/1", data={}).data
+    assert b"Rank every candidate" in post_ballot(client, "/voter/elections/1", data={"candidate_id": "abc"}).data
     with app.app_context():
         db.session.get(Election, 1).status = "closed"
         db.session.commit()
     assert b"Demo: Student Representative" not in client.get("/voter/").data
-    assert b"This election is not open" in client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}).data
+    assert b"This election is not open" in post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}).data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
@@ -68,7 +69,7 @@ def test_candidate_must_belong_to_election(app, client, login):
         candidate_id = candidate.id
     login()
     for value in (candidate_id, 99999):
-        response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", f"rank_{value}": "3"})
+        response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", f"rank_{value}": "3"})
         assert b"Rank every candidate" in response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0

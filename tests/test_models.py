@@ -2,7 +2,7 @@ from evp import create_app
 from evp.cli import DEMO_ACCOUNTS
 from evp.extensions import db
 from evp.models import Candidate, Election, User, Vote
-from evp.services.voting import cast_vote
+from tests.ballot_helpers import cast_vote
 
 
 def test_models_relationships_and_persistence(app):
@@ -26,7 +26,8 @@ def test_models_relationships_and_persistence(app):
     # A second application instance verifies data survived beyond the original session.
     second = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
                          "SQLALCHEMY_DATABASE_URI": app.config["SQLALCHEMY_DATABASE_URI"],
-                         "SQLALCHEMY_BINDS": app.config["SQLALCHEMY_BINDS"]})
+                         "SQLALCHEMY_BINDS": app.config["SQLALCHEMY_BINDS"],
+                         "BALLOT_INTEGRITY_KEY": app.config["BALLOT_INTEGRITY_KEY"]})
     with second.app_context():
         assert db.session.scalar(db.select(db.func.count(User.id))) == len(DEMO_ACCOUNTS)
         assert db.session.scalar(db.select(db.func.count(Election.id))) == 1

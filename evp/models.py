@@ -108,6 +108,11 @@ class Candidate(db.Model):
     election = db.relationship("Election", back_populates="candidates")
     votes = db.relationship("Vote", back_populates="candidate")
 
+    def integrity_data(self):
+        """SEC08 semantic candidate snapshot; retain exact displayed text/order."""
+        return {"id": self.id, "election_id": self.election_id, "name": self.name,
+                "description": self.description, "display_order": self.display_order}
+
 
 class Vote(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -123,6 +128,32 @@ class Vote(db.Model):
     # databases. A full ballot is represented by the ordered preferences below.
     preferences = db.relationship("VotePreference", back_populates="vote",
                                   order_by="VotePreference.rank", cascade="all, delete-orphan")
+
+
+class BallotReview(db.Model):
+    """One current server-side review per voter/election; no ballot choices."""
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), primary_key=True)
+    nonce_digest = db.Column(db.String(64), nullable=False, unique=True)
+    session_binding = db.Column(db.String(64), nullable=False)
+    payload_digest = db.Column(db.String(64), nullable=False)
+    expires_at = db.Column(db.BigInteger, nullable=False)
+    consumed = db.Column(db.Boolean, nullable=False, default=False)
+
+
+class BallotIntegrity(db.Model):
+    """SEC08 evidence written atomically with each accepted ballot."""
+    vote_id = db.Column(db.Integer, db.ForeignKey("vote.id"), primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), nullable=False)
+    nonce_digest = db.Column(db.String(64), nullable=False, unique=True)
+    candidate_set_digest = db.Column(db.String(64), nullable=False)
+    accepted_at = db.Column(db.BigInteger, nullable=False)
+    version = db.Column(db.Integer, nullable=False)
+    key_id = db.Column(db.String(32), nullable=False)
+    payload = db.Column(db.Text, nullable=False)
+    tag = db.Column(db.String(64), nullable=False)
+    __table_args__ = (db.UniqueConstraint("user_id", "election_id"),)
 
 
 class ElectionTieDraw(db.Model):

@@ -7,7 +7,7 @@ from werkzeug.security import generate_password_hash
 from evp.extensions import db
 from evp.models import AuditLog, PasswordPolicyAssessment, User, Vote
 from evp.services import audit, passwords
-from conftest import complete_mfa
+from tests.conftest import complete_mfa
 
 STRONG = "silver orchids drift beside quiet rivers"
 CURRENT = "TEST-ONLY-long-voter1-pass"

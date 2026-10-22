@@ -1,3 +1,4 @@
+from tests.ballot_helpers import post_ballot
 """SEC-01 integration with preferential ballots, MFA, SEC13 and SEC17."""
 
 from evp.extensions import db
@@ -22,7 +23,7 @@ def test_verified_registration_approval_ranked_vote_and_controlled_publication(
     # The shared helper completes real MFA; the account still needs SEC-01 approval.
     assert login("Amelia Patel", PASSWORD).request.path == "/voter/"
     assert client.get("/voter/elections/1").status_code == 403
-    assert client.post("/voter/elections/1", data=RANKING).status_code == 403
+    assert post_ballot(client, "/voter/elections/1", data=RANKING).status_code == 403
     with app.app_context():
         user_id = db.session.scalar(db.select(User.id).where(User.username == "Amelia Patel"))
 
@@ -34,7 +35,7 @@ def test_verified_registration_approval_ranked_vote_and_controlled_publication(
     )
     assert b"Eligibility approved." in response.data
     login("Amelia Patel", PASSWORD)
-    response = client.post("/voter/elections/1", data=RANKING, follow_redirects=True)
+    response = post_ballot(client, "/voter/elections/1", data=RANKING, follow_redirects=True)
     assert response.request.path == "/voter/elections/1/confirmation"
     with app.app_context():
         ballot = db.session.scalar(db.select(Vote).where(Vote.user_id == user_id))
@@ -77,7 +78,7 @@ def test_revocation_after_ranked_ballot_display_blocks_submission(
         user_id = db.session.scalar(db.select(User.id).where(User.username == "demo-voter1"))
     # A separate administrator session preserves the voter's already-open session.
     admin_client = app.test_client()
-    from conftest import complete_mfa
+    from tests.conftest import complete_mfa
     admin_client.post("/login", data={"username": ADMIN[0], "password": ADMIN[1]})
     complete_mfa(app, admin_client, ADMIN[0])
     import re
@@ -87,7 +88,7 @@ def test_revocation_after_ranked_ballot_display_blocks_submission(
         "csrf_token": token, "election_id": "1", "action": "revoke",
     }, follow_redirects=True)
     assert b"Eligibility revoked." in response.data
-    response = client.post("/voter/elections/1", data=RANKING)
+    response = post_ballot(client, "/voter/elections/1", data=RANKING)
     assert response.status_code == 403 and b'name="rank_1"' not in response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0

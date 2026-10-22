@@ -1,3 +1,4 @@
+from tests.ballot_helpers import post_ballot
 import pytest
 
 from evp.cli import DEMO_ACCOUNTS
@@ -42,11 +43,11 @@ def test_registered_voter_login_and_vote(app, client, login, grant_eligibility, 
     assert b"Demo: Student Representative" in response.data
     # SEC-01 — Registration links the verified card, but creates no eligibility grant.
     assert client.get("/voter/elections/1").status_code == 403
-    assert client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}).status_code == 403
+    assert post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}).status_code == 403
     # Simulate trusted server-side enrolment before continuing the original flow.
     grant_eligibility("Amelia Patel")
     assert client.get("/voter/elections/1").status_code == 200
-    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True)
+    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True)
     assert b"Vote recorded" in response.data
     with app.app_context():
         vote = db.session.scalar(db.select(Vote))
