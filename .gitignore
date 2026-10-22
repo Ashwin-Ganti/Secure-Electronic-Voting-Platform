@@ -222,5 +222,7 @@ SSSA3/
 
 # Ignore documentation markdown files and other system files
 /docs/*.md
+# Keep the SEC-05 requirement/verification guide available to the team.
+!/docs/SEC05.md
 /.vscode/
 .DS_Store
