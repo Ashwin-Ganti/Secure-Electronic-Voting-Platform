@@ -900,3 +900,40 @@ snapshot fields; large Unicode metadata; genuine old-format signatures; and labe
 changes between verification commit and template rendering. Foreign-key policy,
 request throttling, recovery workflows and saved-draw authentication remain
 separately scoped as described in the issue dependency assessment.
+
+### SEC08 blocking further voting after an integrity failure
+
+Preparation and confirmation now verify the election's existing accepted ballots
+under the same SQLite write lock before issuing a fresh review or accepting a vote.
+If candidate metadata changes or existing evidence fails verification, both paths
+return HTTP 409 with an election-unavailable message. A fresh signed review cannot
+be used to accept changed metadata alongside older ballots that no longer verify.
+No new accepted ballot or replacement review is saved, and a pending confirmation
+is not consumed. A sanitized `integrity.submission_rejected` event records only the
+election and `election_integrity_failed` reason, with no actor/IP or ballot data.
+
+The election status is not automatically changed. Voting/results remain blocked
+while integrity verification fails. Recovery requires independently known-good
+metadata/data and the original verification keys, or a new election; do not re-sign
+tampered evidence. Existing unconsumed reviews can only be retried if the restored
+snapshot matches and the review is still unexpired. Recovery workflows remain SEC20.
+
+Before the first accepted ballot, there is no historical accepted snapshot to
+compare against. A fresh review authenticates the candidate metadata currently
+held by the server; it cannot prove that metadata was trustworthy before issuance.
+This is the documented server-issued authenticity boundary. The new check performs
+full existing-ballot verification on review/acceptance; load-resilience/throttling
+remains separately scoped to SEC19.
+
+### Voter pages after submission
+
+After voting, the election page shows a read-only recorded-vote message and verified
+candidate information. It does not show empty ranking dropdowns or reveal stored
+preferences. Both that page and the confirmation page verify current stored ballot
+integrity before showing success. If verification fails, HTTP 409 shows a warning,
+withholds candidate labels/descriptions and hides the confirmation link. Missing
+keys/database failures return a generic 503; no result is implied. These pages use
+`Cache-Control: no-store`, and displayed informational fields are copied from the
+verified snapshot before releasing its lock. Verification reads create no vote,
+receipt token or successful-voting audit event. This is a UI/integrity correction,
+not the SEC18 voter-receipt feature.

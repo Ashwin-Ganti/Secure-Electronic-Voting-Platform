@@ -6,8 +6,9 @@ import time
 from dataclasses import dataclass
 
 from ..extensions import db
-from ..models import BallotIntegrity, BallotReview, Candidate, Election, User, Vote, VotePreference
+from ..models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference
 from . import ballot_integrity as integrity
+from .ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
 from .voting import LEGACY_MESSAGE, existing_vote, has_legacy_votes
 
 
@@ -19,6 +20,11 @@ class PreparedReview:
 
 class BallotConflict(ValueError):
     pass
+
+
+class ElectionIntegrityConflict(BallotConflict):
+    def __init__(self):
+        super().__init__('Voting is unavailable because election ballot verification failed. Contact the administrator.')
 
 
 def _digest(value):
@@ -50,9 +56,13 @@ def _lock_and_check(user_id, election_id):
         BallotIntegrity.version != integrity.VERSION).limit(1))
     if old_evidence is not None:
         raise BallotConflict('This election contains older ballot evidence. Create a new election for metadata-verified ballots.')
-    candidates = [candidate.integrity_data() for candidate in db.session.scalars(
-        db.select(Candidate).where(Candidate.election_id == election_id)
-        .execution_options(populate_existing=True)).all()]
+    # A fresh review must not certify changed metadata while previously accepted
+    # ballots fail verification. Recheck on confirmation too, under this same lock.
+    try:
+        candidate_rows, _ = load_verified_election_ballots(election_id)
+    except StoredBallotIntegrityError:
+        raise ElectionIntegrityConflict() from None
+    candidates = [candidate.integrity_data() for candidate in candidate_rows]
     return user, election, candidates
 
 

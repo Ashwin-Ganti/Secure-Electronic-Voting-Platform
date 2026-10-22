@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block content %}
+<h1>{{ election.title }}</h1>
+<p>Status: {{ election.status }}</p>
+{% if integrity_failed %}
+<div class="alert alert-warning" role="alert">
+    A vote record exists for you in this election, but ballot integrity verification failed.
+    Confirmation and candidate details are unavailable. Contact the administrator.
+</div>
+{% else %}
+<div class="alert alert-success">You have already voted in this election.</div>
+<a class="btn btn-outline-primary mb-3" href="{{ url_for('voter.confirmation', election_id=election.id) }}">View confirmation</a>
+<h2 class="h4">Candidate information</h2>
+<p>Voting is complete for your account. Your recorded preferences are not displayed here.</p>
+{% for candidate in candidates %}
+<div class="card mb-2"><div class="card-body">
+    <h3 class="h5">{{ candidate.name }}</h3>
+    <p class="mb-0">{{ candidate.description }}</p>
+</div></div>
+{% endfor %}
+{% endif %}
+<a href="{{ url_for('voter.dashboard') }}">Back to dashboard</a>
+{% endblock %}
