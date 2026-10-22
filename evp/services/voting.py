@@ -151,8 +151,8 @@ def election_result(election):
 def are_results_public(election):
     return election.status == "closed" and bool(election.results_released)
 
-#SEC15 — Independent tally validation is performed by a separate engine using the verified ballot set.
-def validate_election_results(election):
+# SEC15 — Independent tally validation is performed by a separate engine using the verified ballot set.
+def validate_election_results(election, actor=None):
     """SEC15: Independent Tally Validation"""
     from .ballot_verification import load_verified_election_ballots
     from . import audit
@@ -163,12 +163,17 @@ def validate_election_results(election):
     # AC1: Second calculation (Independent raw recalculation from accepted ballot set)
     candidate_rows, ballots = load_verified_election_ballots(election.id)
     candidates = [candidate.id for candidate in candidate_rows]
-    verification_tally = count_preferences(candidates, ballots)
 
-    # AC2 & AC3: Matching results permit approval; mismatch blocks
+    # Fix Issue 1: If a tie was broken by a saved tie draw, pass draw_order
+    draw = db.session.get(ElectionTieDraw, election.id)
+    draw_order = draw.candidate_order if draw else None
+    verification_tally = count_preferences(candidates, ballots, draw_order=draw_order)
+
+    # Fix Issue 2: Verify rounds as well to guarantee 100% mathematical match
     is_match = (
         primary_tally.get("winner") == verification_tally.get("winner") and
-        primary_tally.get("total") == verification_tally.get("total")
+        primary_tally.get("total") == verification_tally.get("total") and
+        primary_tally.get("rounds") == verification_tally.get("rounds")
     )
 
     # AC4: Tally validation outcome is recorded
@@ -176,17 +181,18 @@ def validate_election_results(election):
     audit.record(
         "integrity.tally_validation",
         status,
-        actor=None,
+        actor=actor,                # Fix Issue 4: Attributes action to the releasing admin
         target_type="election",
         target_id=election.id,
         details={"match": is_match},
-        commit=True
+        commit=not is_match         # Fix Issue 3: Only commits on failure so release stays atomic
     )
 
     if not is_match:
         raise ValueError("SEC15 Validation Failed: Independent tally calculations do not match.")
 
     return True
+
 
 # SEC17 — Only an administrator can explicitly publish closed results.
 # The route commits this change together with its audit record.
@@ -210,8 +216,8 @@ def release_election_results(user, election):
         raise ValueError("Election state changed; reload before publishing results.")
     
     # SEC15 Integration: Independently validate the tally before permitting approval.
-    # AC3: If this fails, it raises a ValueError, blocking the release.
-    validate_election_results(election)
+    # Pass user as actor so audit log records who triggered validation
+    validate_election_results(election, actor=user)
 
     election.results_released = True
     election.results_released_at = utc_now()
