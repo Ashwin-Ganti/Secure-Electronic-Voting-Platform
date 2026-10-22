@@ -1,11 +1,44 @@
 {% extends 'base.html' %}
 {% block content %}
-<h1>Election results</h1><h2 class="h4">{{ election.title }}</h2>
-<p>Status: <strong>{{ election.status }}</strong></p>
+<h1>Election internal tally</h1><h2 class="h4">{{ election.title }}</h2>
+<p>
+  Status: <strong>{{ election.status }}</strong> | 
+  Results Released: 
+  {% if election.results_released %}
+    <span class="badge bg-success">Published</span>
+  {% else %}
+    <span class="badge bg-secondary">Unpublished</span>
+  {% endif %}
+</p>
 <p>Total votes recorded: <strong>{{ total }}</strong></p>
-<table class="table"><thead><tr><th>Candidate / option</th><th>Vote count</th></tr></thead><tbody>
-{% for candidate, count in rows %}<tr><td>{{ candidate.name }}</td><td>{{ count }}</td></tr>
-{% else %}<tr><td colspan="2">No candidates.</td></tr>{% endfor %}
-</tbody></table>
-<a href="{{ url_for('admin.manage_election', election_id=election.id) }}">Back to election</a>
+
+<table class="table">
+  <thead>
+    <tr>
+      <th>Candidate / option</th>
+      <th>Vote count</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for candidate, count in rows %}
+      <tr>
+        <td>{{ candidate.name }}</td>
+        <td>{{ count }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="2">No candidates.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<div class="mt-4 d-flex gap-2 align-items-center">
+  {% if election.status == 'closed' and not election.results_released %}
+    <form method="post" action="{{ url_for('admin.release_results', election_id=election.id) }}">
+      <button class="btn btn-success" type="submit">Publish Results</button>
+    </form>
+  {% elif election.status != 'closed' %}
+    <div class="alert alert-info py-2 mb-0">Election must be closed before results can be published.</div>
+  {% endif %}
+  <a class="btn btn-outline-secondary" href="{{ url_for('admin.manage_election', election_id=election.id) }}">Back to election</a>
+</div>
 {% endblock %}
