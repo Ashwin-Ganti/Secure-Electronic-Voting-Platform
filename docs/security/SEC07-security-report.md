@@ -6,7 +6,8 @@ Scope: minimal accepted-ballot storage, participation, SEC08 integration and
 transient review/browser-binding cleanup.
 Status: minimal new-schema storage and explicit signed-v2 preservation upgrade implemented.
 
-Related design: [SEC07 implementation plan](../SEC07-implementation-plan.md).
+Related implementation: [minimal ballot models](../../evp/models.py) and
+[verified acceptance](../../evp/services/ballot_submission.py).
 This is a source review and automated regression report for a coursework
 prototype, not a production security certification or independent penetration test.
 

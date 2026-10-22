@@ -1,0 +1,30 @@
+# SEC11 overlay: -f compose.secure.yaml -f compose.encrypted.yaml
+# Requires an initialised encrypted pair. Never creates/converts/seeds on startup.
+name: evp-encrypted
+services:
+  app:
+    environment:
+      STORAGE_ENCRYPTION_MODE: sqlcipher
+      STORAGE_ALLOW_CREATE: "false"
+      STORAGE_APPLICATION_KEY_FILE: /run/storage/application.key
+      STORAGE_REGISTRY_KEY_FILE: /run/storage/registry.key
+      DATABASE_URL: sqlite:////app/instance/application.sqlite
+      CITIZEN_REGISTRY_DATABASE_URL: sqlite:////app/instance/registry.sqlite
+    volumes:
+      - type: bind
+        source: ${SEC11_INSTANCE_DIR:?Set SEC11_INSTANCE_DIR to the dedicated encrypted pair directory}
+        target: /app/instance
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SEC11_APPLICATION_KEY_FILE:?Set SEC11_APPLICATION_KEY_FILE to the application key file}
+        target: /run/storage/application.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SEC11_REGISTRY_KEY_FILE:?Set SEC11_REGISTRY_KEY_FILE to the registry key file}
+        target: /run/storage/registry.key
+        read_only: true
+        bind:
+          create_host_path: false

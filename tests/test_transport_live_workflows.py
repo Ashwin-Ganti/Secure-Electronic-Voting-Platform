@@ -2,7 +2,6 @@
 from http.cookies import SimpleCookie
 import os
 import re
-import sqlite3
 from types import SimpleNamespace
 
 import pyotp
@@ -47,8 +46,7 @@ class Browser:
 
 
 def rows(deployment, query, parameters=()):
-    with sqlite3.connect(deployment.instance / 'evp.sqlite') as connection:
-        return connection.execute(query, parameters).fetchall()
+    return deployment.rows(query, parameters)
 
 
 def login(browser, username, password):
@@ -107,7 +105,12 @@ def test_full_protected_workflow_over_verified_tls(workflow):
     assert voter.request(url + '/confirm', data={**fields, 'tag': '00' * 32})[0] == 400
     assert rows(workflow, 'SELECT count(*) FROM vote') == [(0,)]
     from urllib.parse import urlsplit
-    assert urlsplit(voter.request(url + '/confirm', data=fields)[1]['Location']).path == url + '/confirmation'
+    accepted = voter.request(url + '/confirm', data=fields)
+    assert urlsplit(accepted[1]['Location']).path == url + '/confirmation'
+    receipt = urlsplit(accepted[1]['Location']).fragment.removeprefix('receipt=')
+    assert re.fullmatch('[0-9a-f]{32}', receipt)
+    public = Browser(workflow)
+    assert b'Ballot Verified' in public.request('/voter/verify', data={'receipt_code': receipt})[2]
     assert b'Vote recorded' in voter.request(url + '/confirmation')[2]
     assert voter.request(url + '/confirm', data=fields)[0] == 409
     assert rows(workflow, 'SELECT count(*) FROM vote') == [(1,)]
@@ -128,20 +131,21 @@ def test_full_protected_workflow_over_verified_tls(workflow):
     assert second.request('/admin/elections/1/release', data={})[0] == 302
     status, _, body = voter.request(url + '/results')
     assert status == 200 and b'Official Election Results' in body
+    if getattr(workflow, 'encrypted', False):
+        workflow.compose('restart', 'app')
+        workflow.wait_for(200)
+        assert voter.request(url + '/results')[0] == 200
+        assert b'Ballot Verified' in public.request('/voter/verify', data={'receipt_code': receipt})[2]
     # Controlled corruption of a disposable fixture must still block both tallies.
     # Mutate inside the container: active SQLite locking/page-cache semantics
     # must not depend on cross-OS Docker Desktop bind-mount synchronization.
-    workflow.compose('exec', '-T', 'app', 'python', '-c',
-                     "import sqlite3\nwith sqlite3.connect('/app/instance/evp.sqlite') as c:\n"
-                     "    c.execute(\"UPDATE ballot_integrity SET tag='tampered'\")\n")
+    workflow.mutate("UPDATE ballot_integrity SET tag='tampered'")
     for browser, path in ((voter, url + '/results'), (second, '/admin/elections/1/results')):
         status, _, body = browser.request(path)
         assert status == 409 and b'Blair Example' not in body and b'Alex Example' not in body, path
     # An already-released publication is idempotent. Explicitly make this a
     # fresh publication attempt in the disposable fixture, then verify its gate.
-    workflow.compose('exec', '-T', 'app', 'python', '-c',
-                     "import sqlite3\nwith sqlite3.connect('/app/instance/evp.sqlite') as c:\n"
-                     "    c.execute('UPDATE election SET results_released=0 WHERE id=1')\n")
+    workflow.mutate('UPDATE election SET results_released=0 WHERE id=1')
     assert second.request('/admin/elections/1/release', data={})[0] == 409
     logs = workflow.compose('logs', '--no-color')
     for value in ('TEST-ONLY-long-', 'quiet silver rivers', fields['payload'], fields['tag']):
