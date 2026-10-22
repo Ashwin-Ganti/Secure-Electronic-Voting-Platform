@@ -20,6 +20,7 @@ from flask import current_app, g, has_app_context, has_request_context, request
 
 from ..extensions import db
 from ..models import AuditChainHead, AuditLog
+from . import monitoring
 
 GENESIS_HASH = "0" * 64
 OUTCOMES = ("success", "failure", "denied")
@@ -28,7 +29,10 @@ OUTCOMES = ("success", "failure", "denied")
 FORBIDDEN_DETAIL_KEYS = {
     "ballot", "candidate", "candidate_id", "candidate_name", "choice", "preference",
     "preferences", "selection", "vote", "password", "confirm_password", "secret",
-    "otp", "totp", "token",
+    "otp", "totp", "token", "verification_code", "verification_code_hash",
+    "current_password", "new_password",
+    # SEC-05 — Session bearer values must never enter audit details.
+    "session_id", "session_token", "auth_session_token",
 }
 
 _CURRENT_USER = object()
@@ -107,7 +111,7 @@ def _get_head_for_update(key):
 
 
 def record(action, outcome="success", *, actor=_CURRENT_USER, target_type=None,
-           target_id=None, details=None, commit=False):
+           target_id=None, details=None, commit=False, include_source_ip=True):
     """Add an audit entry. Call it before db.session.commit() so the action and
     its log entry are saved together. Use commit=True when nothing else is saved
     (for example a failed login)."""
@@ -132,7 +136,7 @@ def record(action, outcome="success", *, actor=_CURRENT_USER, target_type=None,
         target_type=target_type,
         target_id=target_id,
         details=details_json,
-        source_ip=request.remote_addr if has_request_context() else None,
+        source_ip=request.remote_addr if include_source_ip and has_request_context() else None,
         prev_hash=head.entry_hash,
     )
     entry.entry_hash = compute_entry_hash(entry, key)
@@ -140,6 +144,8 @@ def record(action, outcome="success", *, actor=_CURRENT_USER, target_type=None,
     head.entry_hash = entry.entry_hash
     head.head_mac = _head_mac(entry.sequence, entry.entry_hash, key)
     db.session.add(entry)
+    # SEC14: check the new entry against the monitoring rules.
+    monitoring.check(entry)
     if commit:
         db.session.commit()
     return entry
@@ -185,3 +191,35 @@ def verify_chain(key=None):
 
     return VerificationResult(ok=not problems, checked=len(entries),
                               head_sequence=head.sequence if head else 0, problems=problems)
+
+
+def security_failure(action, reason, *, election_id=None, status=409, persist=True):
+    """Persist a sanitized detection after rollback; never commit a failed action.
+
+    Emit independently first, so an unavailable audit store does not hide the
+    incident. False means callers must preserve their unavailable/fail-closed path.
+    Identity/IP suppression is mandatory for all events through this interface.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+    from ..security.events import emit
+    emit(action, reason, status, election_id)
+    if not persist:
+        try:
+            db.session.rollback()
+        except SQLAlchemyError:
+            pass
+        return False
+    try:
+        db.session.rollback()
+        record(action, 'failure', actor=None,
+               target_type='election' if election_id is not None else None,
+               target_id=election_id, details={'reason': reason},
+               include_source_ip=False, commit=True)
+        return True
+    except (AuditLogError, SQLAlchemyError):
+        try:
+            db.session.rollback()
+        except SQLAlchemyError:
+            pass
+        emit('audit.persistence_failed', 'audit_write_failed', 503, election_id)
+        return False

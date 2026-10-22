@@ -13,6 +13,16 @@ CMD ["python", "-m", "flask", "--app", "evp", "run", "--host=0.0.0.0", "--port=5
 
 # Compose uses this development target so the existing pytest suite is available.
 FROM runtime AS development
+# OpenSSL CLI supports disposable certificates and real TLS tests.
+RUN apt-get update && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
 COPY requirements-dev.txt ./
 RUN python -m pip install --no-cache-dir -r requirements-dev.txt
 COPY tests/ ./tests/
+COPY scripts/ ./scripts/
+
+# Explicit SEC10 target; development remains on the existing Flask HTTP command.
+FROM runtime AS secured
+RUN apt-get update && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
+CMD ["python", "-m", "evp.security.serve", "--cert", "/run/tls/tls.crt", "--key", "/run/tls/tls.key", "--ca", "/run/tls/ca.crt", "--bind", "0.0.0.0:5444"]

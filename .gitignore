@@ -219,3 +219,16 @@ __marimo__/
 
 # Group project local Python virtual environment
 SSSA3/
+
+# Ignore documentation markdown files and other system files
+/docs/*.md
+# Keep the SEC-05 requirement/verification guide available to the team.
+!/docs/SEC05.md
+/.vscode/
+.DS_Store
+
+# SEC10 local test CA, leaf certificates and private keys
+/local-certs/
+
+# Keep SEC10 security guides available without tracking local planning files.
+!/docs/security/*.md

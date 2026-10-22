@@ -1,0 +1,33 @@
+{% extends 'base.html' %}
+{% block title %}Security alerts · EVP{% endblock %}
+{% block content %}
+<h1>Security alerts</h1>
+<p>Alerts are raised automatically when activity in the audit log matches a monitoring rule
+(for example repeated failed logins). Review each one, then acknowledge it.</p>
+<h2 class="h4">Open</h2>
+<div class="table-responsive"><table class="table">
+<thead><tr><th>#</th><th>Time (UTC)</th><th>Severity</th><th>Rule</th><th>Details</th><th>Action</th></tr></thead>
+<tbody>
+{% for alert in open_alerts %}
+<tr>
+  <td>{{ alert.id }}</td>
+  <td class="text-nowrap">{{ alert.created_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+  <td><span class="badge {% if alert.severity == 'high' %}text-bg-danger{% else %}text-bg-warning{% endif %}">{{ alert.severity }}</span></td>
+  <td><code>{{ alert.rule }}</code></td>
+  <td>{{ alert.message }}</td>
+  <td><form method="post" action="{{ url_for('admin.acknowledge_alert', alert_id=alert.id) }}">
+    <button class="btn btn-sm btn-outline-primary">Acknowledge</button></form></td>
+</tr>
+{% else %}<tr><td colspan="6">No open alerts.</td></tr>{% endfor %}
+</tbody></table></div>
+<h2 class="h4">Recently acknowledged</h2>
+<div class="table-responsive"><table class="table table-sm">
+<thead><tr><th>#</th><th>Severity</th><th>Rule</th><th>Details</th><th>Acknowledged by</th></tr></thead>
+<tbody>
+{% for alert in reviewed %}
+<tr><td>{{ alert.id }}</td><td>{{ alert.severity }}</td><td><code>{{ alert.rule }}</code></td><td>{{ alert.message }}</td>
+<td>{{ alert.acknowledger.username if alert.acknowledger else '' }}</td></tr>
+{% else %}<tr><td colspan="5">None yet.</td></tr>{% endfor %}
+</tbody></table></div>
+<a href="{{ url_for('admin.dashboard') }}">Back to dashboard</a>
+{% endblock %}

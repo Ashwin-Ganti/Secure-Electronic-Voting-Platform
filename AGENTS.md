@@ -14,6 +14,8 @@ Stack: Python / Flask / SQLAlchemy / SQLite / Jinja / Bootstrap / pytest
 - admin blueprint for election/candidate management, status and results.
 - Database models in evp/models.py; shared SQLAlchemy in evp/extensions.py.
 - Small voting service in evp/services/voting.py where appropriate.
+- SEC-01 eligibility service in evp/services/eligibility.py; gate ballot GET/POST and cast_vote.
+- SEC-01 synthetic registry uses a separate SQLAlchemy bind and SQLite file.
 - SEC12 audit logging in evp/services/audit.py; never write ballot choices to the audit log.
 - Feature-grouped Jinja templates; Bootstrap via CDN.
 - Functional tests under tests/ with isolated temporary SQLite databases.
@@ -42,7 +44,9 @@ Git operations are controlled manually by the project maintainer.
 - Preserve normal framework defaults, including Jinja escaping.
 - Do not describe the functional baseline as a secure or production voting system.
 - Demo credentials are public and development-only; never reuse for real accounts.
-- Vote currently links a user directly to a candidate; ballot secrecy is deferred.
+- Vote retains its first-choice candidate and full VotePreference rankings; ballot secrecy is deferred.
+- Preserve foundations preferential counting, voter/admin MFA, SEC13 status-change approvals and SEC17 publishing alongside SEC-01 gates.
+- Eligibility approval and dual approval of election status are separate workflows.
 - The duplicate submission check is simple business logic, not a security control.
 - Keep future selected security changes separate and explicitly scoped.
 
@@ -74,3 +78,72 @@ Normal `down` and `down -v` preserve the host database. For an explicitly reques
 Docker data reset, stop the app, run `docker compose run --rm web python -m flask
 --app evp init-db --reset`, confirm the prompt, and restart to seed demo data.
 Keep Docker changes scoped to local development, not production or SEC-XX work.
+
+## Continuous integration
+
+GitHub Actions workflow .github/workflows/tests.yml runs the entire tests/ folder
+on pushes, pull requests, merge-group checks, and manual dispatch using Python
+3.14. Add feature tests as tests/test_*.py with test_* functions; discovery is
+automatic. Keep the Pytest job name stable because maintainers may configure it
+as a required merge check. See README.md for manual GitHub setup. Existing Git
+and repository-settings restrictions still apply.
+
+## SEC-01 eligibility maintenance
+
+- Account authentication and per-election eligibility are separate checks.
+- Resolve VoterRegistryLink from the application DB and SyntheticElector /
+  ElectionEligibility from the registry bind; never trust client eligibility claims.
+- Self-registration verifies and links an existing synthetic card without granting
+  eligibility. The seeded voter1 is eligible for
+  the sample election, voter2 is ineligible, and voter3 has no registry mapping.
+- New registration always calls link_voter_card with require_name_match=True:
+  username must match the verified profile's full name under NFC/case/whitespace
+  normalization. Existing usernames and assisted card-link flows are preserved.
+  Do not accept a client bypass flag or a separate claimed name as authority.
+- Preserve titled SEC-01 comments explaining the reason for authority checks.
+- Card/review service foundation is in evp/services/registry.py. Verify a separate
+  hashed synthetic card code before linking; never audit codes or their hashes.
+- Ballot permission also requires VoterElectionApproval for the current linked
+  card and selected election. Only an admin may approve; inactive/unenrolled
+  registry records remain denied. Admin voter-management routes preserve MFA;
+  registration and card/review forms use services/forms.py CSRF tokens. Do not
+  bypass token validation in tests; form_post submits the actual rendered token.
+- Test factories must isolate BOTH database binds. Only use grant_eligibility
+  for explicitly authorised test scenarios; never globally permit all voters.
+- init-db --reset clears both managed stores. Normal startup preserves records.
+- Keep real personal data and real electoral-roll integrations out of this demo.
+- SyntheticCitizenProfile stores fictional full name, DOB and citizenship in the
+  registry. Age is derived on the UTC date, not stored; citizen_registry_overview
+  exposes demographics and registry eligibility to SQLite viewers. Seeding adds
+  missing profiles only. Preserve existing demographics and authority decisions.
+- The agreed prototype rule requires citizens aged 18+. services/citizens.py
+  enforces it for ballots and approval; admins cannot override it. Keep separate
+  per-election registry decisions and application approvals. Unknown profiles deny.
+- See README.md's SEC-01 section for AC1–AC8 traceability and manual verification.
+
+## Password policy maintenance
+
+- Policy service: evp/services/passwords.py; form: /password. New passwords use
+  15–128 normalized Unicode characters and local common/expected-password checks.
+  No composition rules, scheduled expiry or external password checking API.
+- Assess only a correctly verified password. PasswordPolicyAssessment is bound
+  to the stored credential and policy version; do not infer strength from hashes.
+- Preserve voter/admin MFA before required updates. The factory guard restricts weak
+  sessions and rejects sessions issued for an old hash. Updates require current
+  password, confirmation and CSRF, then fresh login/MFA; never log passwords.
+- Preserve the bundled data's license/provenance. Increment POLICY_VERSION for
+  deliberate policy/list changes. Do not describe the finite list as exhaustive.
+- Legacy regression fixtures use compliant TEST-ONLY credentials; policy tests
+  explicitly set weak passwords. Never bypass policy checks with TESTING flags.
+
+## SEC08 integration maintenance
+
+- Preserve SEC-01 checks on ballot GET/POST and /confirm, plus current eligibility
+  checks inside ballot_submission._lock_and_check for review AND acceptance.
+- cast_vote accepts only authenticated SEC08 envelopes; never restore an unsigned
+  list-based production path. tests.ballot_helpers explicitly performs both steps.
+- SEC17 publication and public tallies must verify stored ballots, using the same
+  verification gate as admin results. No raw count fallback on verification failure.
+- Preserve SEC13 two-admin status changes and voter/admin MFA/password policy.
+- Integrity keys are independent local configuration; never print or commit them.
+- Isolate both SQLite binds in tests and provision eligibility only per scenario.

@@ -6,7 +6,7 @@ Secure software systems_Secure Electronic Voting Platform - Assignment 3 Group 2
 
 A small local Flask application providing the common functional foundation for
 future security work. Voters can participate in open elections; administrators
-can create elections, add options, change status, and view vote counts.
+can create elections, add options, change status, and view full preferential voting results.
 
 ## BASELINE STATUS
 
@@ -15,8 +15,16 @@ Electronic Voting Platform. It is intentionally not the final secure
 implementation. Security requirements will be selected, prioritised, implemented
 and tested separately through future SEC-XX GitHub issues and feature branches.
 
-The login implementation is provisional. This baseline must not be described as
-a secure voting system.
+This branch combines SEC-01 election-specific eligibility controls with the
+foundations implementations of preferential voting, SEC03 MFA for voters and
+admins, SEC12 audit logging, SEC13 dual authorisation and SEC17 result publishing. The registry
+is synthetic, and this prototype must not be described as a production voting
+system or a real electoral-roll integration.
+
+SEC-05 adds server-managed inactivity timeouts: **3 minutes for administrators**
+and **10 minutes for voters**, followed by full re-authentication through the
+existing login/MFA flow. See [SEC-05 implementation and verification](docs/SEC05.md)
+for policy, architecture, acceptance-criteria evidence and demonstration steps.
 
 ## Technology stack
 
@@ -48,15 +56,30 @@ No Bootstrap JavaScript is needed.
 │   ├── __init__.py            # Flask create_app factory
 │   ├── config.py
 │   ├── extensions.py          # Shared SQLAlchemy instance
-│   ├── models.py              # User, Election, Candidate, Vote, AuditLog, AuditChainHead
+│   ├── models.py              # Application, MFA, audit and SEC-01 registry models
 │   ├── cli.py                 # init-db, seed-demo and audit-verify
 │   ├── auth/                 # Voter registration, login, logout, basic role navigation
 │   ├── admin/                # Election management and results
 │   ├── voter/                # Dashboard, selection, confirmation
-│   ├── services/voting.py     # Small vote submission operation
+│   ├── services/voting.py     # Verified submission entry point and preferential tally
+│   ├── services/ballot_integrity.py # SEC08 MACs and authenticated metadata
+│   ├── services/ballot_submission.py # SEC08 review/acceptance with SEC-01 checks
+│   ├── services/ballot_verification.py # SEC08 stored-ballot verification
+│   ├── services/eligibility.py # SEC-01 server-side eligibility decisions
+│   ├── services/registry.py   # SEC-01 verified card links and admin approvals
+│   ├── services/forms.py      # CSRF tokens for the new SEC-01 forms
+│   ├── services/passwords.py  # Password policy and credential assessments
+│   ├── services/sessions.py   # SEC-05 authoritative role-aware session records
+│   ├── services/session_guard.py # SEC-05 request enforcement and activity refresh
+│   ├── data/                  # Licensed offline common-password list
 │   ├── services/audit.py      # SEC12 tamper-evident audit log
+│   ├── services/mfa.py        # SEC03 authenticator codes for voters and admins
+│   ├── services/approvals.py  # SEC13 dual authorisation for status changes
+│   ├── services/monitoring.py # SEC14 monitoring rules and security alerts
+│   ├── services/password_reset.py # FEA-005 forgot password with authenticator code
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
+├── docs/SEC05.md              # Session policy, traceability and verification
 ├── tests/                    # Isolated SQLite functional tests
 └── instance/                 # Generated local SQLite data; Git-ignored
 ```
@@ -70,10 +93,9 @@ You do not need both.
 Compose. Start Docker Desktop before running commands. On Windows, use Linux
 containers. **Python does not need to be installed on your computer.**
 
-1. Clone the group repository and change into `SSS-A3-G24-EVP`.
-   Until this baseline is merged, use the maintainer's baseline branch when
-   cloning: `git clone --branch foundation/baseline-prototype <repository-url>`.
-   Replace `<repository-url>` with the group's repository URL.
+1. Clone the group repository and change into `SSS-A3-G24-EVP`. For the SEC-01
+   demo, use a checkout containing these SEC-01 commits; an older baseline-only
+   checkout does not include the eligibility controls described below.
 2. Create `.env` from `.env.example` **only if `.env` does not already exist**:
 
    macOS/Linux:
@@ -102,13 +124,19 @@ containers. **Python does not need to be installed on your computer.**
    docker run --rm python:3.14-slim python -c "import secrets; print(secrets.token_hex(32))"
    ```
 
-4. Start the application:
+4. SEC08 also requires a separate `BALLOT_INTEGRITY_KEY` in your local `.env`.
+   If it is absent, generate a **different** value using the Docker command above
+   and put it after `BALLOT_INTEGRITY_KEY=`. Keep an existing working ballot key;
+   changing it without retaining verification keys breaks old ballot verification.
+   See **SEC08 → Setup and existing data** for rotation details.
+
+5. Start the application:
 
    ```bash
    docker compose up --build
    ```
 
-5. Open <http://localhost:5056> after the startup log shows Flask is running.
+6. Open <http://localhost:5056> after the startup log shows Flask is running.
 
 The first startup creates the SQLite tables and seeds the existing demo data.
 Use these **DEMO-ONLY** accounts:
@@ -118,8 +146,15 @@ Use these **DEMO-ONLY** accounts:
 | Administrator | `demo-admin` | `DEMO-ONLY-admin` |
 | Voter | `demo-voter1` | `DEMO-ONLY-voter1` |
 | Voter | `demo-voter2` | `DEMO-ONLY-voter2` |
+| Voter | `demo-voter3` | `DEMO-ONLY-voter3` |
+
+These public starter passwords require replacement after authentication. Voters
+and admins complete MFA first. Choose your own compliant password, then log in again;
+future logins use that new password. See **Password policy and required updates**.
 
 The example election has Alex Example, Blair Example, and Casey Example.
+For this election, `demo-voter1` is eligible, `demo-voter2` is ineligible, and
+`demo-voter3` has no registry mapping. See the SEC-01 demo below.
 
 ### How the Docker option works
 
@@ -142,15 +177,21 @@ visible in VS Code at **`instance/docker/evp.sqlite`**. Docker creates the host
 folder on first startup if it does not exist. The folder remains Git-ignored and
 excluded from image builds.
 
-Local Python still uses `instance/evp.sqlite`; Docker uses the separate
-`instance/docker/evp.sqlite`. They are independent databases.
+SEC-01 also creates `/app/instance/citizen_registry.sqlite` in the same mount,
+visible in VS Code as `instance/docker/citizen_registry.sqlite`. No additional
+Docker service or package is needed. Both files survive normal container restarts.
+
+Local Python uses `instance/evp.sqlite` and `instance/citizen_registry.sqlite`;
+Docker uses the corresponding files under `instance/docker/`. Docker and local
+Python data are independent.
 
 ### View the Docker database in VS Code
 
 1. Run `docker compose up --build` and open <http://localhost:5056>.
 2. In VS Code Explorer, open `instance/docker/evp.sqlite` with your SQLite viewer.
 3. Select the `user` table to see registered voters. Elections, candidates and
-   votes are stored in the `election`, `candidate`, and `vote` tables.
+   ballots are stored in the `election`, `candidate`, `vote`, and
+   `vote_preference` tables.
 4. Refresh/reopen the viewer after registration or another form submission;
    viewers may cache results instead of automatically updating.
 
@@ -181,7 +222,7 @@ From another terminal in the repository directory (or after Ctrl+C):
 docker compose down
 ```
 
-Containers are removed; the host database at `instance/docker/evp.sqlite` is preserved.
+Containers are removed; both host SQLite files under `instance/docker/` are preserved.
 
 ### Start again
 
@@ -202,8 +243,9 @@ docker compose up --build
 ### Reset Docker database/demo data
 
 The database now lives in a host bind mount. **`docker compose down -v` no
-longer clears it.** To intentionally reset Docker accounts, elections, candidates,
-and votes, stop the app and use the existing CLI reset command:
+longer clears it.** To intentionally reset Docker application data (including
+accounts, elections, votes, MFA and audit data) AND the synthetic registry,
+stop the app and use the existing CLI reset command:
 
 ```bash
 docker compose down
@@ -276,6 +318,11 @@ python-dotenv. You can alternatively set `SECRET_KEY` in your shell environment.
 The app reports a setup error if it has no secret. Direct Python calls to
 `create_app()` must supply environment configuration or a configuration mapping.
 
+For reviewed voting, also set a separate `BALLOT_INTEGRITY_KEY` in `.env`.
+Generate it with `python -c "import secrets; print(secrets.token_hex(32))"` and
+paste the output after `BALLOT_INTEGRITY_KEY=`. Keep an existing working key and
+never reuse `SECRET_KEY`; see the SEC08 setup section for key rotation.
+
 The default database is `instance/evp.sqlite`. Optional `DATABASE_URL` overrides
 the SQLAlchemy database URI for local Python. Relative SQLite paths are relative
 to Flask's instance directory. No database server is required.
@@ -295,9 +342,16 @@ python -m flask --app evp init-db --reset
 python -m flask --app evp seed-demo
 ```
 
-Resetting deletes all local accounts, elections, candidates, and votes.
+Resetting deletes all managed application records (including accounts, elections,
+candidates, votes, MFA and audit data) and all managed synthetic registry tables.
+Both stores are reset together so stale registry election IDs are not reused.
 `create_all()` does not migrate an existing schema. Future model changes will
 need a deliberate migration approach or a reset of disposable demo data.
+SEC-02 adds a targeted, non-reset index upgrade to `init-db` and `seed-demo`:
+stop application writers, back up both stores and run `init-db` before serving
+the updated code. Historical duplicate voter/election pairs block the upgrade
+for maintainer review; no votes are silently removed. See [SEC-02 design and
+upgrade guidance](SEC02_DESIGN.md).
 
 ## DEMO-ONLY credentials
 
@@ -309,16 +363,86 @@ Never use them for real accounts or a deployed application.
 | Administrator | `demo-admin` | `DEMO-ONLY-admin` |
 | Voter | `demo-voter1` | `DEMO-ONLY-voter1` |
 | Voter | `demo-voter2` | `DEMO-ONLY-voter2` |
+| Voter | `demo-voter3` | `DEMO-ONLY-voter3` |
 
 `seed-demo` creates an open election called **Demo: Student Representative**, with
 three fictional candidates: Alex Example, Blair Example, and Casey Example.
 It initially has zero votes.
 
 Repeating the seed command preserves existing demo accounts, election status,
-candidates, and votes. It does not reset passwords or restore edited demo data.
+candidates, votes, registry decisions, and existing account mappings. Missing
+demo records and mappings are recreated; this is demonstration setup, not a
+production enrolment/revocation process. It does not reset passwords or restore
+edited demo records.
 It identifies the demo election by its title and creator; use a database reset
 if you need a pristine demo. Demo passwords are stored as hashes, not plaintext.
 Public password strings in the seeding code are intentionally demo-only.
+
+Since SEC03, every demo account needs an authenticator app. The first login of
+each account shows a QR code to scan; see the SEC03 section below.
+
+## Password policy and required updates
+
+This implements password-policy controls aligned with current
+[NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) and
+[OWASP authentication guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html).
+It does not claim full NIST authentication-system compliance.
+
+- Use **15–128 characters** for both voters and admins. Spaces, Unicode and
+  passphrases are allowed. New hashes use NFC-normalized Unicode; the length
+  check counts normalized Unicode code points. Passwords are never trimmed or
+  silently truncated. Paste and password managers work normally.
+- No mandatory uppercase/digit/symbol combinations or routine password expiry.
+- Reject common passwords using a bundled, offline list of 19,640 entries, plus
+  expected account/service-name candidates and the public `DEMO-ONLY-` pattern.
+  The list is redistributed from Django 5.2.7 with its BSD license and provenance
+  in `evp/data/README.md`. Django is not added as a dependency. This finite list
+  is not a comprehensive or continuously updated breach database.
+- Registration enforces the policy on the server before creating an account or
+  card link. Existing salted hashes are not decrypted or scanned for strength:
+  only a correctly entered password can be assessed at login.
+- Voters and admins complete MFA before reaching either their dashboard or the
+  required update form. A weak authenticated password permits only **Update
+  password** (`/password`), logout and static assets. Direct dashboard, card,
+  admin and ballot GET/POST requests cannot bypass the update requirement.
+- The update form requires the current password, a compliant different new
+  password, confirmation and a browser-session CSRF token. Successful updates
+  record `auth.password_change` using the existing audit service, without any
+  password or hash in the audit entry. Storage continues using Werkzeug's
+  salted scrypt hash. No password is sent to an external checking service.
+- After updating, log in again and complete MFA. Sessions issued for
+  the previous stored password hash are rejected on their next request. Sessions
+  created before this feature also require one fresh login for assessment.
+- Compliant users can voluntarily select **Update password** from navigation.
+  Forgotten passwords can be reset with an authenticator code (FEA-005, see
+  below). There is no password-history database in this scope.
+
+`PasswordPolicyAssessment` is a new application-database table with the user ID,
+policy version, compliance decision and a digest identifying the assessed stored
+hash. The digest is not a hash of the plaintext password and is not used to
+authenticate passwords. A matching assessment is required for operational access.
+Existing `User` columns and all voter/card/election decisions are preserved.
+
+For an existing installation, run `init-db` before serving the new code, then
+`seed-demo` if demo data is needed. Normal Compose startup does this automatically:
+
+```bash
+python -m flask --app evp init-db
+python -m flask --app evp seed-demo
+```
+
+No database reset is needed. The seed command preserves changed passwords and
+does not remove MFA credentials. The documented starter passwords work only
+until you replace them; public demo passwords are deliberately noncompliant.
+
+Manual check: log in with an unchanged seeded voter credential, observe the
+required update, try a short/common replacement, then choose your own compliant
+passphrase. Log in with the new password and confirm normal eligibility checks
+still apply. Repeat with an admin and confirm MFA precedes the update. Tests in
+`tests/test_password_policy.py` cover these flows, Unicode handling, direct-request
+attempts, CSRF, rollback, secret-free auditing and previous-session rejection.
+Other regression tests use compliant TEST-ONLY passwords in isolated databases;
+the policy tests explicitly exercise legacy weak and public demo credentials.
 
 ## Run the application
 
@@ -333,24 +457,52 @@ local demonstration only.
 
 ## Voter workflow
 
-Register → Login → Voter Dashboard → Vote
+Account → Password and MFA → Password update if required → Dashboard → Server eligibility check → Ballot or denial
 
-Self-registration creates a demonstration voter account only. It does
-not perform real-world identity or voter-eligibility verification.
+Self-registration verifies a synthetic card and creates its account link.
+It does not prove real identity or grant election eligibility.
 
-1. From the login page, select **Register as Voter** and enter a unique username
-   (1–80 characters), password, and matching password confirmation. All
-   self-registered accounts receive the voter role.
-2. After successful registration, log in with the new credentials. Alternatively,
-   log in as either existing demo voter.
-3. View the voter dashboard listing currently open elections.
-4. Open an election and read its candidate descriptions.
-5. Select one candidate and submit the vote.
-6. Receive the confirmation page and return to the dashboard.
+New registrations must use the **full name on the linked citizen record as the
+username**. The server verifies the card/code, then compares the persisted
+username with `SyntheticCitizenProfile.full_name`. Name matching normalizes
+Unicode NFC, capitalization and whitespace; accents, punctuation and word order
+still matter. A mismatch rolls back the new account, policy assessment and link.
+Extra form fields cannot disable this check or substitute another citizen name.
 
-The dashboard marks elections already voted in. A simple application-level
-check rejects a second sequential submission. This is ordinary baseline
-business logic, not a concurrency-safe duplicate-voting security control.
+For example, `DEMO-ELECTOR-010` requires a username matching **Chloe Anderson**;
+`testag` with that card is rejected. The chosen username is stored with its
+original case and internal spacing (outer whitespace is trimmed), so use that
+same username when logging in. Login matching itself is unchanged.
+
+This correction applies to **new registration**. Existing/demo usernames, card
+links, approvals and votes are not renamed, deleted or retrospectively rejected.
+Existing account card-link assistance retains its previous workflow. Username
+uniqueness still applies; supporting different citizens with the same full name
+would require a future login-identifier design. Name matching is a synthetic
+registry consistency check, not real-world identity proofing.
+
+1. Register using an unclaimed synthetic card reference and its verification code,
+   then log in, or use a seeded demo account. New accounts always receive the
+   voter role and require administrator approval for each election.
+   Existing unlinked voters can use **My voter card and eligibility** to link
+   their own card and view eligibility messages.
+2. View the voter dashboard listing currently open elections. Listing an election
+   does not imply permission to access its ballot.
+3. Select an election. The server resolves the stored account mapping and checks
+   the separate synthetic registry for that specific election.
+4. If eligible, read candidate details, rank every candidate from 1 to N exactly
+   once, and select **Review ballot**. Check the displayed ranking, then select
+   **Confirm vote**. Review alone does not record a vote. Eligibility is checked
+   during review and rechecked at confirmation before saving.
+5. If ineligible, unmapped, inactive or unenrolled, receive a 403 denial page
+   without candidate details or ballot controls. A registry read failure returns
+   503 and grants no access.
+6. After an authorised vote, receive confirmation and return to the dashboard.
+
+The dashboard marks elections already voted in. SEC08 acceptance uses a server-side
+current review, atomic nonce consumption and a unique voter/election evidence
+constraint. SQLite write transactions serialize acceptance and admin writes; a
+failed transaction cannot leave an accepted ballot or consumed review behind.
 
 ## Administrator workflow
 
@@ -358,15 +510,21 @@ business logic, not a concurrency-safe duplicate-voting security control.
 2. View all elections from the admin dashboard.
 3. Create an election, initially in draft status.
 4. Add candidates/options and descriptions.
-5. Change its status to open when it has at least one candidate.
+5. Request a status change to open when it has at least one candidate, then
+   approve it as a second administrator (SEC13, see below).
 6. Log out, demonstrate voting as a voter, then log back in as the admin.
-7. View results showing each candidate's vote count, total votes, and status.
-8. Change the status to closed to remove it from the open-election listing.
+7. View first-choice totals, instant-runoff rounds, eliminations, winner or unresolved tie, and status.
+8. Request closure and have another admin approve it. Closing removes the
+   election from the open listing; select **Publish Results** on the results page
+   to make its first-choice totals visible to authenticated voters (SEC17).
+9. Use **Manage voters** to select a voter, verify an unlinked card if needed,
+   then **Approve** or **Revoke** eligibility for a selected election. Existing
+   admin MFA is required. Approval cannot override an inactive/unenrolled record.
 
 The baseline allows all changes between draft, open, and closed, including
-reopening. Candidate additions are allowed in any status. Status changes do not
+reopening. Candidate additions are allowed in any status until the first ballot is recorded; afterwards the candidate set is fixed. Status changes do not
 clear existing votes. There are no scheduled opening times, candidate editing or
-deleting, election deletion, or account-management screens.
+deleting, election deletion, or general account editing/deletion screens.
 
 ## Models and ordinary business rules
 
@@ -375,19 +533,89 @@ deleting, election deletion, or account-management screens.
 | User | ID, unique username, password hash, voter/admin role, creation time; created elections and votes |
 | Election | ID, title, description, draft/open/closed status, creator, creation time; candidates and votes |
 | Candidate | ID, election, name, description, display order; recorded votes |
-| Vote | ID, voter, election, selected candidate, creation time |
+| Vote | ID, voter, election, first-choice candidate (retained for compatibility), creation time; ordered preferences |
+| VotePreference | ID, ballot, candidate, rank; unique candidate and rank per ballot |
+| BallotReview | SEC08: one current review per voter/election; nonce and payload digests, binding, expiry, consumption |
+| BallotIntegrity | SEC08: accepted ballot evidence; authenticated payload/tag, key/version and unique voter/election/nonce |
 | AuditLog | SEC12: sequence, time, actor, action, outcome, target, details, source IP, previous hash, entry hash |
 | AuditChainHead | SEC12: single row with the latest sequence, latest hash and its MAC |
+| MfaCredential | SEC03: user, authenticator secret, confirmed flag, last used time step |
+| VoterRegistryLink | SEC-01 application table: user ID (primary/foreign key), unique synthetic elector reference |
+| SyntheticElector | SEC-01 registry database: fake reference, active flag, enrolled flag |
+| SyntheticCitizenProfile | SEC-01 registry database: elector reference, fictional full name, date of birth and citizenship; age derived from DOB |
+| ElectionEligibility | SEC-01 registry database: elector reference, application election ID, eligibility flag, reason; unique elector/election pair |
+| ElectorVerificationCredential | SEC-01 registry database: elector reference and salted verification-code hash |
+| VoterElectionApproval | SEC-01 application database: voter/election key, current card reference, approved flag, reviewing admin and review time |
+| PasswordPolicyAssessment | Application database: user key, assessed credential digest, policy version and compliance flag |
+| AuthenticatedSession | SEC-05 application database: token digest, user, credential digest, creation/activity/revocation timestamps |
+| ApprovalRequest | SEC13: election, from/to status, state, requested by/at, decided by/at |
+| SecurityAlert | SEC14: time, rule, severity, message, username or IP, acknowledged by/at |
+| ElectionTieDraw | Saved elimination priority for unresolved closed-election ties |
 
-All voters can participate in all open elections. Each ballot selects one
-candidate. The voting service checks that the candidate belongs to the election
-and the election is open. Results aggregate stored votes and include candidates
-with zero votes. Admin results are available in every election status.
+Only authenticated voters with a current authoritative eligibility grant and
+administrator approval for their linked card and selected election can
+access an election's ballot. Each submitted ballot ranks every candidate once.
+Existing checks still require an open election and a candidate belonging to it.
+New elections do not automatically grant eligibility to all accounts; the
+synthetic authority must explicitly record grants. Results aggregate stored
+votes and include zero-vote candidates. Admin results remain available in every
+status.
+
+Eligible, approved voters can participate in open elections accepting full preferential ballots.
+Every candidate must be ranked exactly once from 1 to N. The voting service checks
+complete candidate coverage and that the election is open. Instant-runoff counting
+transfers ballots from the lowest candidate until someone receives more than half
+the votes. If candidates tie for lowest, compare their original rank-2 totals
+across all ballots and eliminate the candidate with the fewest second preferences.
+If still tied, closed elections use a saved random elimination priority among the
+remaining tied candidates. Open/draft results remain unresolved when a draw is
+needed. Each round explains its tiebreak; refreshing results reuses the saved draw.
+This is the project's chosen second-preference tiebreak, not a claim to implement
+a jurisdiction's statutory counting rules.
+
+After updating, run `python -m flask --app evp init-db` before restarting local
+Python to create `election_tie_draw`. Docker creates it during initialization after
+rebuilding. Existing votes are preserved; no reset is needed for this update.
+Results include zero counts and each round. Admin results remain available in every
+status, with results labelled provisional until closed.
+
+See [the full preferential SDLC record](docs/full-preferential-sdlc.md) for
+requirements, design, tests, rollout and maintenance. For an existing local database,
+stop the app, back it up, then run `python -m flask --app evp init-db` to create the
+new `vote_preference` table before restarting. Docker initializes it on startup
+after `docker compose up --build`. Existing single-choice votes are preserved:
+their elections cannot accept protected ballots or publish unverified counts or
+a preferential winner. Create a new election; missing preferences cannot
+be inferred. No reset is required.
 
 Vote records directly link voter identities to their selections. This is
 intentional for the baseline and must be revisited if ballot secrecy is selected
-as a future requirement. There is no database unique constraint on voter/election
-pairs and no concurrency or replay protection for the simple duplicate check.
+as a future requirement. SEC-02 now enforces a unique voter/election pair on the
+`vote` table through `uq_vote_user_election`. SEC08 acceptance also requires a
+matching evidence row whose voter/election pair and nonce digest are unique,
+and serializes eligibility checks with acceptance. Raw unsigned service calls
+are rejected. Existing databases need the non-reset index upgrade described above.
+
+## SEC-02 duplicate-vote prevention
+
+Atomic single-use server-side review consumption and a database unique index
+allow at most one accepted ballot per voter/election, including concurrent
+requests. Acceptance commits the consumed review, Vote, full preferences and
+integrity evidence together; failure rolls them back together. A duplicate POST
+returns 409 with "You have already voted in this election." Temporary SQLite
+lock contention returns 503 and can be retried. Ordinary post-vote GET pages
+and the existing confirmation remain available through SEC08 verification.
+
+SEC-01 eligibility, voter/admin MFA, password-policy session checks, SEC08,
+SEC12, SEC13 and SEC17 remain in place. SEC-05 timeouts are absent on this
+branch. The implementation retains identifiable ballots pending SEC-06 and
+adds no broader SEC-09 token architecture. SQLite remains a local prototype
+with one writer at a time.
+
+See [SEC-02 design, AC1–AC12 traceability, concurrency evidence, migration and
+manual verification](SEC02_DESIGN.md). Dedicated tests are in
+`tests/test_participation_schema.py`, `tests/test_sec02_acceptance.py`,
+`tests/test_sec02_routes.py` and `tests/test_sec02_security.py`.
 
 ## Routes
 
@@ -395,22 +623,37 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | --- | --- | --- |
 | GET | `/` | Redirect to login or the user's dashboard |
 | GET, POST | `/login` | Provisional login |
-| GET, POST | `/register` | Create a demonstration voter account |
+| GET, POST | `/register` | Create a voter account with a verified synthetic card link |
+| GET, POST | `/password` | Required or voluntary authenticated password update |
+| GET, POST | `/forgot-password` | FEA-005 reset a forgotten password with an authenticator code |
+| GET, POST | `/mfa` | SEC03 admin verification code after the password |
+| GET, POST | `/mfa/setup` | SEC03 first-time authenticator setup (QR code) |
 | POST | `/logout` | Logout |
 | GET | `/admin/` | Admin dashboard |
+| GET | `/admin/voters` | List voter accounts and card links |
+| GET | `/admin/voters/<id>` | Review a voter's card and election eligibility |
+| POST | `/admin/voters/<id>/card` | Verify and link a card for an unlinked voter |
+| POST | `/admin/voters/<id>/eligibility` | Approve/revoke one election's eligibility |
 | GET, POST | `/admin/elections/new` | Create election |
 | GET | `/admin/elections/<id>` | Manage election |
 | GET, POST | `/admin/elections/<id>/candidates/new` | Add candidate |
 | POST | `/admin/elections/<id>/status` | Change status |
 | GET | `/admin/elections/<id>/results` | Results |
 | GET | `/admin/audit` | SEC12 audit log and integrity check |
+| GET | `/admin/approvals` | SEC13 pending and recent approval requests |
+| POST | `/admin/approvals/<id>/<approve, reject or cancel>` | SEC13 decide a request |
+| GET | `/admin/alerts` | SEC14 open and acknowledged security alerts |
+| POST | `/admin/alerts/<id>/acknowledge` | SEC14 mark an alert as reviewed |
 | GET | `/voter/` | Open elections dashboard |
-| GET, POST | `/voter/elections/<id>` | Candidate display and vote submission |
+| GET, POST | `/voter/card` | Verify/link own card; view election eligibility |
+| GET, POST | `/voter/elections/<id>` | Candidate display and authenticated ballot review |
+| POST | `/voter/elections/<id>/confirm` | Verify review and atomically accept ballot |
 | GET | `/voter/elections/<id>/confirmation` | Confirm recorded vote |
 
 Role-specific routes perform simple login/role checks. Missing resources return
-404; the wrong role returns 403. These support baseline navigation, not an
-advanced authorization framework.
+404; the wrong role returns 403. Ballot routes additionally enforce SEC-01,
+returning 403 for eligibility denial or 503 when registry reads fail. This is
+an election-specific control, not a full RBAC redesign.
 
 ## Run tests
 
@@ -418,7 +661,14 @@ advanced authorization framework.
 python -m pytest -q
 ```
 
-Tests use temporary SQLite files independent of `instance/evp.sqlite`. Coverage
+SEC-05 tests cover policy boundaries, protected routes, re-authentication and
+audit/workflow regressions in `tests/test_session_policy.py`,
+`tests/test_session_timeouts.py`, `tests/test_session_reauthentication.py` and
+`tests/test_session_security.py`. They control server time without waiting for
+real inactivity periods. See [the SEC-05 guide](docs/SEC05.md) for targeted commands.
+
+Tests use temporary application AND registry SQLite files, independent of the
+development databases. Coverage
 includes app creation, voter registration and validation, demo and registered-voter
 login, invalid credentials, dashboard navigation,
 election creation, candidate addition, status changes, voting, confirmation,
@@ -429,6 +679,716 @@ tests; they do not establish completion of future SEC-XX security requirements.
 SEC12 security tests are in `tests/test_audit_chain.py` (hash chain and tamper
 detection), `tests/test_audit_events.py` (events written by the app) and
 `tests/test_audit_page.py` (admin page and `audit-verify`).
+
+SEC03 tests are in `tests/test_mfa_service.py` (code checking), `tests/test_mfa_login.py`
+(login flow) and `tests/test_mfa_reset.py` (reset command). The shared `login`
+fixture in `tests/conftest.py` completes MFA automatically for admin accounts.
+
+SEC-01 tests are in `tests/test_registry.py`, `tests/test_eligibility_service.py`,
+`tests/test_eligibility_routes.py`, and `tests/test_eligibility_security.py`.
+The `grant_eligibility` fixture simulates trusted provisioning only within test
+databases; production routes never accept that test helper or client grants.
+
+SEC13 tests are in `tests/test_approvals_service.py` (approval rules) and
+`tests/test_approvals_pages.py` (pages and `create-admin`). The `change_status`
+fixture requests a change as `demo-admin` and approves it as `demo-admin2`.
+
+SEC14 tests are in `tests/test_monitoring.py` (rules, including normal activity
+that must not raise alerts) and `tests/test_alerts_page.py` (alerts page).
+
+FEA-005 tests are in `tests/test_password_reset_service.py` (reset rules) and
+`tests/test_forgot_password_pages.py` (Forgot password page).
+
+## Continuous integration with GitHub Actions
+
+`.github/workflows/tests.yml` defines the **EVP Tests** workflow. It runs on
+pushes to any branch, pull requests when opened or updated, merge-queue checks
+(if a queue is enabled), and manual runs from the Actions tab. PR runs test
+GitHub's proposed merge result, while push runs test the pushed commit. A push
+with an open PR can produce both runs.
+
+The **Pytest** job uses Ubuntu and Python 3.14, installs
+`requirements-dev.txt`, and runs:
+
+```bash
+python -m pytest tests/ -vv --tb=short
+```
+
+The existing fixtures create temporary SQLite databases and test configuration.
+CI does not need Docker, a local `.env`, GitHub secrets, or the development
+SQLite database. This workflow tests Python functionality; it does not build the
+Docker image, deploy the app, or generate tests.
+
+### Adding tests for a feature
+
+Include tests in the same change as the feature. Put them under `tests/`, using
+filenames such as `test_feature_name.py` and functions named `test_*`. Use the
+shared `app`, `client`, and `login` fixtures where appropriate. Check successful
+behavior and meaningful rejected/error cases without using the real database.
+
+Pytest automatically discovers new matching tests on each run, so there is no
+per-feature workflow edit. Existing tests also run to catch regressions.
+
+### Enable CI and require it before merging (maintainer setup)
+
+1. Review, commit and push the workflow through the maintainer's normal process,
+   and merge it into `main`. Branches need the workflow file for push runs.
+2. On GitHub, open **Actions → EVP Tests**, select a run, then open **Pytest →
+   Run all tests** to inspect the test names and failures. Confirm a successful
+   run before selecting the check in branch protection. If Actions is disabled
+   by repository or organization policy, a maintainer must enable it first.
+3. In repository **Settings → Branches**, add or edit the protection rule for
+   `main` (or use an equivalent branch ruleset).
+4. Enable **Require a pull request before merging** and **Require status checks
+   to pass before merging**. Select this workflow's **Pytest** check.
+5. Enable **Require branches to be up to date before merging**. If the rule
+   should apply to administrators too, enable **Do not allow bypassing the above
+   settings**. Save the rule. Availability depends on the GitHub plan and
+   repository visibility.
+
+The workflow produces a pass/fail check; branch protection separately enforces
+it. Without that GitHub setting, a failed workflow alone does not block merges.
+Keep the job name **Pytest** stable after making it required. Fix the feature or
+its tests and push again to rerun checks. Manual **Run workflow** is available
+when the workflow exists on the default branch. `merge_group` support does not
+itself enable a merge queue.
+
+## SEC-01 — Voter Authentication and Eligibility Validation
+
+### Integrating this branch with foundations
+
+The integration preserves SEC-01 card/name verification, demographics,
+per-election voter approval, password updates and CSRF-protected registry forms,
+alongside foundations preferential voting, voter/admin MFA, two-admin election
+status changes and explicit result publication. Voter eligibility approval is a
+separate action from the two-admin approval of an election status change.
+
+Back up both SQLite files before using integrated code with existing data.
+`init-db` creates new tables but **does not add columns to an existing election
+table**. SEC17 needs `results_released`, `results_released_at` and
+`results_released_by`; an older SEC-01 database lacking these fields needs a
+reviewed schema upgrade, or the documented reset if its data is disposable.
+Do not reset valuable data to work around a schema mismatch. Existing
+single-choice ballots remain stored but cannot be converted into full rankings;
+create a new election for preferential testing.
+
+### Implementation summary
+
+This section describes SEC-01 and its integration with foundations and SEC08.
+Ballots use full preferential rankings with authenticated review/confirmation,
+voters and admins complete MFA, election status changes require two admins,
+and closed results require explicit publication after stored-ballot verification.
+These foundations features retain their own SEC03/SEC13/SEC17 scope.
+
+| Component | Implemented behavior |
+| --- | --- |
+| Synthetic citizens registry | Separate `citizen_registry.sqlite` with 25 fictional profiles, full name, DOB, calculated exact age, citizenship, active/enrolled status and election-specific decisions |
+| Verified registration | Requires a compliant password, unclaimed card reference and valid verification code; username must match the citizen's full name after NFC, case and whitespace normalization |
+| Card linking | Existing voters can verify/link their own card; admins can assist using the same card credentials; one card cannot be shared between accounts |
+| Election approval | Admin can approve or revoke a linked voter for one election, recording the card, reviewer and review time |
+| Demographic rules | Voting and positive admin approval require citizenship and age 18+, alongside active/enrolled status |
+| Ballot enforcement | Current server-side authority is checked before ballot display, before processing a submission, and within the vote service; missing data or registry errors deny access |
+| Password policy | 15–128 characters, offline common-password rejection, salted password hashing, required updates for weak existing passwords and rejection of sessions tied to old credentials |
+| Supporting controls | CSRF protection on the new registration, card, review and password forms; integration with existing SEC03 voter/admin MFA and SEC12 audit logging |
+
+**Registration is not permission to vote.** A minor or non-citizen can register
+with a valid synthetic card and matching name, but cannot receive positive
+election approval or access a ballot. DOB and citizenship come from the registry,
+not user-submitted age fields. Existing seeded account names are preserved; the
+citizen-name requirement applies to new registration.
+
+### Registration, card linking and approval flow
+
+GitHub renders the following Mermaid diagrams directly in this README.
+
+```mermaid
+flowchart TD
+    A[New voter submits registration] --> B{Username available and password compliant?}
+    B -->|No| X[Reject registration]
+    B -->|Yes| C[Look up synthetic card and hashed verification credential]
+    C --> D{Code valid and card unclaimed?}
+    D -->|No| X
+    D -->|Yes| E{Username matches registered citizen name?}
+    E -->|No| X
+    E -->|Yes| F[Create account and card link together]
+    F --> G[Await approval for selected election]
+
+    H[Existing voter without card link] --> I[Voter or admin submits card credentials]
+    I --> J{Card verified and unclaimed?}
+    J -->|No| K[Reject linking]
+    J -->|Yes| G
+
+    G --> L[Admin reviews voter for one election]
+    L --> M{Active, enrolled, citizen and age 18 or older?}
+    M -->|No| N[Positive approval denied]
+    M -->|Yes| O[Admin chooses approval or revocation]
+    O --> P[Store election decision and review record]
+```
+
+Revocation remains possible even after a record becomes inactive or its
+demographic eligibility changes. Card linking alone never creates approval.
+
+### Login and voting flow
+
+```mermaid
+flowchart TD
+    A[Enter username and password] --> B{Credentials valid?}
+    B -->|No| C[Reject login]
+    B -->|Yes| E[Complete MFA for voter or admin]
+    E -->|Success| F{Password meets policy?}
+    E -->|Failure| Z[No authenticated access]
+    F -->|No| G[Require password update and another login]
+    F -->|Yes| H[Open role dashboard]
+
+    H --> I[Voter requests selected election ballot]
+    I --> J[Read current account link, registry data and election approval]
+    J --> K{All eligibility checks pass?}
+    K -->|No or registry error| L[Deny ballot access]
+    K -->|Yes| M[Display ballot]
+    M --> N[Submit ranking for authenticated review]
+    N --> V[Review choices and confirm signed ballot]
+    V --> O[Recheck eligibility and verify review before acceptance]
+    O --> P{Eligible, election open, complete ranking and no previous vote?}
+    P -->|No| Q[Reject submission]
+    P -->|Yes| R[Save vote and show confirmation]
+```
+
+The eligibility decision requires a linked card, active/enrolled elector,
+verified citizen profile aged 18+, positive registry permission for the selected
+election, and admin approval matching that voter, election and current card.
+
+### Integration pointers for other developers
+
+- **Keep both databases configured.** Application accounts, links, approvals,
+  passwords, votes, MFA and audits live in `evp.sqlite`. Registry electors,
+  profiles, card-code hashes and election eligibility live in the `registry`
+  SQLAlchemy bind. Docker files are under `instance/docker/`; local Python files
+  are under `instance/`. Never commit either database or `.env`.
+- **Preserve both ballot gates when merging voting changes.** Retain the
+  `check_eligibility()` guard in `evp/voter/routes.py` and the submission-time
+  check in `evp/services/voting.py`. The integrated payload is a complete
+  ranking; retain these guards and the `EligibilityDenied` handling when
+  changing ballot processing. Do not replace the decision with a client flag or cached session value.
+- **Reuse registry services.** Call `link_voter_card()` and
+  `review_voter_eligibility()` in `evp/services/registry.py` rather than writing
+  links or approvals directly from new routes. Preserve authenticated ownership,
+  admin role checks, CSRF protection, rollback handling and existing MFA checks.
+- **Approval belongs to an election and card.** New elections do not inherit
+  approval from another election. Admins can change the synthetic election grant
+  and approval, but cannot use approval to bypass age, citizenship or
+  active/enrolled checks. Resolve real persisted IDs instead of assuming election 1.
+- **Preserve password handling.** Use `User.set_password()` and the password
+  service rather than storing plaintext. Keep the central password-update and
+  credential-version checks in the application factory. Foundations MFA applies
+  to both voters and admins before either dashboard or required password update.
+- **Initialize without erasing developer data.** Normal startup runs `init-db`
+  and `seed-demo`; seeding preserves existing edits. `create_all()` creates
+  missing tables but does not migrate changed columns. Back up both databases
+  before schema work. `init-db --reset` intentionally clears both managed stores;
+  use it only for disposable data. Docker source changes require a rebuild.
+- **Adapt tests to the actual access rules.** Use isolated `app`, `client` and
+  `login` fixtures. For authorized voting in a newly created election, use
+  `grant_eligibility(username, election_id=...)`. Use `form_post` or
+  `submit_registration` for CSRF-protected forms; successful registration tests
+  must use an unclaimed card and its matching citizen name. Shared login fixtures
+  use compliant TEST-ONLY passwords, distinct from public demo credentials.
+- **Test denials as well as success.** Cover missing/invalid cards, duplicate
+  claims, name mismatch, minors, non-citizens, inactive/unenrolled records,
+  absent/revoked approval, another election, direct GET/POST attempts and registry
+  outages. Existing eligibility tests must continue passing after integration.
+- **Keep audit details free of secrets and ballot choices.** Reuse the existing
+  audit service; do not include passwords, verification codes, MFA secrets or
+  candidate selections in audit payloads.
+
+Run the complete regression suite before handing off an integration:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+Or use Docker after rebuilding the source image:
+
+```bash
+docker compose build web
+docker compose run --rm web python -m pytest -q
+```
+
+The existing GitHub Actions workflow discovers new `tests/test_*.py` files
+automatically. Add tests alongside each feature; no per-feature workflow edit is
+needed. Consult the detailed sections below for demo records, acceptance-criteria
+traceability and security boundaries.
+
+### Requirement and selected solution
+
+**Requirement:** The platform shall authenticate a voter and independently verify
+that the voter is eligible to participate in the selected election before
+permitting ballot access.
+
+**Selected solution:** trusted server-side eligibility validation against
+an authoritative **synthetic** citizen/elector registry. Existing username/password
+voter authentication is reused. No AEC, myID or external identity service is used.
+The server treats its configured synthetic registry as the authority for the demo;
+this does not make it a real electoral roll.
+
+### Architecture and enforcement
+
+- `evp/models.py`: `User` remains the application account. `VoterRegistryLink`
+  maps one account to one fake elector reference in the application database;
+  neither a new User column nor migration of existing User rows is needed.
+- `SyntheticElector` and `ElectionEligibility` use Flask-SQLAlchemy's `registry`
+  bind and live in `citizen_registry.sqlite`, logically separate from accounts.
+  The registry stores active/enrolled flags and one decision per elector/election.
+- `evp/config.py`: relative SQLite paths use the Flask instance directory. For
+  local Python, optional `CITIZEN_REGISTRY_DATABASE_URL` changes the registry URI.
+  Standard Compose uses its default path within the existing instance mount.
+- `evp/cli.py`: `init-db` creates both stores; `seed-demo` seeds fake registry
+  records, sample-election decisions, and known demo mappings. IDs come from the
+  persisted election, not a hard-coded assumption that it is election 1.
+- `evp/services/eligibility.py`: `check_eligibility(user, election)` resolves a
+  stored mapping, rereads the authority, checks active/enrolled status, and
+  checks the synthetic citizen's age (18+) and citizenship, and requires an
+  explicit positive registry decision AND a matching administrator
+  approval for the selected election and currently linked card. Missing or
+  negative data denies access. Registry read errors return an unavailable result.
+- `evp/voter/routes.py`: existing login/role checks run first. Both GET and POST
+  `/voter/elections/<id>` call the service before exposing candidate details or
+  processing a vote. Denials use `voter/eligibility_denied.html`.
+- `evp/services/voting.py`: `cast_vote()` independently rechecks eligibility before
+  saving. A denial cannot fall through to rendering a ballot as a form error.
+- Registration verifies the submitted synthetic card reference and separate code
+  against the registry, then links the account without granting eligibility.
+  Submitted approval/role flags cannot replace an administrator review. Ballot
+  query parameters and cookies do not override the stored card link or decisions.
+
+Decision statuses are `ELIGIBLE`, `NOT_ELIGIBLE`, `NO_REGISTRY_RECORD`,
+`INACTIVE_OR_INVALID`, `NOT_AUTHENTICATED`, and `REGISTRY_UNAVAILABLE`.
+Only `ELIGIBLE` allows ballot access. Election-open and candidate-membership
+checks remain separate. SEC-02 adds database-enforced duplicate-vote prevention
+and atomic single-use acceptance; neither login nor a client field grants eligibility.
+
+### Card verification and administrator approval
+
+The data/services and browser workflows are covered by
+`tests/test_registry_management.py`, `tests/test_registry_routes.py` and the
+updated registration tests. No additional dependency or Docker service is needed.
+
+- `evp/services/registry.py::link_voter_card` verifies an existing synthetic card
+  reference and a separate code against `ElectorVerificationCredential`. Codes
+  use [Werkzeug's salted scrypt hashes](https://werkzeug.palletsprojects.com/en/stable/utils/#werkzeug.security.generate_password_hash);
+  neither submitted codes nor hashes may
+  enter audit details. A voter may link their own unlinked account; an admin may
+  assist, with the same card verification. Existing links cannot be replaced
+  through this service. One card may belong to only one account.
+- `review_voter_eligibility` allows a persisted admin to approve/revoke one
+  account/card/election combination and updates the synthetic eligibility record.
+  Inactive, missing, unenrolled, underage or non-citizen electors cannot be approved. Linking does not
+  imply approval, and a registry flag alone does not permit ballot access.
+- The service records successful link/review actions using the existing SEC12
+  audit service. Callers must commit or roll back; the two SQLite files do not
+  provide a distributed atomic commit. Admin routes enforce existing role/MFA
+  checks. Registration, self-linking, assisted linking and review forms require a
+  random session-bound CSRF token, compared using `hmac.compare_digest`.
+  See [Flask's CSRF guidance](https://flask.palletsprojects.com/en/stable/web-security/#cross-site-request-forgery-csrf).
+  Missing/invalid tokens return 403 before changes; registry operation failures
+  return 503.
+  Protection is scoped to these forms; unrelated baseline forms are unchanged.
+- `init-db` creates the two new tables without resetting existing records.
+  `seed-demo` supplies the explicit sample-election approval for `demo-voter1`,
+  preserving an existing review, including revocation. Other existing users do
+  not receive automatic approvals. Admins review existing and newly registered
+  voters through **Manage voters**. Revocation does not delete an existing vote.
+- The new unclaimed active cards `DEMO-ELECTOR-004` and `DEMO-ELECTOR-005` are
+  initially ineligible. Their public coursework codes are respectively
+  `DEMO-ONLY-card-004` and `DEMO-ONLY-card-005`. All 25 demo cards use the same
+  clearly labelled pattern: `DEMO-ONLY-card-NNN`. These public demo credentials
+  simulate possession verification; they do not prove real identity.
+
+For existing installations, run the normal initialization and demo commands
+before starting the changed application, or rebuild/start with Compose. No
+database reset is necessary:
+
+```bash
+python -m flask --app evp init-db
+python -m flask --app evp seed-demo
+```
+
+### Synthetic citizen demographics and database inspection
+
+The registry contains **25 invented people with realistic names**, not records
+copied from real people or an electoral roll. They span children (0–12), teens
+(13–17), young adults (18–24), adults (25–39), middle age (40–59), and seniors
+(60+), as of the October 2026 demonstration. Names and fixed DOBs are defined in
+`evp/demo_citizens.py`; current ages and groups update automatically.
+
+`synthetic_citizen_profile` stores each elector's **full_name, date_of_birth and
+is_citizen** in `citizen_registry.sqlite`. It is an additive one-to-one table;
+existing account, card, password, MFA, vote and eligibility records need no reset.
+Normal initialization creates the new table and read-only view. Seeding adds only
+missing profiles/records and preserves existing demographic edits, verification
+hashes, election decisions and reviews. Custom electors need trusted profiles;
+missing details do not imply permission.
+
+For the agreed **coursework rule**, a voter must be a citizen aged at least 18,
+active and enrolled, with a positive selected-election decision and matching
+admin approval. This is a synthetic demo policy, not legal eligibility advice.
+`evp/services/citizens.py` enforces age/citizenship for both ballot access and
+admin approval. Linking/registration can still verify a minor's or non-citizen's
+card, but this never grants voting permission. Browser-supplied ages and
+citizenship flags are ignored. Registration uses the username as the citizen
+name and matches it against this profile; no separate DOB field is collected.
+Card reference plus the hashed verification credential remains required.
+
+Age is derived from completed years using the **UTC calendar date**, consistently
+in Python and SQLite ([SQLite date-function reference](https://www.sqlite.org/lang_datefunc.html)).
+No stored age becomes stale after a birthday. The demo treats a February 29
+birthday as March 1 in non-leap years. Missing or future DOBs deny eligibility.
+
+In VS Code, open `instance/docker/citizen_registry.sqlite` and inspect the
+**`citizen_registry_overview` view** or run:
+
+```sql
+SELECT elector_reference, full_name, date_of_birth, age, age_group,
+       is_citizen, active, enrolled, election_id,
+       citizen_eligible, registry_eligible, eligible
+FROM citizen_registry_overview
+ORDER BY elector_reference, election_id;
+```
+
+The view has one row per elector/election (or a row with no election if none is
+recorded). SQLite booleans are `1` for yes and `0` for no:
+
+- `citizen_eligible`: verified demographic profile, age 18+, citizen, active and enrolled.
+- `registry_eligible`: the stored election-specific flag, before demographic checks.
+- `eligible`: both of those registry conditions pass. The application must still
+  check its separate admin approval; this view alone does not grant ballot access.
+
+Useful seeded examples:
+
+| Card suffix | Fictional name | DOB | Citizenship | Scenario |
+| --- | --- | --- | --- | --- |
+| 001 | Aarav Sharma | 1999-04-12 | Citizen | Existing eligible demo voter |
+| 004 | Amelia Patel | 2001-02-14 | Citizen | Adult; unclaimed card awaiting approval |
+| 006 | Isla Wilson | 2020-05-11 | Citizen | Child; voting denied |
+| 009 | Lucas Chen | 2009-07-08 | Citizen | Teen; voting denied |
+| 010 | Chloe Anderson | 2008-02-19 | Citizen | Young adult; approval required |
+| 013 | Daniel Kim | 2002-04-09 | Non-citizen | Voting denied despite adult age |
+| 020 | Mei Tan | 1970-01-31 | Citizen | Unenrolled; voting denied |
+| 021 | Samuel Okafor | 1967-11-14 | Citizen | Inactive; voting denied |
+| 024 | Margaret Evans | 1950-09-07 | Citizen | Senior; approval required |
+| 025 | George Walker | 1944-04-18 | Non-citizen | Senior; voting denied |
+
+Full references use `DEMO-ELECTOR-NNN`; public coursework verification codes use
+`DEMO-ONLY-card-NNN`. Only the first two cards are initially linked to demo
+accounts. Adding citizen records does not create 25 application user accounts.
+Refresh/reopen the SQLite viewer after rebuilding and starting Docker. No reset
+is needed. Tests in `tests/test_citizen_profiles.py` cover demographics, birthday
+boundaries, the view, repeatable upgrades, outage denials and client override attempts.
+
+### Synthetic demo scenarios and manual verification
+
+These scenarios assume freshly seeded, unedited demo data. Do not reset valuable
+local records merely to run the demo. If you intentionally want disposable fresh
+data, follow the documented reset procedure first; it also clears MFA and audits.
+
+| Account | DEMO-ONLY password | Elector | Sample-election decision |
+| --- | --- | --- | --- |
+| `demo-voter1` | `DEMO-ONLY-voter1` | `DEMO-ELECTOR-001` | Active/enrolled, eligible |
+| `demo-voter2` | `DEMO-ONLY-voter2` | `DEMO-ELECTOR-002` | Active/enrolled, explicitly ineligible |
+| `demo-voter3` | `DEMO-ONLY-voter3` | No mapping | Denied: no registry record |
+| `demo-admin` | `DEMO-ONLY-admin` | No voter mapping | Existing admin workflow with SEC03 MFA |
+
+`DEMO-ELECTOR-003` is an inactive synthetic elector with a positive sample-election
+flag, deliberately not mapped to a demo account. Service tests link it temporarily
+to demonstrate that inactivity independently denies access despite that flag.
+No real names, addresses, dates of birth or electoral identifiers are used.
+
+1. Run `docker compose up --build` and open <http://localhost:5056>, or use the
+   documented local initialization/seeding commands and <http://127.0.0.1:5000>.
+2. Log in as `demo-voter1`; select **Demo: Student Representative**. Candidate
+   details and vote controls are available. Submit a vote and verify confirmation.
+   If this account already voted, the ordinary repeat-submission message applies.
+3. Log out and log in as `demo-voter2`. Selecting the same election returns a
+   denial page saying the account is not eligible, without ballot controls.
+4. Repeat with `demo-voter3`; the denial explains that no elector record is linked.
+5. Register a new fake voter using `DEMO-ELECTOR-005` and
+   `DEMO-ONLY-card-005` (if still unclaimed). Log in; ballot access is denied until
+   an admin approves this account for that election.
+6. Inspect `voter_registry_link` in the application DB, and `synthetic_elector` /
+   `election_eligibility` in the registry DB. Under Docker, both files are under
+   `instance/docker/`; refresh your SQLite viewer after changes. The relevant
+   election ID can be read from the application `election` table or URL.
+
+To demonstrate the new screens on fresh data:
+
+1. Log in as `demo-voter3`, choose **My voter card and eligibility**, and link
+   `DEMO-ELECTOR-004` with `DEMO-ONLY-card-004`. The ballot remains denied.
+2. Log in as `demo-admin` and finish MFA. Choose **Manage voters → Review voter**
+   for `demo-voter3`; approve the sample election. That voter can now access it.
+   Revoke the approval and check that a direct ballot GET/POST is denied again.
+3. Review `demo-voter2` and approve the sample election to demonstrate changing an
+   already linked, ineligible voter to eligible. Other elections remain denied.
+4. Review the newly registered account from step 5 above and approve its sample
+   election. Log in as that voter and cast a vote.
+5. To demonstrate admin-assisted linking instead of self-linking, use an unlinked
+   voter and an unclaimed card. The admin must enter both card fields too.
+
+Use different unclaimed synthetic records if the demo cards are already linked;
+one card cannot belong to multiple accounts. Creating arbitrary new citizens,
+changing active/enrolled flags, and replacing links are not exposed in these
+screens. The seeded mappings and public codes simulate the coursework workflow,
+not real identity proofing.
+
+### Acceptance-criteria traceability
+
+| AC | Implemented behavior | Automated evidence |
+| --- | --- | --- |
+| AC1 | Authenticated eligible voter can view a ballot and cast a vote | `tests/test_eligibility_routes.py::test_eligible_voter_can_view_and_submit_ballot` |
+| AC2 | Existing authentication rejects incorrect credentials | `tests/test_eligibility_security.py::test_invalid_credentials_cannot_reach_eligibility_protected_ballot`; existing `tests/test_auth.py` |
+| AC3 | Ineligible account cannot view or submit a ballot | `tests/test_eligibility_routes.py::test_denied_voter_never_receives_ballot_or_records_vote`; `test_vote_service_rejects_ineligible_user_without_route` |
+| AC4 | Server consults the synthetic authority for the specific election | `tests/test_eligibility_security.py::test_other_election_requires_its_own_authoritative_grant`; `test_voter_can_be_ineligible_for_sample_but_eligible_for_another_election` |
+| AC5 | Client-controlled eligibility/reference claims cannot grant access | `tests/test_eligibility_security.py::test_client_eligibility_claims_cannot_grant_ballot_access`; `test_registration_cannot_self_assign_registry_authority` |
+| AC6 | Missing mapping or missing elector denies access | `tests/test_eligibility_routes.py::test_denied_voter_never_receives_ballot_or_records_vote`; `tests/test_eligibility_security.py::test_invalid_registry_state_blocks_direct_ballot_requests` |
+| AC7 | Direct GET/POST requests still undergo authentication and eligibility checks | GET/POST cases in `tests/test_eligibility_security.py`; `tests/test_eligibility_routes.py::test_unauthenticated_ballot_access_keeps_login_redirect` |
+| AC8 | Unrelated admin, authentication, MFA, audit, tally and baseline behavior remains tested | Full `tests/` suite; authorised legacy vote scenarios use the isolated `grant_eligibility` fixture |
+
+Additional tests in `tests/test_registry.py` cover separate storage, actual election
+IDs, repeatable seeds and resets. `tests/test_eligibility_service.py` covers mapping,
+active/enrolled states, current authority reads, missing decisions and failures.
+`tests/test_eligibility_security.py::test_submission_rechecks_authority_after_route_check`
+verifies the submission-time recheck after a route-level grant.
+
+### Verification commands and performance
+
+```bash
+python -m pytest tests/ -q
+python -m pytest tests/test_eligibility_service.py::test_eligible_account_receives_positive_decision -q -s
+docker compose build web
+docker compose run --rm web python -m pytest tests/ -q
+```
+
+CI automatically discovers these tests through its existing full-suite command.
+The service timing test prints an observation without a fragile pass/fail timing
+threshold. One observed local lookup was approximately 0.001 seconds; this is
+consistent with the approximately 3-second design target, not a performance SLA.
+There are no artificial delays. The current dependency combination emits a
+SQLAlchemy reserved-`metadata` warning when binding registry models; this is
+reported rather than suppressed and did not fail the verification suite.
+
+### Limitations and security boundaries
+
+- Synthetic registry only; no real AEC connection, myID integration, external
+  identity proofing, or production electoral-roll claim.
+- Logical separation uses two SQLite files in one Flask process, not an
+  independently secured external authority. Trusted server/file access can
+  modify the demo data; the registry is not encrypted or tamper-evident by SEC-01.
+- SQLite cannot enforce foreign keys across database files. Account references
+  and election IDs are resolved/checked in application code. There is no
+  cross-database atomic provisioning or locking across the entire check/save
+  interval; submission-time revalidation is not a concurrency guarantee.
+- New self-registered voters must verify an unclaimed synthetic card, then await
+  an admin's per-election approval. The public demo codes are not suitable for
+  real identity proofing or real accounts; no personal data is collected.
+- SEC-01 does not claim completion of SEC-02–SEC-20. Integrated foundations
+  features include SEC03 voter/admin MFA, SEC12 auditing, SEC13 status-change
+  dual approval and SEC17 publishing. Ballot secrecy, encryption, cryptographic
+  integrity, result signing, receipt and production availability/backup
+  architecture remain outside this integration.
+- Ballots still link users to choices. Password hashing and normal framework
+  defaults remain enabled. This is a local coursework prototype.
+
+## FEA-005 Forgot Password
+
+Issue #46. A user who has forgotten their password can reset it from the login
+page with **Forgot password?**. There is no email in this prototype, so the user
+proves who they are with the current 6-digit code from the authenticator app
+they set up for SEC03.
+
+### How it works
+
+1. The user enters their username, the current authenticator code, a new
+   password and the confirmation.
+2. The new password is checked first (must match and pass the password policy),
+   so a typo does not use up the code.
+3. The username and code are checked. The code must be valid and not already
+   used (SEC03 replay protection).
+4. On success the password is changed, every existing session of the account is
+   logged out (SEC-05), `auth.password_reset` is written to the audit log
+   (SEC12), and the user logs in again with the new password and MFA.
+
+Security details:
+- Every identity failure (unknown username, no authenticator set up, wrong,
+  expired or used code) shows the same message, so the page does not reveal
+  which usernames exist. The real reason is only stored in the audit log.
+- After 5 failed attempts for a username within 10 minutes, resets for that
+  username are refused for the rest of the window, so codes cannot be guessed.
+  SEC14 raises a `password_reset_failures` alert.
+- The form uses the existing CSRF token protection. Logged-in users are sent to
+  the normal **Update password** page instead.
+
+### Demo
+
+1. Log in once as `demo-voter1` so the authenticator app is set up, then log out.
+2. Click **Forgot password?**, enter `demo-voter1`, the current code and a new
+   password that meets the policy.
+3. Log in with the new password and the next authenticator code.
+
+### Known limitations
+
+- The reset relies only on the authenticator app. Someone with the user's
+  unlocked phone and username could reset the password.
+- Accounts that never set up MFA, or users who lost their phone, cannot reset
+  themselves. An admin can use `mfa-reset`; an admin-issued reset code could be
+  added later.
+- Repeated failures block resets for that username for 10 minutes, which an
+  attacker could use to delay a genuine reset (login itself is not affected).
+
+## SEC14 Security Monitoring and Anomaly Alerting
+
+Issue #21. Every new SEC12 audit log entry is checked against a few simple
+rules in `evp/services/monitoring.py`. When a rule matches, a security alert is
+saved and shown to administrators.
+
+### Rules
+
+All rules look at the last 10 minutes of the audit log.
+
+| Rule | Raised when | Severity |
+| --- | --- | --- |
+| `failed_logins_user` | 5 failed logins for the same username | medium |
+| `failed_logins_ip` | 10 failed logins from the same IP address, any usernames | high |
+| `mfa_failures` | 3 wrong MFA codes for one account (the password was correct) | high |
+| `access_denied` | 5 blocked requests by one account to pages outside its role | medium |
+| `self_approval` | An admin tries to approve their own SEC13 request | high |
+| `password_reset_failures` | 5 failed FEA-005 password resets for the same username | high |
+
+The same rule does not raise another alert for the same username or IP address
+within the 10 minutes, so one attack does not flood the page. A single wrong
+password or MFA code is normal and does not raise anything.
+
+### Reviewing alerts
+
+Admins open **Security alerts** from the dashboard (a red badge shows how many
+are open). Each alert shows the time, severity, rule and a short message.
+**Acknowledge** records which admin reviewed it and when, and writes
+`alert.acknowledge` to the audit log. Voters cannot see or acknowledge alerts.
+
+### Demo
+
+1. Log out, then try to log in as `demo-voter2` with a wrong password 5 times.
+2. Log in as `demo-admin`. The dashboard shows **Security alerts 1**.
+3. Open it to see the `failed_logins_user` alert, then click **Acknowledge**.
+
+### Known limitations
+
+- Alerts are only shown in the app; there are no emails or other notifications.
+- Thresholds are fixed in code (`monitoring.py`) rather than configurable.
+- Rules run when an event is logged, so they only see what the audit log records.
+- Monitoring raises alerts but does not block anyone. Account lockout and rate
+  limiting are separate requirements.
+
+## SEC13 Dual Authorisation for Sensitive Election Changes
+
+Issue #20. Changing an election's status (open, close or back to draft) needs two
+different administrators.
+
+### How it works
+
+1. Admin A chooses a new status and clicks **Request status change**. Nothing
+   changes yet; the election page shows the pending request.
+2. Admin B opens **Approvals** from the dashboard and clicks **Approve** or
+   **Reject**. Only on approval does the status change.
+3. Admin A cannot approve their own request (no button, and a direct request is
+   refused). They can only cancel it.
+
+Rules:
+- Only one pending request per election. A decided request cannot be reused.
+- The approval re-checks the election (same status as when requested, and at
+  least one candidate before opening).
+- The `approval_request` table has a check constraint
+  `decided_by IS NULL OR decided_by != requested_by`, so the database also refuses
+  self-approval if the application code is bypassed.
+- Audit log entries (SEC12): `approval.request`, `approval.reject`,
+  `approval.cancel`, a denied `approval.approve` for self-approval attempts, and
+  `election.status_change` with `requested_by` and `approved_by`.
+
+### Second administrator for the demo
+
+```bash
+python -m flask --app evp create-admin demo-admin2
+docker compose run --rm web python -m flask --app evp create-admin demo-admin2
+```
+
+The command asks for a password twice and enforces the same 15–128 character
+password policy and common-password checks as registration. The new admin
+sets up MFA at first login like any admin. Use a second browser or a private
+window so both admins can be logged in at the same time.
+
+### Known limitations
+
+- Only election status changes need two admins. Other admin actions (creating
+  elections and candidates) still need one.
+- Requests do not expire; a pending request stays until it is approved,
+  rejected or cancelled.
+- There are no notifications; the second admin has to check the Approvals page.
+
+## SEC03 Multi-Factor Authentication for Voters and Administrators
+
+Issue #10. Every user (administrators and voters) must enter a 6-digit code from
+an authenticator app (Google Authenticator, Microsoft Authenticator or similar)
+after their password. The first version (PR #30) covered administrators only;
+the scope was then extended to voter accounts.
+
+### Login flow
+
+1. The user enters a correct username and password. They are **not** logged in
+   yet; the session only remembers that the password step passed.
+2. First time: `/mfa/setup` shows a QR code (and the key for manual entry). The
+   user scans it and enters a code to confirm the app works. Newly registered
+   voters do this at their first login.
+3. Later logins: `/mfa` asks for the current code.
+4. A valid code starts a new session marked as MFA verified and opens the admin
+   or voter dashboard. Admin and voter pages also check this flag, so a session
+   without it is sent back to the login page.
+
+### Rules
+
+- Codes use TOTP (RFC 6238) through the `pyotp` library: 6 digits, 30 seconds.
+- One 30-second step either side is accepted for small clock differences.
+- A code that was already accepted cannot be used again (replay protection).
+- 5 wrong codes, or 5 minutes without a code, cancel the login and the password
+  must be entered again.
+- MFA applies to every role in `MFA_REQUIRED_ROLES` in `evp/services/mfa.py`
+  (`admin` and `voter`).
+- The shared `login` test fixture completes MFA for any account, so tests that
+  log in as a voter or admin keep working.
+- Audit log entries (SEC12): `auth.password`, `auth.mfa_enrol`, `auth.mfa`
+  failures, `auth.login` with `mfa=True`, and `mfa.reset`. Secrets and codes are
+  never logged.
+
+### Demo and reset
+
+Install the new dependencies first (`docker compose up --build`, or
+`python -m pip install -r requirements-dev.txt`). Log in as `demo-admin` or a
+demo voter, scan the QR code with a phone, and enter the code. Each account gets
+its own entry in the authenticator app.
+
+To remove a user's authenticator (lost phone, or to show the setup again):
+
+```bash
+python -m flask --app evp mfa-reset demo-admin
+docker compose run --rm web python -m flask --app evp mfa-reset demo-admin
+```
+
+### Known limitations
+
+- The TOTP secret is stored in the database without encryption (encryption at
+  rest is SEC11).
+- The first setup trusts whoever passes the password step. In production the
+  setup link would be sent separately to the verified account holder.
+- There are no backup codes; a lost phone needs `mfa-reset`.
+- The wrong-code counter lives in the signed session cookie, so restarting the
+  login resets it. Account lockout is a separate requirement.
 
 ## SEC12 Tamper-Evident Audit Logging
 
@@ -441,6 +1401,7 @@ entry can be detected.
 | Action | When |
 | --- | --- |
 | `auth.login` | Every login attempt. Failures store the username tried, never the password. |
+| `auth.password_change` | Successful password replacement, without old/new passwords or hashes |
 | `auth.logout`, `auth.register` | Logout and new voter accounts |
 | `access.denied` | A user opens or posts to a page outside their role |
 | `election.create`, `candidate.create` | Admin creates an election or candidate |
@@ -524,19 +1485,28 @@ This modifies demo data permanently. Reset the demo database afterwards
 
 - Authentication is deliberately basic and uses local demo accounts.
 - Ballot selections are linked directly to voter identities.
-- Advanced security controls have not yet been implemented.
+- SEC-01 uses a synthetic registry; other unselected security controls remain deferred.
 - The application is for local development/demonstration only.
 - It must not be treated as a production voting system.
-- The duplicate submission check does not prevent concurrent submissions.
-- Forms do not have CSRF protection at this stage.
-- Election status and candidate management are deliberately permissive.
-- There are no schema migrations yet.
+- SEC08 authenticates reviewed submissions and verifies stored ballots before
+  tallying; it does not detect deletion of a complete ballot/evidence pair or a
+  rollback of the whole database.
 
-Intentionally deferred controls include MFA, password policies and recovery,
-lockout, rate limiting, advanced session management and RBAC, CSRF protection,
-security headers, security monitoring, ballot secrecy/anonymity,
+- SEC-02 prevents duplicate accepted ballots using SQLite writer serialization
+  and database uniqueness; SQLite still permits only one writer at a time.
+- CSRF protection covers SEC-01 registration, card-linking, review and password
+  forms; other baseline state-changing forms still need broader CSRF coverage.
+- Election status and candidate management are deliberately permissive.
+- Schema upgrades are targeted procedures, including SEC-02's non-reset unique
+  index upgrade; there is no general-purpose migration framework.
+
+Intentionally deferred controls include
+lockout, rate limiting, session controls beyond the SEC-05 inactivity lifecycle
+(such as an absolute session lifetime and session-management UI), RBAC redesign,
+application-wide CSRF protection,
+security headers, ballot secrecy/anonymity,
 encrypted ballots or storage, vote signatures, cryptographic integrity,
-tamper-evident records, anti-replay mechanisms, secure token architecture, and
+broader SEC-09 anti-replay mechanisms and secure token architecture, and
 other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,
 including template escaping; they have not been deliberately disabled.
 

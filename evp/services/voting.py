@@ -1,28 +1,198 @@
 import secrets
+from random import SystemRandom
+
+from sqlalchemy.dialects.sqlite import insert
 from ..extensions import db
-from ..models import Candidate, Vote
+from ..models import Candidate, ElectionTieDraw, Vote, VotePreference, utc_now
+from .eligibility import EligibilityDenied, check_eligibility
+
+
+LEGACY_MESSAGE = (
+    "This election contains legacy single-choice votes. Create a new election "
+    "for full preferential voting; existing votes cannot supply missing preferences."
+)
 
 def existing_vote(user_id, election_id):
-    return db.session.scalar(db.select(Vote).where(
-        Vote.user_id == user_id, Vote.election_id == election_id
-    ))
+    return db.session.scalar(
+        db.select(Vote).where(Vote.user_id == user_id, Vote.election_id == election_id)
+    )
 
-def cast_vote(user, election, candidate_id):
-    """Baseline business logic; the duplicate check is not concurrency protection."""
-    if user.role != "voter":
-        raise ValueError("Only voters can cast a vote.")
-    if election.status != "open":
-        raise ValueError("This election is not open.")
-    candidate = db.session.get(Candidate, candidate_id)
-    if candidate is None or candidate.election_id != election.id:
-        raise ValueError("Select a candidate belonging to this election.")
-    if existing_vote(user.id, election.id) is not None:
-        raise ValueError("You have already voted in this election.")
+
+def has_legacy_votes(election_id):
+    """
+    Check if an election has any legacy single-choice votes.
+    @param election_id: The ID of the election to check.
+    @return: True if there are legacy votes, False otherwise.
+    """
+    return (
+        db.session.scalar(
+            db.select(Vote.id)
+            .where(Vote.election_id == election_id, ~Vote.preferences.any())
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def cast_vote(user, election, candidate_ids=None, *, payload=None, tag=None, session_binding=None):
+    """SEC08 acceptance gate: unsigned calls cannot bypass review verification."""
+    from .ballot_submission import accept_ballot
+    from .ballot_integrity import BallotIntegrityError
+    
+    if candidate_ids is not None or payload is None or tag is None:
+        raise BallotIntegrityError()
+        
+    vote = accept_ballot(user.id, election.id, payload, tag, session_binding)
     
     # SEC18: Generate a unique, anonymous cryptographic receipt (AC1, AC2, AC4).
-    secure_receipt = secrets.token_hex(16)
-    
-    vote = Vote(user=user, election=election, candidate=candidate, receipt_id=secure_receipt)
+    vote.receipt_id = secrets.token_hex(16)
     db.session.add(vote)
     db.session.commit()
+    
     return vote
+
+
+def count_preferences(candidate_ids, ballots, draw_order=None):
+    """Pure single-winner instant-runoff count for complete rankings.
+    @param candidate_ids: A list of unique candidate IDs.
+    @param ballots: A list of lists, each containing a complete ranking of candidate IDs.
+    @return: A dictionary containing the count results, including rounds, winner, tied candidates, and total ballots.
+    @raises ValueError: If candidate IDs are not unique or if ballots are incomplete or invalid.
+    Elimination ties compare original rank-2 totals across all ballots; the
+    candidate with the fewest second preferences is eliminated. If still tied,
+    use a supplied saved draw order, or return an unresolved provisional result.
+    Full rankings cannot exhaust while at least one candidate remains.
+    """
+    candidates = list(candidate_ids)
+    expected = set(candidates)
+    if len(expected) != len(candidates):
+        raise ValueError("Candidate IDs must be unique.")
+    if draw_order is not None:
+        draw_order = list(draw_order)
+        if len(draw_order) != len(candidates) or set(draw_order) != expected:
+            raise ValueError("Saved tie draw does not match the election candidates.")
+    ballots = [list(ballot) for ballot in ballots]
+    if any(
+        len(ballot) != len(candidates) or set(ballot) != expected for ballot in ballots
+    ):
+        raise ValueError("Cannot count incomplete or invalid preferential ballots.")
+    result = {"rounds": [], "winner": None, "tied": [], "total": len(ballots)}
+    if not ballots or not candidates:
+        return result
+    remaining = set(candidates)
+    while remaining:
+        counts = {candidate: 0 for candidate in candidates if candidate in remaining}
+        for ballot in ballots:
+            choice = next(candidate for candidate in ballot if candidate in remaining)
+            counts[choice] += 1
+        round_result = {"counts": counts, "eliminated": None}
+        result["rounds"].append(round_result)
+        winner = next(
+            (
+                candidate
+                for candidate, count in counts.items()
+                if count * 2 > len(ballots)
+            ),
+            None,
+        )
+        if winner is not None:
+            result["winner"] = winner
+            return result
+        lowest = min(counts.values())
+        tied = [candidate for candidate, count in counts.items() if count == lowest]
+        if len(tied) > 1:
+            second_counts = {candidate: 0 for candidate in tied}
+            for ballot in ballots:
+                if len(ballot) > 1 and ballot[1] in second_counts:
+                    second_counts[ballot[1]] += 1
+            fewest_seconds = min(second_counts.values())
+            finalists = [candidate for candidate in tied
+                         if second_counts[candidate] == fewest_seconds]
+            resolution = {"candidates": tied, "second_preferences": second_counts,
+                          "remaining_tied": finalists, "method": "second_preferences"}
+            round_result["tie_break"] = resolution
+            if len(finalists) == 1:
+                tied = finalists
+            elif draw_order is not None:
+                tied = [next(candidate for candidate in draw_order if candidate in finalists)]
+                resolution["method"] = "saved_draw"
+            else:
+                resolution["method"] = "unresolved"
+                result["tied"] = finalists
+                return result
+        round_result["eliminated"] = tied[0]
+        remaining.remove(tied[0])
+    return result
+
+
+def election_result(election):
+    """SEC08: every result is computed exclusively from verified current rows."""
+    from .ballot_verification import load_verified_election_ballots
+    candidate_rows, ballots = load_verified_election_ballots(election.id)
+    db.session.refresh(election)
+    candidates = [candidate.id for candidate in candidate_rows]
+    # Validate/count first: no draw is created for invalid ballots, an outright
+    # majority, or a tie resolved by second-preference totals.
+    result = count_preferences(candidates, ballots)
+    first_choices = {candidate: 0 for candidate in candidates}
+    for ballot in ballots:
+        first_choices[ballot[0]] += 1
+    result["first_choices"] = first_choices
+    if not result["tied"] or election.status != "closed":
+        return result
+    draw = db.session.get(ElectionTieDraw, election.id)
+    if draw is None:
+        order = list(candidates)
+        SystemRandom().shuffle(order)
+        # Concurrent result views reuse the first stored draw instead of
+        # overwriting it. The caller commits with the results-view audit entry.
+        db.session.execute(insert(ElectionTieDraw).values(
+            election_id=election.id, candidate_order=order
+        ).on_conflict_do_nothing(index_elements=["election_id"]))
+        draw = db.session.get(ElectionTieDraw, election.id)
+    resolved = count_preferences(candidates, ballots, draw_order=draw.candidate_order)
+    resolved["first_choices"] = first_choices
+    return resolved
+
+
+# SEC17 — Closing an election alone must not expose its results.
+def are_results_public(election):
+    return election.status == "closed" and bool(election.results_released)
+
+
+# SEC17 — Only an administrator can explicitly publish closed results.
+# The route commits this change together with its audit record.
+def release_election_results(user, election):
+    if user is None or user.role != "admin":
+        raise PermissionError(
+            "Only authorised administrators can release election results."
+        )
+    if election.status != "closed":
+        raise ValueError(
+            "Election must be closed before results can be released."
+        )
+    if election.results_released:
+        raise ValueError("Election results have already been released.")
+
+    # SEC08 + SEC17 — Never publish results from unsigned or modified stored ballots.
+    from .ballot_verification import load_verified_election_ballots
+    load_verified_election_ballots(election.id)
+    db.session.refresh(election)
+    if election.status != "closed" or election.results_released:
+        raise ValueError("Election state changed; reload before publishing results.")
+    election.results_released = True
+    election.results_released_at = utc_now()
+    election.results_released_by = user.id
+    return election
+
+
+# SEC17 — First-choice totals used by the existing public results page.
+# Preferential counting remains in election_result().
+def get_election_tally(election):
+    # SEC08 — Reconstruct the public first-choice tally only from verified rows.
+    from .ballot_verification import load_verified_election_ballots
+    candidates, ballots = load_verified_election_ballots(election.id)
+    counts = {candidate.id: 0 for candidate in candidates}
+    for ballot in ballots:
+        counts[ballot[0]] += 1
+    return [(candidate, counts[candidate.id]) for candidate in candidates], len(ballots)

@@ -10,8 +10,8 @@ def test_app_creates_and_login_loads(app, client):
 
 
 @pytest.mark.parametrize("username,password,dashboard", [
-    ("demo-voter1", "DEMO-ONLY-voter1", b"Voter dashboard"),
-    ("demo-admin", "DEMO-ONLY-admin", b"Admin dashboard"),
+    ("demo-voter1", "TEST-ONLY-long-voter1-pass", b"Voter dashboard"),
+    ("demo-admin", "TEST-ONLY-long-admin-pass", b"Admin dashboard"),
 ])
 def test_demo_login(login, username, password, dashboard):
     response = login(username, password)
@@ -36,7 +36,7 @@ def test_role_navigation(client, login):
     assert client.get("/admin/").status_code == 302
     login()
     assert client.get("/admin/").status_code == 403
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     assert client.get("/voter/").status_code == 403
 
 

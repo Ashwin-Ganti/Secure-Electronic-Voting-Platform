@@ -3,6 +3,10 @@
 <div class="d-flex justify-content-between align-items-center mb-3">
 <h1>Admin dashboard</h1>
 <div class="d-flex gap-2">
+<a class="btn btn-outline-primary" href="{{ url_for('admin.voters') }}">Manage voters</a>
+
+<a class="btn btn-outline-secondary" href="{{ url_for('admin.approval_list') }}">Approvals{% if pending_count %} <span class="badge text-bg-warning">{{ pending_count }}</span>{% endif %}</a>
+<a class="btn btn-outline-secondary" href="{{ url_for('admin.alert_list') }}">Security alerts{% if open_alert_count %} <span class="badge text-bg-danger">{{ open_alert_count }}</span>{% endif %}</a>
 <a class="btn btn-outline-secondary" href="{{ url_for('admin.audit_log') }}">Audit log</a>
 <a class="btn btn-primary" href="{{ url_for('admin.create_election') }}">Create election</a>
 </div>

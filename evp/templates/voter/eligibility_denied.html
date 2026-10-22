@@ -1,0 +1,9 @@
+{% extends 'base.html' %}
+{% block title %}Ballot access unavailable · EVP{% endblock %}
+{% block content %}
+{# SEC-01 — Show the eligibility denial without exposing candidates or a vote form. #}
+<h1 class="h3">Ballot access unavailable</h1>
+<p>Election: {{ election.title }}</p>
+<div class="alert alert-warning" role="alert">{{ message }}</div>
+<a class="btn btn-primary" href="{{ url_for('voter.dashboard') }}">Return to voter dashboard</a>
+{% endblock %}
