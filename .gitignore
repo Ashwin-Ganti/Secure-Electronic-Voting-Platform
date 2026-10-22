@@ -224,3 +224,6 @@ SSSA3/
 /docs/*.md
 /.vscode/
 .DS_Store
+
+# SEC10 local test CA, leaf certificates and private keys
+/local-certs/

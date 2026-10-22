@@ -1718,3 +1718,79 @@ Run policy checks with `python -m pytest -q tests/test_transport.py`. These use
 synthetic WSGI schemes to check admission behavior; they do not demonstrate a real
 TLS handshake. SEC10 acceptance requires the subsequent TLS deployment and live
 certificate/connection checks.
+
+### SEC10 increment 2: certificates and TLS application listener
+
+Install the updated dependencies (`python -m pip install -r requirements-dev.txt`)
+with OpenSSL 3.x available on PATH. The explicit TLS launcher uses Gunicorn
+26.2.0 and supports Unix platforms (including Linux/macOS); use Docker on Windows.
+The normal Flask/Compose development launch is unchanged. The Docker development
+image includes the OpenSSL CLI and certificate script for running these tests.
+
+Generate disposable local certificates from the project root:
+
+```bash
+python scripts/generate_tls_certs.py
+```
+
+This exclusively creates `local-certs/` with owner-only directories/files, a
+365-day test CA and separate 30-day server certificates: `gateway/tls.crt` and
+`gateway/tls.key` for `evp.test`, and `app/tls.crt` and `app/tls.key` for `app`.
+The public trust anchor is `ca/ca.crt`; `ca/ca.key` is the CA signing secret.
+Existing destinations are never overwritten. A failed generation can leave an
+incomplete directory; inspect it and explicitly choose a new destination to retry.
+Git and Docker context exclusions cover the default certificate directory.
+Do not put generated material elsewhere in the source tree or copy it into images.
+
+No system/browser trust is installed. Keep the CA signing key offline and out of
+all containers; mount only each service's own leaf key/certificate and required
+public CA, read-only. Local test certificates are for synthetic demonstrations.
+Staging/production require environment-specific certificates and managed issuance
+and renewal; do not reuse this local CA or its keys there.
+
+To smoke-test the application listener alone, keep the existing SECRET_KEY and
+other required application variables exported in your shell (without printing
+them). This module does not load `.env` automatically. In a dedicated terminal:
+
+```bash
+SEC10_TRANSPORT_MODE=secured SEC10_HTTPS_ORIGIN=https://app:5444 FLASK_DEBUG=0 \
+python -m evp.security.serve \
+  --cert local-certs/app/tls.crt \
+  --key local-certs/app/tls.key \
+  --ca local-certs/ca/ca.crt \
+  --bind 127.0.0.1:5444
+```
+
+From another terminal, verify the certificate and hostname without bypassing trust:
+
+```bash
+curl --noproxy '*' --cacert local-certs/ca/ca.crt \
+  --resolve app:5444:127.0.0.1 https://app:5444/login
+```
+
+The launcher validates certificate chain, expiry, server purpose, DNS hostname and
+matching key before binding. Private keys accessible to group/others are rejected.
+TLS 1.2 is the minimum; TLS 1.3 is supported. Missing or invalid material stops
+launch; there is no HTTP fallback. Plain HTTP sent to this TLS socket cannot reach
+Flask. Access logging is disabled to avoid recording sensitive request URLs, and
+forwarded headers/Gunicorn environment arguments cannot change the socket scheme
+or override the secured launch settings. Existing authentication and permissions
+still apply. The launcher neither initializes, seeds nor resets either database.
+
+Inspect expiry with `openssl x509 -in local-certs/app/tls.crt -noout -dates`.
+For local renewal, generate into a new private directory, verify both new leaf
+certificates and update service mounts together; a new CA also requires updating
+client/gateway trust explicitly. Restart to load replacement material. The server
+checks validity at startup and clients check it on new handshakes; it does not
+hot-reload certificates or terminate existing connections at certificate expiry.
+Never overwrite an in-use key or relax trust checks to recover a failed launch.
+
+Run `python -m pytest -q tests/test_tls_server.py tests/test_transport.py` for real
+loopback handshakes and policy checks. Tests generate temporary certificates,
+isolate both SQLite binds, reject plaintext/obsolete TLS/wrong trust/hostname,
+and check that existing database files are preserved. A runner must permit local
+socket binding. The verified HTTPS gateway and isolated secured Compose deployment
+remain the next increment; the complete SEC10 deployment is not finished yet.
+
+Implementation references: [Gunicorn TLS and forwarding settings](https://gunicorn.org/reference/settings/)
+and the [pinned Gunicorn release](https://pypi.org/project/gunicorn/26.2.0/).

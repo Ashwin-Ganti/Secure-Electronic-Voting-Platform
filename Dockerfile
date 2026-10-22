@@ -13,6 +13,10 @@ CMD ["python", "-m", "flask", "--app", "evp", "run", "--host=0.0.0.0", "--port=5
 
 # Compose uses this development target so the existing pytest suite is available.
 FROM runtime AS development
+# OpenSSL CLI supports disposable certificates and real TLS tests.
+RUN apt-get update && apt-get install -y --no-install-recommends openssl \
+    && rm -rf /var/lib/apt/lists/*
 COPY requirements-dev.txt ./
 RUN python -m pip install --no-cache-dir -r requirements-dev.txt
 COPY tests/ ./tests/
+COPY scripts/ ./scripts/
