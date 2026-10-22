@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% block content %}
-<h1>{{ election.title }}</h1><p>{{ election.description }}</p>
+<h1>{{ election.title }}</h1>
+<p>{{ election.description }}</p>
 <p>Current status: <strong>{{ election.status }}</strong></p>
 {% if pending %}
 <div class="alert alert-warning">
@@ -14,13 +15,24 @@
 <select name="status" id="status" class="form-select w-auto">
 {% for status in ['draft', 'open', 'closed'] %}<option value="{{ status }}" {% if election.status == status %}selected{% endif %}>{{ status }}</option>{% endfor %}
 </select><button class="btn btn-primary">Request status change</button>
+<form method="post" action="{{ url_for('admin.change_status', election_id=election.id) }}"
+    class="d-flex gap-2 align-items-center mb-4">
+    <label for="status">Status</label>
+    <select name="status" id="status" class="form-select w-auto">
+        {% for status in ['draft', 'open', 'closed'] %}<option value="{{ status }}" {% if election.status==status
+            %}selected{% endif %}>{{ status }}</option>{% endfor %}
+    </select><button class="btn btn-primary">Update status</button>
 </form>
 <h2 class="h4">Candidates / options</h2>
 <ul class="list-group mb-3">
-{% for candidate in election.candidates %}<li class="list-group-item"><strong>{{ candidate.name }}</strong><p class="mb-0">{{ candidate.description }}</p></li>
-{% else %}<li class="list-group-item">No candidates yet.</li>{% endfor %}
+    {% for candidate in election.candidates %}<li class="list-group-item"><strong>{{ candidate.name }}</strong>
+        <p class="mb-0">{{ candidate.description }}</p>
+    </li>
+    {% else %}<li class="list-group-item">No candidates yet.</li>{% endfor %}
 </ul>
+{% if not election.votes %}
 <a class="btn btn-primary" href="{{ url_for('admin.create_candidate', election_id=election.id) }}">Add candidate</a>
+{% else %}<p>Candidates cannot be added after voting has begun.</p>{% endif %}
 <a class="btn btn-outline-primary" href="{{ url_for('admin.results', election_id=election.id) }}">View results</a>
 <a class="btn btn-link" href="{{ url_for('admin.dashboard') }}">Back to dashboard</a>
 {% endblock %}

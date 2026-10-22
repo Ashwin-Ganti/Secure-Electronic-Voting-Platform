@@ -1,6 +1,6 @@
-"""SEC03 Multi-Factor Authentication for privileged users.
+"""SEC03 Multi-Factor Authentication.
 
-Admins must enter a 6-digit code from an authenticator app (TOTP, RFC 6238)
+Every account (admins and voters) must enter a 6-digit code from an authenticator app (TOTP, RFC 6238)
 after their password. Codes change every 30 seconds. One step either side is
 accepted to allow for small clock differences, and a code that has already been
 used is rejected so it cannot be replayed.
@@ -15,14 +15,14 @@ import qrcode.image.svg
 from ..extensions import db
 from ..models import MfaCredential
 
-# Roles that must use MFA. Any future privileged role should be added here.
-PRIVILEGED_ROLES = {"admin"}
+# Roles that must use MFA. The first version covered admins only; voters were added later.
+MFA_REQUIRED_ROLES = {"admin", "voter"}
 ISSUER = "EVP Group 24"
 ALLOWED_DRIFT_STEPS = 1
 
 
 def requires_mfa(user):
-    return user is not None and user.role in PRIVILEGED_ROLES
+    return user is not None and user.role in MFA_REQUIRED_ROLES
 
 
 def get_credential(user):

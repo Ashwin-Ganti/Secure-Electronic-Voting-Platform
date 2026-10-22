@@ -17,11 +17,11 @@ def _code(secret, seconds_from_now=0):
     return pyotp.TOTP(secret).at(NOW + seconds_from_now)
 
 
-def test_only_privileged_roles_require_mfa(app):
+def test_admins_and_voters_require_mfa(app):
     with app.app_context():
         users = {u.username: u for u in db.session.scalars(db.select(User))}
         assert mfa.requires_mfa(users["demo-admin"])
-        assert not mfa.requires_mfa(users["demo-voter1"])
+        assert mfa.requires_mfa(users["demo-voter1"])
         assert not mfa.requires_mfa(None)
 
 

@@ -27,7 +27,7 @@ def role_required(role):
                 audit.record("access.denied", "denied", details={"path": request.path, "required_role": role},
                              commit=True)
                 abort(403)
-            # SEC03: a privileged session is only valid if MFA was completed.
+            # SEC03: a session is only valid if MFA was completed.
             if mfa.requires_mfa(g.user) and not session.get("mfa_verified"):
                 session.clear()
                 return redirect(url_for("auth.login"))
@@ -45,7 +45,7 @@ def login():
         if user is not None and user.check_password(password):
             session.clear()
             if mfa.requires_mfa(user):
-                # SEC03: the password alone does not log an admin in.
+                # SEC03: the password alone does not log the user in.
                 session["pending_user_id"] = user.id
                 session["pending_since"] = int(time.time())
                 session["mfa_attempts"] = 0
