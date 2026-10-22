@@ -1,4 +1,4 @@
-# SEC-19 checkpoint 4 — Recorded prototype measurements
+# SEC-19 — Recorded prototype measurements
 
 Measured on 22 October 2026, using a disposable Docker project on the maintainer's
 macOS machine. The application container reported Linux/aarch64, 10 visible CPUs,
@@ -75,6 +75,49 @@ Aggregate machine-readable evidence:
 - [Direct reference](baseline.json)
 - [Normal profile](normal.json)
 - [Overload profile](overload.json)
+
+## Checkpoint 5 final verification
+
+A fresh disposable volume was used for the final normal and overload profiles on
+22 October 2026, after both full pytest suites finished. Runtime versions, worker
+count, SQLite settings, proxy limits and profile defaults were unchanged from the
+checkpoint 4 measurements above. The direct reference probe was not repeated.
+
+| Metric | Final normal | Final overload |
+| --- | --- | --- |
+| Clients / observed peak in flight | 20 / 20 | 50 / 50 |
+| Requests | 500 | 1,000 |
+| Successful | 500 | 43 |
+| HTTP 429 | 0 | 957 |
+| Controlled HTTP 503 / unexpected errors | 0 / 0 | 0 / 0 |
+| Elapsed seconds | 30.583 | 0.254 |
+| All responses/second | 16.349 | 3,937.771 |
+| Successful responses/second | 16.349 | 169.324 |
+| Overall average / p50 latency, ms | 20.929 / 20.055 | 9.608 / 4.561 |
+| Overall p95 / maximum latency, ms | 42.883 / 57.668 | 50.249 / 179.608 |
+| Successful average / p50 latency, ms | 20.929 / 20.055 | 70.911 / 58.780 |
+| Successful p95 / maximum latency, ms | 42.883 / 57.668 | 174.533 / 179.608 |
+| Rejected average / p50 latency, ms | — | 6.854 / 4.417 |
+| Rejected p95 / maximum latency, ms | — | 18.320 / 79.731 |
+
+Both profiles passed. As above, overall overload throughput includes rejections
+and is not sustained application or voting capacity. Protected state was unchanged
+during each timed interval. The normal post-load vote increased accepted ballots
+from 1 to 2; the overload post-load vote increased them from 3 to 4. Final totals
+were 4 ballots, 12 preferences, 4 integrity records and 4 consumed reviews.
+Both SQLite structure/foreign-key checks, stored-ballot verification, and all
+370 audit-chain entries passed. Liveness/readiness passed before and after each
+profile, and a fresh distinct voter successfully voted after each run.
+
+The final stack also returned HTTP 200 on `localhost:5056/login` and
+`localhost:5056/health/ready`; Nginx syntax and Gunicorn configuration checks passed,
+with two actual worker processes observed. Disposable containers, network, volume
+and temporary host-port publication were removed afterward. No development
+database was mounted.
+
+- [Final normal aggregate report](final-normal.json)
+- [Final overload aggregate report](final-overload.json)
+- [Final test/build record and implementation traceability](IMPLEMENTATION.md)
 
 ## Reproduction
 

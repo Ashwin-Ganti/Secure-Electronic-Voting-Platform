@@ -26,10 +26,17 @@ and **10 minutes for voters**, followed by full re-authentication through the
 existing login/MFA flow. See [SEC-05 implementation and verification](docs/SEC05.md)
 for policy, architecture, acceptance-criteria evidence and demonstration steps.
 
+SEC-19 adds prototype availability controls: an Nginx rate/burst filter, two
+Gunicorn worker processes, health/readiness endpoints, bounded SQLite lock waits
+and a reproducible load harness. See [SEC-19 architecture and traceability](docs/sec19/IMPLEMENTATION.md),
+[measured results](docs/sec19/README.md) and [load commands](tools/README.md).
+**THIS PROTOTYPE DOES NOT DEMONSTRATE NATIONAL-SCALE DDoS CAPACITY.**
+
 ## Technology stack
 
 Python, Flask, Flask-SQLAlchemy / SQLAlchemy, SQLite, Jinja templates, Bootstrap
 via CDN, and pytest. There is no Node.js build step or separate API service.
+Docker additionally uses Nginx and Gunicorn for the SEC-19 serving path.
 Passwords use Werkzeug's password hashing helpers; application secrets come from
 local environment configuration. Forms use ordinary Flask request handling.
 
@@ -48,7 +55,9 @@ No Bootstrap JavaScript is needed.
 ├── .gitignore
 ├── .env.example               # Configuration example; no secret included
 ├── Dockerfile                 # Python runtime and development test target
-├── compose.yaml               # One web service + host-visible SQLite data
+├── compose.yaml               # Nginx + Gunicorn web service, host-visible SQLite
+├── gunicorn.conf.py           # SEC-19 worker capacity and timeouts
+├── docker/                   # Nginx template and isolated validation overrides
 ├── .dockerignore
 ├── requirements.txt
 ├── requirements-dev.txt
@@ -57,7 +66,8 @@ No Bootstrap JavaScript is needed.
 │   ├── config.py
 │   ├── extensions.py          # Shared SQLAlchemy instance
 │   ├── models.py              # Application, MFA, audit and SEC-01 registry models
-│   ├── cli.py                 # init-db, seed-demo and audit-verify
+│   ├── cli.py                 # init-db, seed-demo, audit-verify, check-db-integrity
+│   ├── health.py              # SEC-19 process liveness and DB readiness
 │   ├── auth/                 # Voter registration, login, logout, basic role navigation
 │   ├── admin/                # Election management and results
 │   ├── voter/                # Dashboard, selection, confirmation
@@ -71,6 +81,8 @@ No Bootstrap JavaScript is needed.
 │   ├── services/passwords.py  # Password policy and credential assessments
 │   ├── services/sessions.py   # SEC-05 authoritative role-aware session records
 │   ├── services/session_guard.py # SEC-05 request enforcement and activity refresh
+│   ├── services/availability.py # SEC-19 dependency probes
+│   ├── services/database_resilience.py # SEC-19 bounded locks and integrity checks
 │   ├── data/                  # Licensed offline common-password list
 │   ├── services/audit.py      # SEC12 tamper-evident audit log
 │   ├── services/mfa.py        # SEC03 authenticator codes for voters and admins
@@ -79,6 +91,8 @@ No Bootstrap JavaScript is needed.
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
 ├── docs/SEC05.md              # Session policy, traceability and verification
+├── docs/sec19/                # Availability traceability and aggregate load reports
+├── tools/                    # Explicit disposable load harness; not part of CI benchmarks
 ├── tests/                    # Isolated SQLite functional tests
 └── instance/                 # Generated local SQLite data; Git-ignored
 ```
@@ -632,6 +646,8 @@ manual verification](SEC02_DESIGN.md). Dedicated tests are in
 | Methods | Path | Purpose |
 | --- | --- | --- |
 | GET | `/` | Redirect to login or the user's dashboard |
+| GET | `/health/live` | SEC-19 public process liveness; no database/authentication lookup |
+| GET | `/health/ready` | SEC-19 public readiness of both SQLite stores and required tables |
 | GET, POST | `/login` | Provisional login |
 | GET, POST | `/register` | Create a voter account with a verified synthetic card link |
 | GET, POST | `/password` | Required or voluntary authenticated password update |
@@ -675,6 +691,12 @@ audit/workflow regressions in `tests/test_session_policy.py`,
 `tests/test_session_timeouts.py`, `tests/test_session_reauthentication.py` and
 `tests/test_session_security.py`. They control server time without waiting for
 real inactivity periods. See [the SEC-05 guide](docs/SEC05.md) for targeted commands.
+
+SEC-19 deterministic tests cover health, worker/proxy configuration, database
+pressure/rollback and load-result accounting. The opt-in real-proxy ballot test
+uses a separate disposable stack; normal pytest skips it. See
+[SEC-19 verification](docs/sec19/IMPLEMENTATION.md) for both commands and evidence.
+The normal/overload benchmarks are explicit local commands, not mandatory CI jobs.
 
 Tests use temporary application AND registry SQLite files, independent of the
 development databases. Coverage
@@ -1460,7 +1482,7 @@ This modifies demo data permanently. Reset the demo database afterwards
   index upgrade; there is no general-purpose migration framework.
 
 Intentionally deferred controls include password recovery,
-lockout, rate limiting, session controls beyond the SEC-05 inactivity lifecycle
+lockout, session controls beyond the SEC-05 inactivity lifecycle
 (such as an absolute session lifetime and session-management UI), RBAC redesign,
 application-wide CSRF protection,
 security headers, ballot secrecy/anonymity,
@@ -1730,8 +1752,9 @@ Before the first accepted ballot, there is no historical accepted snapshot to
 compare against. A fresh review authenticates the candidate metadata currently
 held by the server; it cannot prove that metadata was trustworthy before issuance.
 This is the documented server-issued authenticity boundary. The new check performs
-full existing-ballot verification on review/acceptance; load-resilience/throttling
-remains separately scoped to SEC19.
+full existing-ballot verification on review/acceptance. SEC-19's separate proxy
+and availability controls preserve that check; their protected-page benchmark
+does not establish concurrent ballot throughput.
 
 ### Voter pages after submission
 
