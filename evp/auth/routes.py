@@ -9,6 +9,7 @@ from ..models import User
 from ..services import audit, mfa, passwords, sessions
 from ..services.forms import protected_form
 from ..services.registry import RegistryValidationError, link_voter_card
+from ..services.session_guard import revoke_current_session
 
 bp = Blueprint("auth", __name__)
 
@@ -47,18 +48,26 @@ def login():
         password = request.form.get("password", "")
         user = db.session.scalar(db.select(User).where(User.username == username))
         if user is not None and user.check_password(password):
-            # Password policy — Assess only verified input; a stored salted hash
-            # cannot tell us whether the user's existing password is weak.
-            passwords.assess_password(user, password)
-            session.clear()
-            if mfa.requires_mfa(user):
-                # SEC03: the password alone does not log the user in.
-                session["pending_user_id"] = user.id
-                session["pending_since"] = int(time.time())
-                session["mfa_attempts"] = 0
-                audit.record("auth.password", actor=user, details={"mfa": "required"}, commit=True)
-                return redirect(url_for("auth.mfa_verify"))
-            return _start_session(user)
+            try:
+                # SEC-05 — A new login retires this browser's prior server record
+                # before entering MFA. Copied old cookies cannot skip that step.
+                revoke_current_session()
+                # Password policy — Assess verified input, never infer strength
+                # from a stored hash or trust a submitted compliance flag.
+                passwords.assess_password(user, password)
+                session.clear()
+                if mfa.requires_mfa(user):
+                    # SEC03: reuse existing MFA; no authenticated row exists yet.
+                    session["pending_user_id"] = user.id
+                    session["pending_since"] = int(time.time())
+                    session["mfa_attempts"] = 0
+                    audit.record("auth.password", actor=user, details={"mfa": "required"}, commit=True)
+                    return redirect(url_for("auth.mfa_verify"))
+                return _start_session(user)
+            except (SQLAlchemyError, audit.AuditLogError, sessions.SessionPolicyConfigurationError):
+                db.session.rollback()
+                session.clear()
+                return "Your session could not be established. Please try again later.", 503
         # SEC12: failed logins are logged with the username tried, never the password.
         audit.record("auth.login", "failure", actor=None, details={"username": username[:80]}, commit=True)
         flash("Invalid username or password.", "danger")
@@ -88,7 +97,7 @@ def _start_session(user, *, mfa_verified=False):
         session["auth_session_token"] = sessions.start_session(user.id)
         audit.record("auth.login", actor=user, details={"mfa": True} if mfa_verified else None)
         db.session.commit()
-    except (SQLAlchemyError, sessions.SessionPolicyConfigurationError):
+    except (SQLAlchemyError, audit.AuditLogError, sessions.SessionPolicyConfigurationError):
         db.session.rollback()
         session.clear()
         return "Your session could not be established. Please try again later.", 503
@@ -124,6 +133,9 @@ def change_password():
             flash("Choose a password different from your current password.", "danger")
         else:
             try:
+                # SEC-05 — Retire the current record in the password transaction;
+                # other browsers remain rejected by the existing credential digest.
+                revoke_current_session()
                 g.user.set_password(new)
                 passwords.assess_password(g.user, new)
                 audit.record("auth.password_change", actor=g.user, target_type="user", target_id=g.user.id)
@@ -132,7 +144,7 @@ def change_password():
                 db.session.rollback()
                 abort(503, description="Your password could not be updated. Please try again later.")
             # Password policy — Old sessions are bound to the previous hash and
-            # will be rejected. Reauthenticate, including admin MFA, after update.
+            # will be rejected. Reauthenticate using the existing MFA policy.
             session.clear()
             flash("Password updated. Please log in with your new password.", "success")
             return redirect(url_for("auth.login"))
@@ -243,6 +255,14 @@ def register():
 @bp.post("/logout")
 def logout():
     if g.user is not None:
-        audit.record("auth.logout", commit=True)
+        try:
+            # SEC-05 — Clearing a cookie alone leaves copied cookies usable.
+            revoke_current_session()
+            audit.record("auth.logout")
+            db.session.commit()
+        except (SQLAlchemyError, audit.AuditLogError):
+            db.session.rollback()
+            session.clear()
+            return "Your session could not be closed. Please sign in again.", 503
     session.clear()
     return redirect(url_for("auth.login"))

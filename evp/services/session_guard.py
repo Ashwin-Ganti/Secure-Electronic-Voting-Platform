@@ -14,6 +14,15 @@ from . import sessions
 _ACCOUNT_ENDPOINTS = {"index", "auth.change_password", "auth.logout"}
 
 
+def revoke_current_session():
+    """SEC-05 — Stage retirement before clearing/replacing browser credentials.
+
+    Login/logout/password callers commit this alongside their existing changes
+    and audit entries. No submitted user ID or session token selects the record.
+    """
+    return sessions.revoke_session(session.get("auth_session_token"), session.get("user_id"))
+
+
 def _protected_role():
     view = current_app.view_functions.get(request.endpoint)
     return getattr(view, "required_session_role", None)
