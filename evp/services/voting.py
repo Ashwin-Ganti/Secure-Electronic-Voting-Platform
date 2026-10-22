@@ -224,6 +224,22 @@ def release_election_results(user, election):
     # Pass user as actor so audit log records who triggered validation
     validate_election_results(election, actor=user)
 
+    # SEC16 Integration: Digitally certify and verify official election results package.
+    from .result_certification import generate_result_certificate, verify_result_certificate
+    cert = generate_result_certificate(election)
+    verify_result_certificate(election)
+
+    # SEC16: Record audit log for digital certification
+    from . import audit
+    audit.record(
+        "integrity.result_certified",
+        "success",
+        actor=user,
+        target_type="election",
+        target_id=election.id,
+        details={"signature": cert.signature, "algorithm": cert.algorithm},
+    )
+
     election.results_released = True
     election.results_released_at = utc_now()
     election.results_released_by = user.id

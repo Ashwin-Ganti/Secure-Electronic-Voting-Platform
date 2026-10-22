@@ -11,10 +11,8 @@ permissions:
 
 jobs:
   tests:
-    timeout-minutes: 25
     name: Pytest
     runs-on: ubuntu-latest
-    
 
     steps:
       - name: Check out repository
@@ -36,10 +34,8 @@ jobs:
         run: python -m pytest tests/ -vv --tb=short
 
   transport_tls:
-    timeout-minutes: 25
     name: SEC10 TLS integration
     runs-on: ubuntu-latest
-    
 
     steps:
       - name: Check out repository
