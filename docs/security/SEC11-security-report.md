@@ -271,9 +271,70 @@ Never commit keys, database files or sensitive test data as evidence.
 
 ## Release decision
 
-The first four implementation increments are complete. Final acceptance review
-and evidence consolidation remain before closing SEC11. Claims apply to the
-explicit secured configuration and tested platforms/procedures; ordinary plaintext
-development, old plaintext backups and decrypted exports remain outside that
-configuration. Online backup, rotation and broad recovery automation are not
-implemented or claimed.
+The five implementation increments are complete for the explicit secured
+configuration and tested platforms/procedures, supported by the final evidence
+below. Deployment and any live offline conversion remain operator actions.
+Ordinary plaintext development, old plaintext backups and decrypted exports remain
+outside that configuration. Online backup, rotation and broad recovery automation
+are not implemented or claimed.
+
+## Final cross-requirement review
+
+The review covered SEC07 minimal ballots/participation separation, SEC08 reviewed
+acceptance and verified tally gates, SEC10 transport admission, and SEC11 native
+encrypted connections. It found and corrected two integration defects:
+
+- SQLCipher exceptions do not inherit from standard `sqlite3` exceptions and the
+  installed driver reports base constraint code 19. Voting now classifies errors
+  against the configured engine's DBAPI. Duplicate classification still requires
+  the exact participation columns; unrelated constraint/operational failures are
+  not relabelled. Real writer locks, retry, duplicate constraints and insert
+  rollback are exercised under both drivers using the existing SEC02 scenarios.
+- A runtime encrypted connection failure now produces a generic, non-cacheable
+  503 and sanitized independent event. Audit failure handling also recognises
+  unavailable encrypted storage, preventing a second failure while reporting the
+  first. The test removes only its temporary store, verifies no recreation or
+  path disclosure, and confirms SEC10 rejects plaintext writes during the outage.
+
+Additional native tests cover truncated/corrupted active data pages in each bind,
+hard-linked store aliases, and committed WAL recovery following abrupt process
+exit. WAL marker checks accompany actual correct-key recovery and integrity
+checks; marker absence alone is not treated as cryptographic proof. No automatic
+repair, transaction retry or removal of integrity gates was introduced.
+
+A scan of 176 tracked files for private-key headers, AWS access-key IDs, GitHub
+tokens and credential-bearing URLs found one deliberately synthetic rejected URL
+in `tests/test_transport.py`. No tracked `.env`, key, PEM or SQLite/database files
+were found. Existing public demo credentials and synthetic test keys remain
+explicitly non-production fixtures. `*.key` is now ignored. This targeted scan is
+not proof that all possible secret formats are absent; it did not read private
+`.env`, key files or live databases. No real secret requiring removal was found.
+
+The review preserves full stored-ballot verification before acceptance and tallying.
+Its cost grows with election size; no verification cache or skipped gate was added
+to improve speed at the expense of tamper detection. These functional regression
+checks do not establish production capacity or complete SEC19 load resilience.
+
+### Final verification commands and platform evidence
+
+Native environment: Python 3.14.7, macOS ARM64, `sqlcipher3==0.6.4`,
+SQLCipher `4.19.0 community`. The disposable Linux ARM64 development image also
+executed the new boundary/integration tests with the real encrypted driver.
+
+```bash
+python -m pytest -q tests/
+docker run --rm sec11-final-check python -m pytest -q tests/test_storage_encryption.py tests/test_storage_security_integration.py
+SEC10_DOCKER_TESTS=1 SEC11_DOCKER_TESTS=1 python -m pytest -q tests/test_gateway_tls.py tests/test_transport_live_workflows.py tests/test_storage_live_workflows.py
+```
+
+The Linux boundary/integration selection passed **56 tests**. The opt-in live
+Docker selection passed **24 tests**. These use temporary synthetic stores/keys;
+existing local `.env`, private keys and databases were unchanged. The existing
+SQLAlchemy reserved-`metadata` warning remains; these checks did not introduce a
+schema rename for that unrelated warning. Remote GitHub Actions execution and
+Linux x86_64 runtime execution were not performed in this review.
+
+The complete local regression run passed **1,558 tests**, with **24 opt-in
+Docker tests skipped**, in 328.12 seconds. All 24 skipped cases passed in the
+separate live Docker run above. No failures or errors remained. `git diff --check`
+also passed. Changes are left uncommitted for maintainer review.

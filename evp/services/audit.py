@@ -204,6 +204,7 @@ def security_failure(action, reason, *, election_id=None, status=409, persist=Tr
     Identity/IP suppression is mandatory for all events through this interface.
     """
     from sqlalchemy.exc import SQLAlchemyError
+    from ..security.storage import StorageConfigurationError
     from ..security.events import emit
     emit(action, reason, status, election_id)
     if not persist:
@@ -219,7 +220,7 @@ def security_failure(action, reason, *, election_id=None, status=409, persist=Tr
                target_id=election_id, details={'reason': reason},
                include_source_ip=False, commit=True)
         return True
-    except (AuditLogError, SQLAlchemyError):
+    except (AuditLogError, SQLAlchemyError, StorageConfigurationError):
         try:
             db.session.rollback()
         except SQLAlchemyError:

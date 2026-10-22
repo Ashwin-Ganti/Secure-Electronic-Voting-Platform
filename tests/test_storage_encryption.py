@@ -1,6 +1,10 @@
 """Real SQLCipher tests against temporary application AND registry stores."""
 
 import sqlite3
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -287,3 +291,93 @@ def test_key_setup_not_exposed_in_sqlalchemy_logs(encrypted_config, caplog):
     assert "33" * 32 not in caplog.text
     assert "44" * 32 not in caplog.text
     assert "PRAGMA key" not in caplog.text
+
+
+@pytest.mark.parametrize("bind", [0, 1])
+@pytest.mark.parametrize("damage", ["truncate", "flip"])
+def test_damaged_data_page_does_not_return_partial_plaintext(encrypted_config, bind, damage):
+    app = populate(encrypted_config)
+    marker = "SEC11-private-overflow-value" * 10000
+    with app.app_context():
+        engine = db.engines[None if bind == 0 else "registry"]
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE protected_overflow (value TEXT)")
+            conn.exec_driver_sql("INSERT INTO protected_overflow VALUES (?)", (marker,))
+            root_page = int(conn.exec_driver_sql("SELECT rootpage FROM sqlite_master WHERE name='protected_overflow'").scalar_one())
+            page_size = int(conn.exec_driver_sql("PRAGMA page_size").scalar_one())
+    dispose(app)
+    path = stores(encrypted_config)[bind]
+    original = path.read_bytes()
+    damaged = bytearray(original[:-4096] if damage == "truncate" else original)
+    if damage == "flip":
+        # Target a known active data page, not unused trailing/free-list space
+        # that a normal table read need not visit.
+        damaged[(root_page - 1) * page_size + 128] ^= 1
+    path.write_bytes(damaged)
+    restarted = None
+    try:
+        # Startup validates the schema/key, not every stored page. If the schema
+        # remains readable, the damaged overflow read itself must fail closed.
+        from sqlalchemy.exc import DatabaseError
+        try:
+            restarted = create_app({**encrypted_config, "STORAGE_ALLOW_CREATE": False})
+        except storage.StorageConfigurationError:
+            pass
+        else:
+            with restarted.app_context(), db.engines[None if bind == 0 else "registry"].connect() as conn:
+                with pytest.raises(DatabaseError):
+                    conn.exec_driver_sql("SELECT value FROM protected_overflow").scalar_one()
+        assert path.read_bytes() == damaged  # No repair, rekey or replacement.
+    finally:
+        if restarted is not None:
+            dispose(restarted)
+
+
+def test_hardlinked_store_alias_rejected_before_key_access(encrypted_config):
+    dispose(populate(encrypted_config))
+    application, registry = stores(encrypted_config)
+    registry.unlink()
+    os.link(application, registry)
+    before = application.read_bytes()
+    with pytest.raises(storage.StorageConfigurationError, match="files must differ"):
+        create_app(encrypted_config)
+    assert application.read_bytes() == registry.read_bytes() == before
+
+
+def test_committed_encrypted_wal_survives_abrupt_process_exit(encrypted_config):
+    dispose(populate(encrypted_config))
+    script = '''
+import json, os, sys
+from evp import create_app
+from evp.extensions import db
+config = json.loads(sys.argv[1])
+app = create_app(config)
+connections = []
+with app.app_context():
+    for engine in db.engines.values():
+        connection = engine.connect()
+        connections.append(connection)
+        connection.exec_driver_sql("PRAGMA journal_mode=WAL")
+        connection.exec_driver_sql("PRAGMA wal_autocheckpoint=0")
+        connection.exec_driver_sql("CREATE TABLE crash_marker (value TEXT)")
+        connection.exec_driver_sql("INSERT INTO crash_marker VALUES ('SEC11-private-committed-WAL')")
+        connection.commit()
+        # Keep connections open; os._exit deliberately skips pool cleanup.
+os._exit(0)
+'''
+    config = {**encrypted_config, "STORAGE_ALLOW_CREATE": False, "SEC10_TRANSPORT_MODE": "development"}
+    subprocess.run([sys.executable, "-c", script, json.dumps(config)],
+                   check=True, capture_output=True, text=True, timeout=30)
+    for path in stores(encrypted_config):
+        wal = Path(str(path) + "-wal")
+        assert wal.stat().st_size > 0
+        assert b"SEC11-private-committed-WAL" not in wal.read_bytes()
+    restarted = create_app(config)
+    try:
+        with restarted.app_context():
+            for engine in db.engines.values():
+                with engine.connect() as conn:
+                    assert conn.exec_driver_sql("SELECT value FROM crash_marker").scalar_one() == "SEC11-private-committed-WAL"
+                    assert conn.exec_driver_sql("PRAGMA integrity_check").all() == [("ok",)]
+    finally:
+        dispose(restarted)

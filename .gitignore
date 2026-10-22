@@ -230,5 +230,8 @@ SSSA3/
 # SEC10 local test CA, leaf certificates and private keys
 /local-certs/
 
+# Private encryption/TLS keys must stay outside version control.
+*.key
+
 # Keep SEC10 security guides available without tracking local planning files.
 !/docs/security/*.md

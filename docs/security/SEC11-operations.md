@@ -235,3 +235,20 @@ These fixtures create temporary synthetic stores, certificates and keys outside
 the repository, use `--env-file /dev/null`, unique Compose projects and ephemeral
 ports, and clean up only their own deployments. They never read `.env` or mount
 existing instance data. Do not reuse synthetic test key material for real stores.
+
+## Runtime storage failures
+
+If an encrypted store disappears after startup, new connections refuse to create
+an empty replacement. Requests that encounter the connection failure return a
+generic HTTP 503 with `Cache-Control: no-store`. A sanitized
+`integrity.verification_unavailable` event is emitted independently of the database;
+no failed-store ORM navigation is rendered. Audit persistence failure emits its
+own sanitized event. SEC10 still rejects plaintext writes before database access.
+
+Stop writers and investigate both stores, their key mounts and the external event
+stream. Preserve damaged files for investigation. Restore only a verified,
+consistent pair using the offline procedure above. Do not enable creation, reset,
+re-sign evidence or remove failing ballots to make an existing election open.
+Startup key/schema validation is not a full scan of every data page. Damaged pages
+can fail when read; the application does not automatically repair them. Even
+valid encrypted files still require SEC08 ballot and SEC12 audit verification.

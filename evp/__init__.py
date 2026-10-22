@@ -14,7 +14,7 @@ def create_app(test_config=None):
     if not app.config.get("SECRET_KEY"):
         raise RuntimeError("Set SECRET_KEY in your environment or .env; see README.md.")
     # SEC11 — Reject invalid storage configuration before creating engines/files.
-    from .security.storage import configure_storage, verify_storage_engines
+    from .security.storage import StorageConfigurationError, configure_storage, verify_storage_engines
     storage_policy = configure_storage(app)
     # SEC10: intercept plaintext before Flask session/authentication/DB handlers.
     from .security.transport import init_app as init_transport
@@ -93,5 +93,14 @@ def create_app(test_config=None):
         audit.security_failure("application.error", "unhandled_error", status=500)
         # Avoid querying failed/expired ORM state through the shared navigation.
         return "The service encountered an unexpected error.", 500, {"Cache-Control": "no-store"}
+
+    @app.errorhandler(StorageConfigurationError)
+    def storage_unavailable(error):
+        from .services import audit
+        # A failed encrypted connection cannot provide a reliable audit store.
+        # Emit sanitized evidence independently; do not query ORM navigation.
+        audit.security_failure("integrity.verification_unavailable",
+                               "configuration_or_storage_unavailable", status=503, persist=False)
+        return "Protected storage is temporarily unavailable.", 503, {"Cache-Control": "no-store"}
 
     return app
