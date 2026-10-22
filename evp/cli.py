@@ -13,6 +13,7 @@ from .models import (
 )
 from .services import audit
 from .services.participation_schema import ParticipationUpgradeConflict, ensure_vote_uniqueness
+from .services.receipt_schema import ReceiptUpgradeConflict, ensure_receipt_schema
 
 
 def _prepare_database():
@@ -26,6 +27,17 @@ def _prepare_database():
         raise click.ClickException(
             "SEC-02 schema upgrade failed. Stop application writers, back up both "
             "databases and retry init-db; no votes were deleted."
+        ) from error
+    # SEC-18 — Add missing receipt storage before any model-based seed queries.
+    # Never reset existing databases or fabricate receipts for historical votes.
+    try:
+        ensure_receipt_schema()
+    except ReceiptUpgradeConflict as error:
+        raise click.ClickException(str(error)) from error
+    except SQLAlchemyError as error:
+        raise click.ClickException(
+            "SEC-18 receipt upgrade failed. Stop application writers, back up both "
+            "databases and request maintainer review; no votes were deleted."
         ) from error
     db.create_all()
 

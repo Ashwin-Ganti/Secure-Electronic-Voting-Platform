@@ -134,6 +134,7 @@ class Vote(db.Model):
     # claim; the database also rejects a second accepted row for this pair.
     __table_args__ = (
         db.Index("uq_vote_user_election", "user_id", "election_id", unique=True),
+        db.Index("uq_vote_receipt_id", "receipt_id", unique=True),
     )
 
     id = db.Column(db.Integer, primary_key=True)
@@ -141,6 +142,10 @@ class Vote(db.Model):
     election_id = db.Column(db.Integer, db.ForeignKey("election.id"), nullable=False)
     candidate_id = db.Column(db.Integer, db.ForeignKey("candidate.id"), nullable=False)
     created_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
+
+    # SEC-18 — Opaque lookup token; historical ballots retain NULL receipts.
+    # This does not anonymize the underlying identifiable Vote record.
+    receipt_id = db.Column(db.String(64), nullable=True)
 
     user = db.relationship("User", back_populates="votes")
     election = db.relationship("Election", back_populates="votes")

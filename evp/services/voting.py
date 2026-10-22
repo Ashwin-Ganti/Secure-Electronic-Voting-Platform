@@ -1,7 +1,6 @@
 from random import SystemRandom
 
 from sqlalchemy.dialects.sqlite import insert
-
 from ..extensions import db
 from ..models import Candidate, ElectionTieDraw, Vote, VotePreference, utc_now
 from .eligibility import EligibilityDenied, check_eligibility
@@ -11,7 +10,6 @@ LEGACY_MESSAGE = (
     "This election contains legacy single-choice votes. Create a new election "
     "for full preferential voting; existing votes cannot supply missing preferences."
 )
-
 
 def existing_vote(user_id, election_id):
     return db.session.scalar(
@@ -39,8 +37,10 @@ def cast_vote(user, election, candidate_ids=None, *, payload=None, tag=None, ses
     """SEC08 acceptance gate: unsigned calls cannot bypass review verification."""
     from .ballot_submission import accept_ballot
     from .ballot_integrity import BallotIntegrityError
+    
     if candidate_ids is not None or payload is None or tag is None:
         raise BallotIntegrityError()
+        
     return accept_ballot(user.id, election.id, payload, tag, session_binding)
 
 
