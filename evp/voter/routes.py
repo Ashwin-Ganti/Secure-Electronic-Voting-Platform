@@ -6,13 +6,14 @@ from werkzeug.exceptions import RequestEntityTooLarge
 
 from ..auth.routes import role_required
 from ..extensions import db
-from ..models import Election, Vote, VoterRegistryLink
+from ..models import Election, VoterRegistryLink
 from ..services import audit, ballot_integrity
 from ..services.ballot_submission import (
     AlreadyVoted, BallotBusy, BallotConflict, ElectionIntegrityConflict, prepare_ballot,
 )
 from ..services.ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
-from ..services.voting import LEGACY_MESSAGE, cast_vote, existing_vote, has_legacy_votes
+from ..services.voting import LEGACY_MESSAGE, cast_vote, has_legacy_votes
+from ..services.participation import has_participated, participated_election_ids
 from ..services.eligibility import EligibilityDenied, EligibilityStatus, check_eligibility
 from ..services.forms import protected_form
 from ..services.registry import RegistryValidationError, link_voter_card
@@ -35,7 +36,7 @@ def dashboard():
     elections = db.session.scalars(db.select(Election).where(Election.status == "open").order_by(Election.id.desc())).all()
     # SEC17: Also fetch explicitly released elections so voters can view past results
     released_elections = db.session.scalars(db.select(Election).where(Election.results_released == True).order_by(Election.id.desc())).all()
-    voted_ids = set(db.session.scalars(db.select(Vote.election_id).where(Vote.user_id == g.user.id)).all())
+    voted_ids = participated_election_ids(g.user.id)
     return render_template("voter/dashboard.html", elections=elections, released_elections=released_elections, voted_ids=voted_ids)
 
 
@@ -78,7 +79,7 @@ def election_detail(election_id):
     if not decision.allowed:
         return _deny_ballot(election, decision)
 
-    if existing_vote(g.user.id, election.id) is not None:
+    if has_participated(g.user.id, election.id):
         if request.method == "POST":
             return _duplicate_vote(election_id)
         return _recorded_ballot_page(election)
@@ -132,7 +133,7 @@ def election_detail(election_id):
             response = render_template("voter/review.html", election=election, envelope=envelope,
                 choices=verified.choices)
             return response, 200, {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-    if existing_vote(g.user.id, election.id) is not None:
+    if has_participated(g.user.id, election.id):
         if request.method == "POST":
             return _duplicate_vote(election_id)
         return _recorded_ballot_page(election)
@@ -145,7 +146,7 @@ def _recorded_ballot_page(election, *, confirmation=False):
     display = SimpleNamespace(id=election.id, title=election.title, status=election.status)
     try:
         candidates, _ = load_verified_election_ballots(election.id)
-        if existing_vote(g.user.id, election.id) is None:
+        if not has_participated(g.user.id, election.id):
             db.session.rollback()
             abort(404)
         # Copy verified informational fields before releasing the snapshot lock.
@@ -282,8 +283,7 @@ def confirm_ballot(election_id):
 @role_required("voter")
 def confirmation(election_id):
     election = db.get_or_404(Election, election_id)
-    vote = existing_vote(g.user.id, election.id)
-    if vote is None:
+    if not has_participated(g.user.id, election.id):
         abort(404)
     return _recorded_ballot_page(election, confirmation=True)
 

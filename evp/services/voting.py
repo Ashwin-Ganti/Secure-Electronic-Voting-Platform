@@ -13,12 +13,6 @@ LEGACY_MESSAGE = (
 )
 
 
-def existing_vote(user_id, election_id):
-    return db.session.scalar(
-        db.select(Vote).where(Vote.user_id == user_id, Vote.election_id == election_id)
-    )
-
-
 def has_legacy_votes(election_id):
     """
     Check if an election has any legacy single-choice votes.

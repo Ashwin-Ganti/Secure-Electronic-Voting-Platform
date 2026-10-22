@@ -26,6 +26,15 @@ and **10 minutes for voters**, followed by full re-authentication through the
 existing login/MFA flow. See [SEC-05 implementation and verification](docs/SEC05.md)
 for policy, architecture, acceptance-criteria evidence and demonstration steps.
 
+SEC07 is in progress: minimal voter/election participation is stored atomically
+with acceptance, and voter dashboard/confirmation checks use participation
+instead of retrieving a voter's ballot. Historical votes retain an existence-only
+compatibility lookup. Ballots and SEC08 evidence still contain voter identity;
+this checkpoint does not provide anonymous ballot storage. Run normal `init-db`
+before using the new participation table with an existing database; no reset is
+needed. See the [SEC07 plan](docs/SEC07-implementation-plan.md) and
+[security report](docs/security/SEC07-security-report.md) for remaining work.
+
 ## Technology stack
 
 Python, Flask, Flask-SQLAlchemy / SQLAlchemy, SQLite, Jinja templates, Bootstrap

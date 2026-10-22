@@ -78,14 +78,15 @@ def test_sec02_commit_failure_rolls_back_all_flushed_rows_and_allows_retry(app, 
         assert_state(service_review, accepted=1, consumed=True)
 
 
-def test_sec02_vote_constraint_maps_to_duplicate_even_without_friendly_check(app, service_review, monkeypatch):
+def test_sec02_participation_constraint_maps_to_duplicate_even_without_friendly_check(app, service_review, monkeypatch):
     with app.app_context():
         accept_ballot(**service_review)
         old_tag = db.session.scalar(db.select(BallotIntegrity.tag))
         # Deliberately bypass ONLY the Python duplicate lookup and generate a
-        # fresh valid review. The unique Vote pair must still refuse acceptance.
+        # fresh valid review. Database participation constraints must still refuse
+        # acceptance; neither the legacy nor new uniqueness guard is bypassed.
         with monkeypatch.context() as patch:
-            patch.setattr('evp.services.ballot_submission.existing_vote', lambda *_: None)
+            patch.setattr('evp.services.ballot_submission.has_participated', lambda *_: False)
             envelope, _ = prepare_ballot(service_review['user_id'], 1, [3, 2, 1],
                                          service_review['session_binding'])
             with pytest.raises(AlreadyVoted):

@@ -12,7 +12,8 @@ from ..extensions import db
 from ..models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference, VoterParticipation
 from . import ballot_integrity as integrity
 from .ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
-from .voting import LEGACY_MESSAGE, existing_vote, has_legacy_votes
+from .voting import LEGACY_MESSAGE, has_legacy_votes
+from .participation import has_participated
 from .eligibility import EligibilityDenied, check_eligibility
 
 
@@ -89,8 +90,7 @@ def _lock_and_check(user_id, election_id):
         raise EligibilityDenied(decision)
     # SEC07 — Participation has no ballot reference. Keep the legacy guard until
     # the explicit storage upgrade accounts for all previously accepted ballots.
-    if (db.session.get(VoterParticipation, (user_id, election_id)) is not None
-            or existing_vote(user_id, election_id) is not None):
+    if has_participated(user_id, election_id):
         raise AlreadyVoted()
     if has_legacy_votes(election_id):
         raise BallotConflict(LEGACY_MESSAGE)

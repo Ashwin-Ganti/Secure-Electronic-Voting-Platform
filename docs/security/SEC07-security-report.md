@@ -2,7 +2,7 @@
 
 Project: Electronic Voting Platform, Assignment 3, Group 24.
 Assessment date: 22 October 2026.
-Scope: first SEC07 implementation checkpoint, participation foundation.
+Scope: SEC07 participation foundation and participation-driven voter lookups.
 Status: **partial implementation; SEC07 is not satisfied yet**.
 
 Related design: [SEC07 implementation plan](../SEC07-implementation-plan.md).
@@ -35,9 +35,14 @@ The duplicate check recognizes both the new participation record and historical
 Vote records. Constraint-error translation recognizes only the known duplicate
 participation constraints; unrelated integrity failures remain errors.
 
-The old Vote unique index remains active. Dashboard and confirmation lookups
-still use the existing identifiable Vote path. The new table is a foundation for
-separation, not evidence that ballots are anonymous.
+The old Vote unique index remains active. Dashboard, confirmation and acceptance
+now use `evp/services/participation.py`. Current participation checks return a
+boolean without reading Vote. Historical compatibility checks project only
+existence or election IDs, never a Vote object or ranking. Dashboard election IDs
+combine both stores so mixed old/new history remains visible without backfilling.
+The former `existing_vote` object lookup has been removed. Election-wide stored
+verification still runs before post-voting confirmation/candidate information.
+These changes are a foundation for separation, not evidence of anonymous ballots.
 
 ## Data flow and trust boundaries
 
@@ -121,6 +126,26 @@ The full suite was not run for this checkpoint; this report does not claim it wa
 Existing SEC02 tests additionally exercise current concurrent acceptance behavior.
 This is regression evidence for the transitional transaction, not validation of
 the future anonymous schema, full migration or all final acceptance criteria.
+
+### Second-checkpoint verification
+
+The participation-driven lookup checkpoint completed with **161 passed, one
+existing warning**, using the same Python environment:
+
+```bash
+python -m pytest -q tests/test_sec07_participation_views.py tests/test_sec07_participation.py tests/test_sec02_acceptance.py tests/test_sec02_security.py tests/test_ballot_submission.py tests/test_voter.py tests/test_voter_submitted_view.py tests/test_confirmation_conflicts.py tests/test_sec01_foundation_integration.py tests/test_preferential.py tests/test_tiebreak.py tests/test_results_release.py
+```
+
+Nine new cases in `test_sec07_participation_views.py` verify that current
+participation checks do not read ballots, legacy fallback retrieves only
+existence, voter/election boundaries remain enforced, mixed history is deduplicated,
+old/new confirmations and duplicate rejection work, participation alone drives
+the UI, another voter cannot access confirmation, and participation does not
+bypass current eligibility. The existing SEC02 constraint test now bypasses the
+new boolean duplicate helper, preserving the database-enforcement assertion.
+SEC08 failures still suppress unverified confirmation and candidate information.
+Preferential counting, tie breaks and SEC17 release regressions passed. This was
+an affected-feature run, not the full suite or a live-data migration.
 
 ## Deployment and upgrade implications
 
