@@ -113,6 +113,29 @@ class MfaCredential(db.Model):
     user = db.relationship("User")
 
 
+# SEC13: a status change that waits for a second administrator. The check constraint
+# means the database itself refuses a request decided by the person who made it.
+class ApprovalRequest(db.Model):
+    __tablename__ = "approval_request"
+    id = db.Column(db.Integer, primary_key=True)
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), nullable=False)
+    from_status = db.Column(db.String(10), nullable=False)
+    to_status = db.Column(db.String(10), nullable=False)
+    state = db.Column(db.String(10), nullable=False, default="pending")
+    requested_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    requested_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
+    decided_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True)
+    decided_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        db.CheckConstraint("state IN ('pending', 'approved', 'rejected', 'cancelled')"),
+        db.CheckConstraint("decided_by IS NULL OR decided_by != requested_by"),
+    )
+
+    election = db.relationship("Election")
+    requester = db.relationship("User", foreign_keys=[requested_by])
+    decider = db.relationship("User", foreign_keys=[decided_by])
+
+
 # SEC12: audit log. Each entry stores an HMAC of its own data plus the previous entry's
 # hash, so editing or deleting any entry breaks the chain (see services/audit.py).
 class AuditLog(db.Model):

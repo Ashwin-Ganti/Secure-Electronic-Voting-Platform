@@ -56,6 +56,7 @@ No Bootstrap JavaScript is needed.
 │   ├── services/voting.py     # Small vote submission operation
 │   ├── services/audit.py      # SEC12 tamper-evident audit log
 │   ├── services/mfa.py        # SEC03 authenticator codes for admins
+│   ├── services/approvals.py  # SEC13 dual authorisation for status changes
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
 ├── tests/                    # Isolated SQLite functional tests
@@ -363,7 +364,8 @@ business logic, not a concurrency-safe duplicate-voting security control.
 2. View all elections from the admin dashboard.
 3. Create an election, initially in draft status.
 4. Add candidates/options and descriptions.
-5. Change its status to open when it has at least one candidate.
+5. Request a status change to open when it has at least one candidate, then
+   approve it as a second administrator (SEC13, see below).
 6. Log out, demonstrate voting as a voter, then log back in as the admin.
 7. View first-choice totals, instant-runoff rounds, eliminations, winner or unresolved tie, and status.
 8. Change the status to closed to remove it from the open-election listing.
@@ -385,6 +387,7 @@ deleting, election deletion, or account-management screens.
 | AuditLog | SEC12: sequence, time, actor, action, outcome, target, details, source IP, previous hash, entry hash |
 | AuditChainHead | SEC12: single row with the latest sequence, latest hash and its MAC |
 | MfaCredential | SEC03: user, authenticator secret, confirmed flag, last used time step |
+| ApprovalRequest | SEC13: election, from/to status, state, requested by/at, decided by/at |
 
 All voters can participate in open elections accepting full preferential ballots.
 Every candidate must be ranked exactly once from 1 to N. The voting service checks
@@ -435,6 +438,8 @@ pairs and no concurrency or replay protection for the simple duplicate check.
 | POST | `/admin/elections/<id>/status` | Change status |
 | GET | `/admin/elections/<id>/results` | Results |
 | GET | `/admin/audit` | SEC12 audit log and integrity check |
+| GET | `/admin/approvals` | SEC13 pending and recent approval requests |
+| POST | `/admin/approvals/<id>/<approve, reject or cancel>` | SEC13 decide a request |
 | GET | `/voter/` | Open elections dashboard |
 | GET, POST | `/voter/elections/<id>` | Candidate display and vote submission |
 | GET | `/voter/elections/<id>/confirmation` | Confirm recorded vote |
@@ -464,6 +469,10 @@ detection), `tests/test_audit_events.py` (events written by the app) and
 SEC03 tests are in `tests/test_mfa_service.py` (code checking), `tests/test_mfa_login.py`
 (login flow) and `tests/test_mfa_reset.py` (reset command). The shared `login`
 fixture in `tests/conftest.py` completes MFA automatically for admin accounts.
+
+SEC13 tests are in `tests/test_approvals_service.py` (approval rules) and
+`tests/test_approvals_pages.py` (pages and `create-admin`). The `change_status`
+fixture requests a change as `demo-admin` and approves it as `demo-admin2`.
 
 ## Continuous integration with GitHub Actions
 
@@ -518,6 +527,50 @@ Keep the job name **Pytest** stable after making it required. Fix the feature or
 its tests and push again to rerun checks. Manual **Run workflow** is available
 when the workflow exists on the default branch. `merge_group` support does not
 itself enable a merge queue.
+
+## SEC13 Dual Authorisation for Sensitive Election Changes
+
+Issue #20. Changing an election's status (open, close or back to draft) needs two
+different administrators.
+
+### How it works
+
+1. Admin A chooses a new status and clicks **Request status change**. Nothing
+   changes yet; the election page shows the pending request.
+2. Admin B opens **Approvals** from the dashboard and clicks **Approve** or
+   **Reject**. Only on approval does the status change.
+3. Admin A cannot approve their own request (no button, and a direct request is
+   refused). They can only cancel it.
+
+Rules:
+- Only one pending request per election. A decided request cannot be reused.
+- The approval re-checks the election (same status as when requested, and at
+  least one candidate before opening).
+- The `approval_request` table has a check constraint
+  `decided_by IS NULL OR decided_by != requested_by`, so the database also refuses
+  self-approval if the application code is bypassed.
+- Audit log entries (SEC12): `approval.request`, `approval.reject`,
+  `approval.cancel`, a denied `approval.approve` for self-approval attempts, and
+  `election.status_change` with `requested_by` and `approved_by`.
+
+### Second administrator for the demo
+
+```bash
+python -m flask --app evp create-admin demo-admin2
+docker compose run --rm web python -m flask --app evp create-admin demo-admin2
+```
+
+The command asks for a password twice (at least 8 characters). The new admin
+sets up MFA at first login like any admin. Use a second browser or a private
+window so both admins can be logged in at the same time.
+
+### Known limitations
+
+- Only election status changes need two admins. Other admin actions (creating
+  elections and candidates) still need one.
+- Requests do not expire; a pending request stays until it is approved,
+  rejected or cancelled.
+- There are no notifications; the second admin has to check the Approvals page.
 
 ## SEC03 Multi-Factor Authentication for Privileged Users
 

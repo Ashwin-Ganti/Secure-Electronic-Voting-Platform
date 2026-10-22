@@ -1,11 +1,11 @@
 import json
 
-from flask import Blueprint, flash, g, redirect, render_template, request, url_for
+from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 
 from ..auth.routes import role_required
 from ..extensions import db
-from ..models import AuditLog, Candidate, Election, Vote
-from ..services import audit
+from ..models import ApprovalRequest, AuditLog, Candidate, Election, Vote
+from ..services import approvals, audit
 from ..services.voting import (
     LEGACY_MESSAGE,
     election_result,
@@ -20,7 +20,9 @@ bp = Blueprint("admin", __name__, url_prefix="/admin")
 @role_required("admin")
 def dashboard():
     elections = db.session.scalars(db.select(Election).order_by(Election.id.desc())).all()
-    return render_template("admin/dashboard.html", elections=elections)
+    pending_count = db.session.scalar(
+        db.select(db.func.count(ApprovalRequest.id)).where(ApprovalRequest.state == "pending"))
+    return render_template("admin/dashboard.html", elections=elections, pending_count=pending_count)
 
 
 @bp.route("/elections/new", methods=["GET", "POST"])
@@ -46,7 +48,9 @@ def create_election():
 @bp.get("/elections/<int:election_id>")
 @role_required("admin")
 def manage_election(election_id):
-    return render_template("admin/manage_election.html", election=db.get_or_404(Election, election_id))
+    election = db.get_or_404(Election, election_id)
+    return render_template("admin/manage_election.html", election=election,
+                           pending=approvals.pending_request(election))
 
 
 @bp.route("/elections/<int:election_id>/candidates/new", methods=["GET", "POST"])
@@ -89,16 +93,14 @@ def change_status(election_id):
                      details={"from": old_status, "to": status, "reason": "no candidates"}, commit=True)
         flash("Add at least one candidate before opening the election.", "danger")
     else:
-        election.status = status
-        # SEC17: If an election is reopened or moved to draft, revoke previous result release state
-        if status != "closed" and election.results_released:
-            election.results_released = False
-            election.results_released_at = None
-            election.results_released_by = None
-        audit.record("election.status_change", target_type="election", target_id=election.id,
-                     details={"from": old_status, "to": status})
-        db.session.commit()
-        flash(f"Election status changed to {status}.", "success")
+        # SEC13: the status is not changed here. A second admin has to approve it.
+        # SEC17's "revoke released results when reopened" rule now runs in approvals.approve().
+        try:
+            approvals.request_status_change(election, status, g.user)
+        except approvals.ApprovalError as error:
+            flash(str(error), "danger")
+        else:
+            flash(f"Status change to {status} requested. Another administrator must approve it.", "info")
     return redirect(url_for("admin.manage_election", election_id=election.id))
 
 
@@ -164,3 +166,33 @@ def audit_log():
                  commit=True)
     rows = [(entry, json.loads(entry.details)) for entry in entries]
     return render_template("admin/audit.html", result=result, rows=rows, page_size=AUDIT_PAGE_SIZE)
+
+
+@bp.get("/approvals")
+@role_required("admin")
+def approval_list():
+    pending = db.session.scalars(db.select(ApprovalRequest).where(ApprovalRequest.state == "pending")
+                                 .order_by(ApprovalRequest.id)).all()
+    decided = db.session.scalars(db.select(ApprovalRequest).where(ApprovalRequest.state != "pending")
+                                 .order_by(ApprovalRequest.id.desc()).limit(20)).all()
+    return render_template("admin/approvals.html", pending=pending, decided=decided)
+
+
+@bp.post("/approvals/<int:request_id>/<action>")
+@role_required("admin")
+def decide_approval(request_id, action):
+    approval = db.get_or_404(ApprovalRequest, request_id)
+    actions = {"approve": approvals.approve, "reject": approvals.reject, "cancel": approvals.cancel}
+    if action not in actions:
+        abort(404)
+    try:
+        actions[action](approval, g.user)
+    except approvals.ApprovalError as error:
+        db.session.rollback()
+        flash(str(error), "danger")
+    else:
+        messages = {"approve": f"Election status changed to {approval.to_status}.",
+                    "reject": "Request rejected. The election was not changed.",
+                    "cancel": "Request cancelled."}
+        flash(messages[action], "success")
+    return redirect(url_for("admin.approval_list"))
