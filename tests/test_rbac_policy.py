@@ -139,11 +139,13 @@ def test_only_explicit_public_workflows_have_public_application_methods():
     public = {endpoint for endpoint, methods in ROUTE_POLICIES.items()
               if any(policy.access is Access.PUBLIC for policy in methods.values())}
     assert public == {'index', 'static', 'auth.login', 'auth.register', 'auth.forgot_password',
-                      'auth.mfa_verify', 'auth.mfa_setup', 'auth.logout', 'voter.verify_receipt'}
+                      'auth.mfa_verify', 'auth.mfa_setup', 'auth.logout', 'voter.verify_receipt', 'health.live', 'health.ready'}
 
 
 @pytest.mark.parametrize('endpoint,method', [
     ('index', 'GET'), ('static', 'GET'), ('static', 'HEAD'),
+    ('health.live', 'GET'), ('health.live', 'HEAD'),
+    ('health.ready', 'GET'), ('health.ready', 'HEAD'),
     ('auth.login', 'GET'), ('auth.login', 'POST'),
     ('auth.register', 'GET'), ('auth.register', 'POST'),
     ('auth.forgot_password', 'GET'), ('auth.forgot_password', 'HEAD'),

@@ -134,6 +134,9 @@ def _get_post(get_policy, post_policy):
 ROUTE_POLICIES = MappingProxyType({
     "index": _get(_PUBLIC),
     "static": _get(_PUBLIC),
+    # SEC-19 — Monitoring is public and never grants authenticated activity.
+    "health.live": _get(_PUBLIC),
+    "health.ready": _get(_PUBLIC),
     "auth.login": _get_post(_PUBLIC, _PUBLIC),
     "auth.register": _get_post(_PUBLIC, _PUBLIC),
     # SEC-04 / FEA-005 — Recovery must be reachable before authentication.

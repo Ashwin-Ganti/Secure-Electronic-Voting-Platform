@@ -3,8 +3,9 @@ services:
     build:
       context: .
       target: development
-    ports:
-      - "5056:5056"
+    # SEC-19 — Only the proxy is published to the host.
+    expose:
+      - "5056"
     environment:
       SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in a local .env file; see README.md}"
       # Keep SQLite in the VS Code-visible host folder, independent of any host DATABASE_URL.
@@ -15,12 +16,55 @@ services:
       BALLOT_INTEGRITY_KEY: "${BALLOT_INTEGRITY_KEY:-}"
       BALLOT_INTEGRITY_KEY_ID: "${BALLOT_INTEGRITY_KEY_ID:-v1}"
       BALLOT_INTEGRITY_VERIFICATION_KEYS: "${BALLOT_INTEGRITY_VERIFICATION_KEYS:-}"
+      TRUST_PROXY_HEADERS: "1"
+      WEB_CONCURRENCY: "${WEB_CONCURRENCY:-2}"
+      GUNICORN_TIMEOUT_SECONDS: "${GUNICORN_TIMEOUT_SECONDS:-30}"
+      SQLITE_BUSY_TIMEOUT_MS: "${SQLITE_BUSY_TIMEOUT_MS:-1000}"
     volumes:
       - ./instance/docker:/app/instance
+    # SEC-19 — Readiness checks both stores without touching browser sessions.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5056/health/ready', timeout=4).close()"
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    stop_grace_period: 35s
     command:
       - sh
       - -c
       - >-
         python -m flask --app evp init-db &&
         python -m flask --app evp seed-demo &&
-        exec python -m flask --app evp run --host=0.0.0.0 --port=5056
+        exec python -m gunicorn --config gunicorn.conf.py 'evp:create_app()'
+
+  proxy:
+    image: nginx:1.30-alpine
+    ports:
+      - "5056:5056"
+    depends_on:
+      web:
+        condition: service_healthy
+        restart: true
+    environment:
+      # The official entrypoint substitutes only these settings, not $uri etc.
+      NGINX_ENVSUBST_FILTER: "^EVP_"
+      EVP_GENERAL_RATE: "${EVP_GENERAL_RATE:-20r/s}"
+      EVP_GENERAL_BURST: "${EVP_GENERAL_BURST:-40}"
+      EVP_AUTH_RATE: "${EVP_AUTH_RATE:-5r/s}"
+      EVP_AUTH_BURST: "${EVP_AUTH_BURST:-10}"
+      EVP_BALLOT_RATE: "${EVP_BALLOT_RATE:-5r/s}"
+      EVP_BALLOT_BURST: "${EVP_BALLOT_BURST:-10}"
+      EVP_MAX_BODY_SIZE: "${EVP_MAX_BODY_SIZE:-256k}"
+    volumes:
+      - ./docker/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5056/health/ready"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
