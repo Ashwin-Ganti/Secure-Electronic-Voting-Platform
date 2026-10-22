@@ -131,7 +131,7 @@ def test_voting_writes_no_ballot_choice_to_the_audit_log(app, client, login):
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 2
         assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 6
     actions = {e.action for e in _entries(app)}
-    assert actions == {"auth.login"}
+    assert actions == {"auth.password", "auth.mfa_enrol", "auth.login"}
     text = _all_audit_text(app)
     for name in ("Alex Example", "Blair Example", "Casey Example"):
         assert name not in text

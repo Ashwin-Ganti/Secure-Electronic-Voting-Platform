@@ -322,8 +322,8 @@ It identifies the demo election by its title and creator; use a database reset
 if you need a pristine demo. Demo passwords are stored as hashes, not plaintext.
 Public password strings in the seeding code are intentionally demo-only.
 
-Since SEC03, `demo-admin` also needs an authenticator app. The first admin
-login shows a QR code to scan; see the SEC03 section below.
+Since SEC03, every demo account needs an authenticator app. The first login of
+each account shows a QR code to scan; see the SEC03 section below.
 
 ## Run the application
 
@@ -521,20 +521,22 @@ itself enable a merge queue.
 
 ## SEC03 Multi-Factor Authentication for Privileged Users
 
-Issue #10. Administrators must enter a 6-digit code from an authenticator app
-(Google Authenticator, Microsoft Authenticator or similar) after their password.
-Voters log in with a password only.
+Issue #10. Every user (administrators and voters) must enter a 6-digit code from
+an authenticator app (Google Authenticator, Microsoft Authenticator or similar)
+after their password. The first version (PR #30) covered administrators only;
+the scope was then extended to voter accounts.
 
 ### Login flow
 
-1. The admin enters a correct username and password. They are **not** logged in
+1. The user enters a correct username and password. They are **not** logged in
    yet; the session only remembers that the password step passed.
 2. First time: `/mfa/setup` shows a QR code (and the key for manual entry). The
-   admin scans it and enters a code to confirm the app works.
+   user scans it and enters a code to confirm the app works. Newly registered
+   voters do this at their first login.
 3. Later logins: `/mfa` asks for the current code.
 4. A valid code starts a new session marked as MFA verified and opens the admin
-   dashboard. Admin pages also check this flag, so a session without it is
-   sent back to the login page.
+   or voter dashboard. Admin and voter pages also check this flag, so a session
+   without it is sent back to the login page.
 
 ### Rules
 
@@ -543,8 +545,10 @@ Voters log in with a password only.
 - A code that was already accepted cannot be used again (replay protection).
 - 5 wrong codes, or 5 minutes without a code, cancel the login and the password
   must be entered again.
-- MFA applies to every role in `PRIVILEGED_ROLES` in `evp/services/mfa.py`
-  (currently `admin`).
+- MFA applies to every role in `MFA_REQUIRED_ROLES` in `evp/services/mfa.py`
+  (`admin` and `voter`).
+- The shared `login` test fixture completes MFA for any account, so tests that
+  log in as a voter or admin keep working.
 - Audit log entries (SEC12): `auth.password`, `auth.mfa_enrol`, `auth.mfa`
   failures, `auth.login` with `mfa=True`, and `mfa.reset`. Secrets and codes are
   never logged.
@@ -552,10 +556,11 @@ Voters log in with a password only.
 ### Demo and reset
 
 Install the new dependencies first (`docker compose up --build`, or
-`python -m pip install -r requirements-dev.txt`). Log in as `demo-admin`, scan
-the QR code with a phone, and enter the code.
+`python -m pip install -r requirements-dev.txt`). Log in as `demo-admin` or a
+demo voter, scan the QR code with a phone, and enter the code. Each account gets
+its own entry in the authenticator app.
 
-To remove an admin's authenticator (lost phone, or to show the setup again):
+To remove a user's authenticator (lost phone, or to show the setup again):
 
 ```bash
 python -m flask --app evp mfa-reset demo-admin
