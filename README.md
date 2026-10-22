@@ -26,6 +26,13 @@ and **10 minutes for voters**, followed by full re-authentication through the
 existing login/MFA flow. See [SEC-05 implementation and verification](docs/SEC05.md)
 for policy, architecture, acceptance-criteria evidence and demonstration steps.
 
+SEC-04 adds central permission-based, deny-by-default access control. Every
+route and HTTP method has an explicit public or permission policy; unknown
+roles, missing permissions and new unclassified endpoints receive no protected
+access. See [SEC-04 policy and verification](SEC04_POLICY.md) for the complete
+role/route matrices, AC1–AC12 evidence and manual checks. Existing MFA, password
+restrictions, eligibility and session controls remain separate requirements.
+
 ## Technology stack
 
 Python, Flask, Flask-SQLAlchemy / SQLAlchemy, SQLite, Jinja templates, Bootstrap
@@ -33,8 +40,11 @@ via CDN, and pytest. There is no Node.js build step or separate API service.
 Passwords use Werkzeug's password hashing helpers; application secrets come from
 local environment configuration. Forms use ordinary Flask request handling.
 
-Verified locally with Python 3.14.5 and in Docker with Python 3.14.8. Use
-Python 3.11 or newer; other versions have not been exercised in this baseline. Runtime dependencies are pinned in
+SEC-04 final verification passed all **1,190 tests** locally with Python 3.13.5
+and all **1,190 tests** in Docker with Python 3.14.8. Neither run had failures or
+skips; both retained the existing SQLAlchemy reserved-`metadata` warning. Use
+Python 3.11 or newer; other versions were not part of this SEC-04 verification.
+Runtime dependencies are pinned in
 `requirements.txt`; `requirements-dev.txt` includes those dependencies and pytest.
 Bootstrap 5.3.3 CSS is loaded from jsDelivr, so styling requires internet access.
 No Bootstrap JavaScript is needed.
@@ -56,6 +66,7 @@ No Bootstrap JavaScript is needed.
 │   ├── __init__.py            # Flask create_app factory
 │   ├── config.py
 │   ├── extensions.py          # Shared SQLAlchemy instance
+│   ├── security/              # SEC-04 permission policy and central request guard
 │   ├── models.py              # Application, MFA, audit and SEC-01 registry models
 │   ├── cli.py                 # init-db, seed-demo and audit-verify
 │   ├── auth/                 # Voter registration, login, logout, basic role navigation
@@ -80,6 +91,7 @@ No Bootstrap JavaScript is needed.
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
 ├── docs/SEC05.md              # Session policy, traceability and verification
+├── SEC04_POLICY.md            # RBAC policy, route inventory and verification
 ├── tests/                    # Isolated SQLite functional tests
 └── instance/                 # Generated local SQLite data; Git-ignored
 ```
@@ -607,8 +619,8 @@ lock contention returns 503 and can be retried. Ordinary post-vote GET pages
 and the existing confirmation remain available through SEC08 verification.
 
 SEC-01 eligibility, voter/admin MFA, password-policy session checks, SEC08,
-SEC12, SEC13 and SEC17 remain in place. SEC-05 timeouts are absent on this
-branch. The implementation retains identifiable ballots pending SEC-06 and
+SEC12, SEC13 and SEC17 remain in place alongside SEC-04 permissions and SEC-05
+timeouts. The implementation retains identifiable ballots pending SEC-06 and
 adds no broader SEC-09 token architecture. SQLite remains a local prototype
 with one writer at a time.
 

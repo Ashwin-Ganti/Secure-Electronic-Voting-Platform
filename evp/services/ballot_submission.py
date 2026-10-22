@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
 from ..extensions import db
 from ..models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference
+from ..security.permissions import Permission, role_has_permission
 from . import ballot_integrity as integrity
 from .ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
 from .voting import LEGACY_MESSAGE, existing_vote, has_legacy_votes
@@ -67,7 +68,7 @@ def _digest(value):
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
-def _lock_and_check(user_id, election_id):
+def _lock_and_check(user_id, election_id, *, permission):
     # SEC-02 — Acquire SQLite's database write lock before authoritative reads.
     # Hold it until commit/rollback, serializing acceptance across connections
     # and processes, including review supersession and application admin writes.
@@ -77,7 +78,7 @@ def _lock_and_check(user_id, election_id):
                        .values(status=Election.status).execution_options(synchronize_session=False))
     user = db.session.get(User, user_id, populate_existing=True)
     election = db.session.get(Election, election_id, populate_existing=True)
-    if user is None or user.role != 'voter':
+    if user is None or not role_has_permission(user.role, permission):
         raise BallotConflict('Only voters can cast a vote.')
     if election is None or election.status != 'open':
         raise BallotConflict('This election is not open.')
@@ -121,7 +122,7 @@ def _ranking(candidate_ids, candidates):
 def prepare_ballot(user_id, election_id, candidate_ids, session_binding):
     """Validate and sign review; replace older server state without accepting a vote."""
     try:
-        _, _, candidates = _lock_and_check(user_id, election_id)
+        _, _, candidates = _lock_and_check(user_id, election_id, permission=Permission.VOTER_BALLOT_REVIEW)
         _ranking(candidate_ids, candidates)
         now = int(time.time())
         envelope = integrity.seal_submission(dict(
@@ -166,7 +167,7 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
     preferences and evidence; a busy failure may be retried as a fresh request.
     """
     try:
-        _, _, candidates = _lock_and_check(user_id, election_id)
+        _, _, candidates = _lock_and_check(user_id, election_id, permission=Permission.VOTER_BALLOT_SUBMIT)
         now = int(time.time())
         digest = integrity.candidate_set_digest(election_id, candidates)
         verified = integrity.verify_submission(payload, tag, election_id=election_id,
