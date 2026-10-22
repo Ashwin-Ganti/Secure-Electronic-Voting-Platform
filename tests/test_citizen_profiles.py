@@ -135,10 +135,10 @@ def test_client_citizenship_and_age_claims_cannot_override_registry(app, client,
             profile.is_citizen = False
         db.session.commit()
     response = client.open("/voter/elections/1", method=method, data={
-        "candidate_id": "1", "age": "30", "is_citizen": "true", "date_of_birth": "1990-01-01",
+        "rank_1": "1", "rank_2": "2", "rank_3": "3", "age": "30", "is_citizen": "true", "date_of_birth": "1990-01-01",
     })
     assert response.status_code == 403
-    assert b'name="candidate_id"' not in response.data
+    assert b'name="rank_1"' not in response.data
 
 
 def test_18th_birthday_changes_age_gate_without_rewriting_record(app, monkeypatch):

@@ -13,8 +13,8 @@ def test_eligible_voter_can_view_and_submit_ballot(app, client, login):
     ballot = client.get("/voter/elections/1")
     assert ballot.status_code == 200
     assert b'Alex Example' in ballot.data
-    assert b'name="candidate_id"' in ballot.data
-    confirmation = client.post("/voter/elections/1", data={"candidate_id": "1"}, follow_redirects=True)
+    assert b'name="rank_1"' in ballot.data
+    confirmation = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}, follow_redirects=True)
     assert confirmation.status_code == 200
     assert confirmation.request.path == "/voter/elections/1/confirmation"
     assert b"Vote recorded" in confirmation.data
@@ -30,12 +30,12 @@ def test_eligible_voter_can_view_and_submit_ballot(app, client, login):
 def test_denied_voter_never_receives_ballot_or_records_vote(app, client, login, username, message, method):
     # Both accounts authenticate successfully; authority independently denies access.
     assert b"Voter dashboard" in login(username, "TEST-ONLY-long-" + username.removeprefix("demo-") + "-pass").data
-    response = client.open("/voter/elections/1", method=method, data={"candidate_id": "1"})
+    response = client.open("/voter/elections/1", method=method, data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     assert response.status_code == 403
     assert message in response.data
     assert b"Return to voter dashboard" in response.data
     assert b"Alex Example" not in response.data
-    assert b'name="candidate_id"' not in response.data
+    assert b'name="rank_1"' not in response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
@@ -50,9 +50,9 @@ def test_eligibility_is_rechecked_on_submission_after_ballot_view(app, client, l
         ))
         record.eligible = False
         db.session.commit()
-    response = client.post("/voter/elections/1", data={"candidate_id": "1"})
+    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     assert response.status_code == 403
-    assert b'name="candidate_id"' not in response.data
+    assert b'name="rank_1"' not in response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
@@ -67,6 +67,6 @@ def test_vote_service_rejects_ineligible_user_without_route(app):
 
 @pytest.mark.parametrize("method", ["GET", "POST"])
 def test_unauthenticated_ballot_access_keeps_login_redirect(client, method):
-    response = client.open("/voter/elections/1", method=method, data={"candidate_id": "1"})
+    response = client.open("/voter/elections/1", method=method, data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     assert response.status_code == 302
     assert response.headers["Location"] == "/login"

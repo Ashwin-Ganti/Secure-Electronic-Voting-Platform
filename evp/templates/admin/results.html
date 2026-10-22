@@ -1,11 +1,83 @@
 {% extends 'base.html' %}
 {% block content %}
-<h1>Election results</h1><h2 class="h4">{{ election.title }}</h2>
+<h1>Election results</h1>
+<h2 class="h4">{{ election.title }}</h2>
 <p>Status: <strong>{{ election.status }}</strong></p>
+{% if election.status != 'closed' %}<p class="alert alert-info">Provisional results: the election is not closed.</p>{%
+endif %}
 <p>Total votes recorded: <strong>{{ total }}</strong></p>
-<table class="table"><thead><tr><th>Candidate / option</th><th>Vote count</th></tr></thead><tbody>
-{% for candidate, count in rows %}<tr><td>{{ candidate.name }}</td><td>{{ count }}</td></tr>
-{% else %}<tr><td colspan="2">No candidates.</td></tr>{% endfor %}
-</tbody></table>
+{% if counting_error %}<div class="alert alert-warning">{{ counting_error }}</div>{% endif %}
+<h3 class="h5">First-choice counts{% if counting_error %} (stored selections){% endif %}</h3>
+<table class="table">
+    <thead>
+        <tr>
+            <th>Candidate / option</th>
+            <th>Vote count</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for candidate, count in rows %}<tr>
+            <td>{{ candidate.name }}</td>
+            <td>{{ count }}</td>
+        </tr>
+        {% else %}<tr>
+            <td colspan="2">No candidates.</td>
+        </tr>{% endfor %}
+    </tbody>
+</table>
+{% if result %}
+{% if result.winner is not none %}
+<p class="alert alert-success">{% if election.status != 'closed' %}Provisional winner{% else %}Winner{% endif %}:
+    <strong>{{ candidate_names[result.winner] }}</strong></p>
+{% elif result.tied %}
+<p class="alert alert-warning">Unresolved tie for elimination:
+    {% for candidate_id in result.tied %}{{ candidate_names[candidate_id] }}{% if not loop.last %}, {% endif %}{% endfor
+    %}.
+    No winner declared yet. Second-preference totals are also tied. Close the election
+    to resolve the remaining tie using a saved draw.</p>
+{% else %}<p>No ballots recorded. No winner declared.</p>{% endif %}
+{% for round in result.rounds %}
+<h3 class="h5">Round {{ loop.index }}</h3>
+<table class="table">
+    <thead>
+        <tr>
+            <th>Remaining candidate</th>
+            <th>Votes</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for candidate_id, count in round.counts.items() %}<tr>
+            <td>{{ candidate_names[candidate_id] }}</td>
+            <td>{{ count }}</td>
+        </tr>{% endfor %}
+    </tbody>
+</table>
+{% if round.tie_break is defined %}
+<p>Tiebreak: compare original second-preference totals across all ballots for the candidates tied for elimination.</p>
+<ul>
+{% for candidate_id, count in round.tie_break.second_preferences.items() %}
+<li>{{ candidate_names[candidate_id] }}: {{ count }} second preference(s)</li>
+{% endfor %}
+</ul>
+{% if round.tie_break.method == 'second_preferences' %}
+<p>The candidate with the fewest second preferences is eliminated.</p>
+{% elif round.tie_break.method == 'saved_draw' %}
+<p>Second preferences remain tied. The saved draw selects {{ candidate_names[round.eliminated] }} for elimination.
+The same draw is reused when results are viewed again.</p>
+{% endif %}
+{% endif %}
+{% if round.eliminated is not none %}<p>Eliminated: {{ candidate_names[round.eliminated] }}. Ballots transfer to their
+    next remaining preference.</p>{% endif %}
+{% endfor %}
+{% endif %}
 <a href="{{ url_for('admin.manage_election', election_id=election.id) }}">Back to election</a>
+{# SEC17 — Offer publication only for closed, unpublished elections.
+   The server independently checks permission and election state. #}
+{% if election.status == 'closed' and not election.results_released %}
+<form method="post"
+      action="{{ url_for('admin.release_results', election_id=election.id) }}"
+      class="mt-3">
+  <button class="btn btn-success">Publish Results</button>
+</form>
+{% endif %}
 {% endblock %}

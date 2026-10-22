@@ -44,7 +44,9 @@ Git operations are controlled manually by the project maintainer.
 - Preserve normal framework defaults, including Jinja escaping.
 - Do not describe the functional baseline as a secure or production voting system.
 - Demo credentials are public and development-only; never reuse for real accounts.
-- Vote currently links a user directly to a candidate; ballot secrecy is deferred.
+- Vote retains its first-choice candidate and full VotePreference rankings; ballot secrecy is deferred.
+- Preserve foundations preferential counting, voter/admin MFA, SEC13 status-change approvals and SEC17 publishing alongside SEC-01 gates.
+- Eligibility approval and dual approval of election status are separate workflows.
 - The duplicate submission check is simple business logic, not a security control.
 - Keep future selected security changes separate and explicitly scoped.
 
@@ -126,7 +128,7 @@ and repository-settings restrictions still apply.
   No composition rules, scheduled expiry or external password checking API.
 - Assess only a correctly verified password. PasswordPolicyAssessment is bound
   to the stored credential and policy version; do not infer strength from hashes.
-- Preserve admin MFA before required updates. The factory guard restricts weak
+- Preserve voter/admin MFA before required updates. The factory guard restricts weak
   sessions and rejects sessions issued for an old hash. Updates require current
   password, confirmation and CSRF, then fresh login/MFA; never log passwords.
 - Preserve the bundled data's license/provenance. Increment POLICY_VERSION for

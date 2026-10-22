@@ -1,5 +1,8 @@
 import re
 from datetime import date
+from contextlib import nullcontext
+
+from flask import current_app, has_app_context
 
 import pyotp
 import pytest
@@ -9,7 +12,7 @@ from evp import create_app
 from evp.cli import DEMO_CARD_CODES, seed_demo_data
 from evp.extensions import db
 from evp.models import (
-    Election, MfaCredential, SyntheticCitizenProfile, SyntheticElector, User, VoterRegistryLink,
+    ApprovalRequest, Election, MfaCredential, SyntheticCitizenProfile, SyntheticElector, User, VoterRegistryLink,
 )
 from evp.services.registry import review_voter_eligibility
 
@@ -75,7 +78,8 @@ def submit_registration(form_post):
 
 
 def complete_mfa(app, client, username):
-    """SEC03: enter a valid authenticator code for an admin who is at the MFA step."""
+    """SEC03: enter a valid code for a voter or admin at the MFA step."""
+    client.get("/mfa", follow_redirects=True)
     with app.app_context():
         user = db.session.scalar(db.select(User).where(User.username == username))
         credential = db.session.scalar(db.select(MfaCredential).where(MfaCredential.user_id == user.id))
@@ -102,7 +106,11 @@ def login(app, client):
 def grant_eligibility(app):
     """SEC-01 — Simulate trusted provisioning for authorised baseline test flows."""
     def grant(username, election_id=1):
-        with app.app_context():
+        # SEC-01 — Reuse an active fixture context so newly flushed test users
+        # and elections are visible; HTTP callers still get a fresh context.
+        context = (nullcontext() if has_app_context()
+                   and current_app._get_current_object() is app else app.app_context())
+        with context:
             user = db.session.scalar(db.select(User).where(User.username == username))
             assert user is not None
             link = db.session.get(VoterRegistryLink, user.id)
@@ -120,3 +128,32 @@ def grant_eligibility(app):
             review_voter_eligibility(admin, user, db.session.get(Election, election_id), approved=True)
             db.session.commit()
     return grant
+
+
+@pytest.fixture
+def second_admin(app):
+    """SEC13: a second administrator so status changes can be approved."""
+    with app.app_context():
+        if db.session.scalar(db.select(User).where(User.username == "demo-admin2")) is None:
+            user = User(username="demo-admin2", role="admin")
+            user.set_password("TEST-ONLY-long-admin2-pass")
+            db.session.add(user)
+            db.session.commit()
+    return "demo-admin2", "TEST-ONLY-long-admin2-pass"
+
+
+@pytest.fixture
+def change_status(app, client, login, second_admin):
+    """SEC13: demo-admin requests a status change and demo-admin2 approves it.
+
+    Returns the response of the approval, and leaves demo-admin2 logged in.
+    """
+    def do_change(election_id, status):
+        login("demo-admin", "TEST-ONLY-long-admin-pass")
+        client.post(f"/admin/elections/{election_id}/status", data={"status": status})
+        with app.app_context():
+            request_id = db.session.scalar(db.select(ApprovalRequest.id).where(
+                ApprovalRequest.election_id == election_id, ApprovalRequest.state == "pending"))
+        login(*second_admin)
+        return client.post(f"/admin/approvals/{request_id}/approve", follow_redirects=True)
+    return do_change

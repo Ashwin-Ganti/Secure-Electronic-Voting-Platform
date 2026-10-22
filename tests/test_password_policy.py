@@ -7,6 +7,7 @@ from werkzeug.security import generate_password_hash
 from evp.extensions import db
 from evp.models import AuditLog, PasswordPolicyAssessment, User, Vote
 from evp.services import audit, passwords
+from conftest import complete_mfa
 
 STRONG = "silver orchids drift beside quiet rivers"
 CURRENT = "TEST-ONLY-long-voter1-pass"
@@ -50,9 +51,9 @@ def test_bundled_blocklist_is_loaded_offline_and_cached():
     assert passwords.common_passwords() is first
 
 
-def test_weak_existing_voter_is_sent_to_required_update(app, client):
+def test_weak_existing_voter_is_sent_to_required_update(app, client, login):
     set_existing_password(app, "oldweak")
-    response = client.post("/login", data={"username": "demo-voter1", "password": "oldweak"}, follow_redirects=True)
+    response = login("demo-voter1", "oldweak")
     assert response.status_code == 200 and response.request.path == "/password"
     assert b"Update password" in response.data and b"before continuing" in response.data
     with app.app_context():
@@ -66,9 +67,9 @@ def test_weak_existing_voter_is_sent_to_required_update(app, client):
                                          ("/voter/card", "post"), ("/voter/elections/1", "get"),
                                          ("/voter/elections/1", "post"), ("/register", "post"),
                                          ("/admin/voters/3/eligibility", "post")])
-def test_weak_session_cannot_bypass_update_with_direct_requests(app, client, path, method):
+def test_weak_session_cannot_bypass_update_with_direct_requests(app, client, login, path, method):
     set_existing_password(app, "oldweak")
-    client.post("/login", data={"username": "demo-voter1", "password": "oldweak"})
+    login("demo-voter1", "oldweak")
     response = getattr(client, method)(path, data={"candidate_id": "1", "password_compliant": "true"})
     assert response.status_code == 302 and response.headers["Location"] == "/password"
     with app.app_context():
@@ -111,9 +112,9 @@ def test_wrong_credentials_do_not_assess_or_update_existing_password(app, client
         assert account().check_password(CURRENT)
 
 
-def test_forced_change_saves_hash_and_allows_relogin(app, client, form_post):
+def test_forced_change_saves_hash_and_allows_relogin(app, client, login, form_post):
     set_existing_password(app, "oldweak")
-    client.post("/login", data={"username": "demo-voter1", "password": "oldweak"})
+    login("demo-voter1", "oldweak")
     response = update(form_post, current="oldweak")
     assert response.headers["Location"] == "/login"
     with client.session_transaction() as session:
@@ -130,7 +131,8 @@ def test_forced_change_saves_hash_and_allows_relogin(app, client, form_post):
         events = db.session.scalars(db.select(AuditLog).where(AuditLog.action == "auth.password_change")).all()
         assert len(events) == 1 and events[0].actor_id == account().id
     assert b"Invalid username or password" in client.post("/login", data={"username": "demo-voter1", "password": "oldweak"}).data
-    assert client.post("/login", data={"username": "demo-voter1", "password": STRONG}).headers["Location"] == "/voter/"
+    assert client.post("/login", data={"username": "demo-voter1", "password": STRONG}).headers["Location"] == "/mfa"
+    assert complete_mfa(app, client, "demo-voter1").request.path == "/voter/"
 
 
 @pytest.mark.parametrize("current,new,confirmation,message", [
@@ -178,6 +180,7 @@ def test_old_browser_session_is_invalidated_after_password_change(app, client, l
     login()
     second = app.test_client()
     second.post("/login", data={"username": "demo-voter1", "password": CURRENT})
+    complete_mfa(app, second, "demo-voter1")
     assert second.get("/voter/").status_code == 200
     update(form_post)
     assert second.get("/voter/").headers["Location"] == "/login"
@@ -204,13 +207,13 @@ def test_old_session_cannot_reuse_assessment_after_password_replaced(app, client
     login()
     set_existing_password(app, "newweak")
     assert client.get("/voter/").headers["Location"] == "/login"
-    response = client.post("/login", data={"username": "demo-voter1", "password": "newweak"})
-    assert response.headers["Location"] == "/password"
+    response = login("demo-voter1", "newweak")
+    assert response.request.path == "/password"
 
 
-def test_weak_user_can_log_out_without_changing_password(app, client):
+def test_weak_user_can_log_out_without_changing_password(app, client, login):
     set_existing_password(app, "oldweak")
-    client.post("/login", data={"username": "demo-voter1", "password": "oldweak"})
+    login("demo-voter1", "oldweak")
     assert client.post("/logout").headers["Location"] == "/login"
     assert client.get("/voter/").headers["Location"] == "/login"
 
@@ -228,7 +231,8 @@ def test_registration_records_compliance_and_accepts_unicode_passphrase(app, cli
     assert submit_registration(data={"username": "Amelia Patel", "password": value, "confirm_password": value}).status_code == 302
     with app.app_context():
         assert not passwords.needs_password_change(account("Amelia Patel"))
-    assert client.post("/login", data={"username": "Amelia Patel", "password": value}).headers["Location"] == "/voter/"
+    assert client.post("/login", data={"username": "Amelia Patel", "password": value}).headers["Location"] == "/mfa"
+    assert complete_mfa(app, client, "Amelia Patel").request.path == "/voter/"
 
 
 def test_unicode_normalization_and_legacy_hash_compatibility(app):

@@ -5,11 +5,17 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..auth.routes import role_required
 from ..extensions import db
-from ..models import AuditLog, Candidate, Election, User, Vote, VoterRegistryLink
-from ..services import audit
+from ..models import ApprovalRequest, AuditLog, Candidate, Election, User, Vote, VoterRegistryLink
+from ..services import approvals, audit
 from ..services.eligibility import check_eligibility
 from ..services.forms import protected_form
 from ..services.registry import RegistryValidationError, link_voter_card, review_voter_eligibility
+from ..services.voting import (
+    LEGACY_MESSAGE,
+    election_result,
+    has_legacy_votes,
+    release_election_results,
+)
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -96,7 +102,9 @@ def review_eligibility(user_id):
 @role_required("admin")
 def dashboard():
     elections = db.session.scalars(db.select(Election).order_by(Election.id.desc())).all()
-    return render_template("admin/dashboard.html", elections=elections)
+    pending_count = db.session.scalar(
+        db.select(db.func.count(ApprovalRequest.id)).where(ApprovalRequest.state == "pending"))
+    return render_template("admin/dashboard.html", elections=elections, pending_count=pending_count)
 
 
 @bp.route("/elections/new", methods=["GET", "POST"])
@@ -122,13 +130,18 @@ def create_election():
 @bp.get("/elections/<int:election_id>")
 @role_required("admin")
 def manage_election(election_id):
-    return render_template("admin/manage_election.html", election=db.get_or_404(Election, election_id))
+    election = db.get_or_404(Election, election_id)
+    return render_template("admin/manage_election.html", election=election,
+                           pending=approvals.pending_request(election))
 
 
 @bp.route("/elections/<int:election_id>/candidates/new", methods=["GET", "POST"])
 @role_required("admin")
 def create_candidate(election_id):
     election = db.get_or_404(Election, election_id)
+    if election.votes:
+        flash("Candidates cannot be added after voting has begun.", "danger")
+        return redirect(url_for("admin.manage_election", election_id=election.id))
     if request.method == "POST":
         name = request.form.get("name", "").strip()
         if not name or len(name) > 200:
@@ -162,11 +175,33 @@ def change_status(election_id):
                      details={"from": old_status, "to": status, "reason": "no candidates"}, commit=True)
         flash("Add at least one candidate before opening the election.", "danger")
     else:
-        election.status = status
-        audit.record("election.status_change", target_type="election", target_id=election.id,
-                     details={"from": old_status, "to": status})
+        # SEC13: the status is not changed here. A second admin has to approve it.
+        # SEC17's "revoke released results when reopened" rule now runs in approvals.approve().
+        try:
+            approvals.request_status_change(election, status, g.user)
+        except approvals.ApprovalError as error:
+            flash(str(error), "danger")
+        else:
+            flash(f"Status change to {status} requested. Another administrator must approve it.", "info")
+    return redirect(url_for("admin.manage_election", election_id=election.id))
+
+
+# SEC17: Admin route to explicitly release closed election results
+@bp.post("/elections/<int:election_id>/release")
+@role_required("admin")
+def release_results(election_id):
+    election = db.get_or_404(Election, election_id)
+    try:
+        release_election_results(g.user, election)
+    except (ValueError, PermissionError) as error:
+        audit.record("election.release_results", "failure", target_type="election", target_id=election.id,
+                     details={"reason": str(error)}, commit=True)
+        flash(str(error), "danger")
+    else:
+        audit.record("election.release_results", "success", target_type="election", target_id=election.id,
+                     details={"released_by": g.user.username}, commit=True)
         db.session.commit()
-        flash(f"Election status changed to {status}.", "success")
+        flash("Election results have been successfully released to the public.", "success")
     return redirect(url_for("admin.manage_election", election_id=election.id))
 
 
@@ -180,11 +215,22 @@ def results(election_id):
         .where(Candidate.election_id == election.id)
         .group_by(Candidate.id).order_by(Candidate.display_order, Candidate.id)
     ).all()
+    result = None
+    counting_error = None
+    if has_legacy_votes(election.id):
+        counting_error = LEGACY_MESSAGE
+    else:
+        try:
+            result = election_result(election)
+        except ValueError as error:
+            counting_error = str(error)
     # SEC12: viewing results is logged because it matters while an election is still open.
     audit.record("election.results_view", target_type="election", target_id=election.id,
                  details={"status": election.status}, commit=True)
     return render_template("admin/results.html", election=election, rows=rows,
-                           total=sum(count for _, count in rows))
+                           total=sum(count for _, count in rows), result=result,
+                           counting_error=counting_error,
+                           candidate_names={candidate.id: candidate.name for candidate in election.candidates})
 
 
 AUDIT_PAGE_SIZE = 100
@@ -202,3 +248,33 @@ def audit_log():
                  commit=True)
     rows = [(entry, json.loads(entry.details)) for entry in entries]
     return render_template("admin/audit.html", result=result, rows=rows, page_size=AUDIT_PAGE_SIZE)
+
+
+@bp.get("/approvals")
+@role_required("admin")
+def approval_list():
+    pending = db.session.scalars(db.select(ApprovalRequest).where(ApprovalRequest.state == "pending")
+                                 .order_by(ApprovalRequest.id)).all()
+    decided = db.session.scalars(db.select(ApprovalRequest).where(ApprovalRequest.state != "pending")
+                                 .order_by(ApprovalRequest.id.desc()).limit(20)).all()
+    return render_template("admin/approvals.html", pending=pending, decided=decided)
+
+
+@bp.post("/approvals/<int:request_id>/<action>")
+@role_required("admin")
+def decide_approval(request_id, action):
+    approval = db.get_or_404(ApprovalRequest, request_id)
+    actions = {"approve": approvals.approve, "reject": approvals.reject, "cancel": approvals.cancel}
+    if action not in actions:
+        abort(404)
+    try:
+        actions[action](approval, g.user)
+    except approvals.ApprovalError as error:
+        db.session.rollback()
+        flash(str(error), "danger")
+    else:
+        messages = {"approve": f"Election status changed to {approval.to_status}.",
+                    "reject": "Request rejected. The election was not changed.",
+                    "cancel": "Request cancelled."}
+        flash(messages[action], "success")
+    return redirect(url_for("admin.approval_list"))

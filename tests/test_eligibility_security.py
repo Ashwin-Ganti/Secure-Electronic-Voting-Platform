@@ -17,7 +17,7 @@ from evp.voter import routes as voter_routes
 def _assert_denied_without_ballot(app, response, status=403):
     assert response.status_code == status
     assert b"Ballot access unavailable" in response.data
-    assert b'name="candidate_id"' not in response.data
+    assert b'name="rank_1"' not in response.data
     assert b"Alex Example" not in response.data
     assert b"Vote recorded" not in response.data
     with app.app_context():
@@ -36,7 +36,7 @@ def test_client_eligibility_claims_cannot_grant_ballot_access(app, client, login
         "is_eligible": "true", "eligible": "true",
         "elector_reference": "DEMO-ELECTOR-001", "user_id": str(eligible_user_id),
     }
-    data = {"candidate_id": "1"}
+    data = {"rank_1": "1", "rank_2": "2", "rank_3": "3"}
     query = {}
     if channel == "query":
         query = claims
@@ -76,7 +76,7 @@ def test_invalid_registry_state_blocks_direct_ballot_requests(app, client, login
             else:
                 elector.enrolled = False
         db.session.commit()
-    response = client.open("/voter/elections/1", method=method, data={"candidate_id": "1"})
+    response = client.open("/voter/elections/1", method=method, data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     _assert_denied_without_ballot(app, response)
     expected = b"could not be found" if condition == "missing_record" else b"inactive or not enrolled"
     assert expected in response.data
@@ -102,7 +102,7 @@ def test_other_election_requires_its_own_authoritative_grant(app, client, login,
     assert client.get("/voter/elections/1").status_code == 200
     response = client.open(
         f"/voter/elections/{other_id}", method=method,
-        data={"candidate_id": str(option_id), "election_id": "1", "is_eligible": "true"},
+        data={f"rank_{option_id}": "1", "election_id": "1", "is_eligible": "true"},
     )
     _assert_denied_without_ballot(app, response)
     assert b"Other synthetic option" not in response.data
@@ -121,7 +121,7 @@ def test_voter_can_be_ineligible_for_sample_but_eligible_for_another_election(ap
     login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     _assert_denied_without_ballot(app, client.get("/voter/elections/1"))
     assert client.get(f"/voter/elections/{other_id}").status_code == 200
-    response = client.post(f"/voter/elections/{other_id}", data={"candidate_id": str(option_id)}, follow_redirects=True)
+    response = client.post(f"/voter/elections/{other_id}", data={f"rank_{option_id}": "1"}, follow_redirects=True)
     assert b"Vote recorded" in response.data
     with app.app_context():
         [vote] = db.session.scalars(db.select(Vote)).all()
@@ -144,7 +144,7 @@ def test_registration_cannot_self_assign_registry_authority(app, client, login, 
     assert b"Voter dashboard" in login("Amelia Patel", "test-only-password").data
     for method in ("GET", "POST"):
         _assert_denied_without_ballot(app, client.open(
-            "/voter/elections/1", method=method, data={"candidate_id": "1"}
+            "/voter/elections/1", method=method, data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}
         ))
 
 
@@ -156,7 +156,7 @@ def test_invalid_credentials_cannot_reach_eligibility_protected_ballot(app, clie
     with client.session_transaction() as session:
         assert "user_id" not in session
     for method in ("GET", "POST"):
-        response = client.open("/voter/elections/1", method=method, data={"candidate_id": "1"})
+        response = client.open("/voter/elections/1", method=method, data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
         assert response.status_code == 302
         assert response.headers["Location"] == "/login"
     with app.app_context():
@@ -172,7 +172,7 @@ def test_registry_outage_denies_ballot_instead_of_reusing_previous_grant(app, cl
     with app.app_context():
         with db.engines["registry"].begin() as connection:
             connection.exec_driver_sql(f"DROP TABLE {missing_table}")
-    response = client.open("/voter/elections/1", method=method, data={"candidate_id": "1"})
+    response = client.open("/voter/elections/1", method=method, data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     _assert_denied_without_ballot(app, response, status=503)
     assert b"Eligibility could not be verified" in response.data
 
@@ -194,7 +194,7 @@ def test_submission_rechecks_authority_after_route_check(app, client, login, mon
         return decision
 
     monkeypatch.setattr(voter_routes, "check_eligibility", check_then_revoke)
-    response = client.post("/voter/elections/1", data={"candidate_id": "1"})
+    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     _assert_denied_without_ballot(app, response)
     assert b"not eligible for this election" in response.data
 
@@ -207,7 +207,7 @@ def test_removed_account_mapping_is_rechecked_on_submission(app, client, login):
         user = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
         db.session.delete(user.registry_link)
         db.session.commit()
-    response = client.post("/voter/elections/1", data={"candidate_id": "1"})
+    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     _assert_denied_without_ballot(app, response)
     assert b"no linked elector record" in response.data
 
@@ -217,14 +217,14 @@ def test_authoritative_grant_is_used_instead_of_conflicting_client_claim(app, cl
     """SEC-01 AC1, AC5 — Server authority also wins when the client claims ineligibility."""
     login()
     response = client.open("/voter/elections/1", method=method, data={
-        "candidate_id": "1", "is_eligible": "false", "eligible": "false",
+        "rank_1": "1", "rank_2": "2", "rank_3": "3", "is_eligible": "false", "eligible": "false",
         "elector_reference": "DEMO-ELECTOR-002",
     }, follow_redirects=True)
     assert response.status_code == 200
     if method == "POST":
         assert b"Vote recorded" in response.data
     else:
-        assert b'name="candidate_id"' in response.data
+        assert b'name="rank_1"' in response.data
     with app.app_context():
         user = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
         assert user.registry_link.elector_reference == "DEMO-ELECTOR-001"

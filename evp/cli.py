@@ -102,7 +102,7 @@ def seed_demo_data():
     ))
     if election is None:
         election = Election(title=DEMO_ELECTION_TITLE,
-                            description="Choose one fictional student representative.",
+                            description="Rank all fictional student representative candidates from first to last preference.",
                             status="open", creator=admin)
         db.session.add(election)
         for order, name in enumerate(("Alex Example", "Blair Example", "Casey Example"), 1):
@@ -188,3 +188,27 @@ def register_commands(app):
                      details={"username": username, "source": "cli"})
         db.session.commit()
         click.echo(f"MFA removed for {username}. A new QR code will be shown at their next login.")
+
+    @app.cli.command("create-admin")
+    @click.argument("username")
+    @click.password_option(help="Password for the new administrator.")
+    def create_admin(username, password):
+        """SEC13: add another administrator (needed to approve status changes)."""
+        if not username or len(username) > 80:
+            click.echo("Username must be 1 to 80 characters.")
+            raise SystemExit(1)
+        from .services.passwords import password_errors
+        if errors := password_errors(password, username):
+            click.echo(" ".join(errors))
+            raise SystemExit(1)
+        if db.session.scalar(db.select(User).where(User.username == username)) is not None:
+            click.echo(f"A user called {username} already exists.")
+            raise SystemExit(1)
+        user = User(username=username, role="admin")
+        user.set_password(password)
+        db.session.add(user)
+        db.session.flush()
+        audit.record("user.create_admin", actor=None, target_type="user", target_id=user.id,
+                     details={"username": username, "source": "cli"})
+        db.session.commit()
+        click.echo(f"Administrator {username} created. They will set up MFA at their first login.")

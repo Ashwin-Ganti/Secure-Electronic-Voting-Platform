@@ -1,4 +1,4 @@
-"""SEC03 tests: administrators must complete MFA before using admin pages."""
+"""SEC03 tests: users must complete MFA before using the app (admins and voters)."""
 import time
 
 import pyotp
@@ -9,6 +9,7 @@ from evp.extensions import db
 from evp.models import AuditLog, MfaCredential, User
 
 ADMIN = {"username": "demo-admin", "password": "TEST-ONLY-long-admin-pass"}
+VOTER = {"username": "demo-voter1", "password": "TEST-ONLY-long-voter1-pass"}
 
 
 def _password_step(client, account=ADMIN):
@@ -162,9 +163,47 @@ def test_mfa_applies_to_every_admin_account(app, client, login):
     assert b"Admin dashboard" in login("second-admin", "second-admin-pass").data
 
 
-def test_voters_do_not_need_mfa(client):
-    response = client.post("/login", data={"username": "demo-voter1", "password": "TEST-ONLY-long-voter1-pass"})
+def test_voter_password_alone_does_not_log_in(client):
+    """Scope update: voters also need a second factor."""
+    response = _password_step(client, VOTER)
+    assert response.headers["Location"] == "/mfa"
+    assert _logged_in_user_id(client) is None
+    assert client.get("/voter/").headers["Location"] == "/login"
+    assert client.post("/voter/elections/1", data={"candidate_id": "1"}).headers["Location"] == "/login"
+
+
+def test_voter_sets_up_mfa_and_reaches_dashboard(app, client):
+    secret, response = _enrol(app, client, VOTER)
     assert response.headers["Location"] == "/voter/"
+    assert _credential(app, "demo-voter1").confirmed
+    _password_step(client, VOTER)
+    response = client.post("/mfa", data={"code": pyotp.TOTP(secret).at(time.time() + 30)}, follow_redirects=True)
+    assert b"Voter dashboard" in response.data
+
+
+def test_voter_wrong_code_is_rejected(app, client):
+    secret, _ = _enrol(app, client, VOTER)
+    _password_step(client, VOTER)
+    response = client.post("/mfa", data={"code": _wrong(pyotp.TOTP(secret).now())}, follow_redirects=True)
+    assert b"Incorrect or expired code" in response.data
+    assert _logged_in_user_id(client) is None
+
+
+def test_voter_session_without_mfa_flag_is_rejected(app, client):
+    with app.app_context():
+        voter_id = db.session.scalar(db.select(User.id).where(User.username == "demo-voter1"))
+    with client.session_transaction() as session:
+        session["user_id"] = voter_id
+    assert client.get("/voter/").headers["Location"] == "/login"
+
+
+def test_newly_registered_voter_must_set_up_mfa(client, submit_registration):
+    submit_registration(data={"username": "Amelia Patel", "password": "TEST-ONLY-new-voter-pass",
+                                   "confirm_password": "TEST-ONLY-new-voter-pass"})
+    response = client.post("/login", data={"username": "Amelia Patel", "password": "TEST-ONLY-new-voter-pass"},
+                           follow_redirects=True)
+    assert response.request.path == "/mfa/setup"
+    assert b"<svg" in response.data
 
 
 def test_mfa_events_are_audited_without_secrets(app, client):

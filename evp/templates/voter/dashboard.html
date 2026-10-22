@@ -12,4 +12,14 @@
 </div></div></div>
 {% else %}<p>No elections are currently open.</p>{% endfor %}
 </div>
+
+<h2 class="h4 mb-3 mt-5">Completed elections</h2>
+<div class="row g-3">
+{% for election in released_elections %}
+<div class="col-md-6"><div class="card h-100"><div class="card-body">
+<h3 class="h5">{{ election.title }}</h3><p>{{ election.description }}</p>
+<a class="btn btn-outline-success" href="{{ url_for('voter.results', election_id=election.id) }}">View Official Results</a>
+</div></div></div>
+{% else %}<p>No completed election results are available at this time.</p>{% endfor %}
+</div>
 {% endblock %}
