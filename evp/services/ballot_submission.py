@@ -2,8 +2,11 @@
 import hashlib
 import hmac
 import json
+import sqlite3
 import time
 from dataclasses import dataclass
+
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 
 from ..extensions import db
 from ..models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference
@@ -23,6 +26,37 @@ class BallotConflict(ValueError):
     pass
 
 
+class AlreadyVoted(BallotConflict):
+    """SEC-02: permanent participation has already been recorded."""
+
+    def __init__(self):
+        super().__init__('You have already voted in this election.')
+
+
+class BallotBusy(SQLAlchemyError):
+    """SEC-02: SQLite could not obtain a lock; nothing was accepted."""
+
+    def __init__(self):
+        super().__init__('Voting is temporarily busy. Please try again later.')
+
+
+def _sqlite_busy(error):
+    # Include extended codes (e.g. SQLITE_BUSY_SNAPSHOT). Do not retry a stale
+    # transaction or translate unrelated operational errors into lock failures.
+    return (isinstance(error.orig, sqlite3.OperationalError)
+            and getattr(error.orig, 'sqlite_errorcode', 0) & 0xff
+            in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
+
+
+def _duplicate_vote_constraint(error):
+    # SQLite exposes the unique columns in its diagnostic, not the index name.
+    # Match only the permanent participation constraint; other integrity errors
+    # must remain failures rather than being misreported as an accepted vote.
+    return (isinstance(error.orig, sqlite3.IntegrityError)
+            and getattr(error.orig, 'sqlite_errorcode', None) == sqlite3.SQLITE_CONSTRAINT_UNIQUE
+            and str(error.orig) == 'UNIQUE constraint failed: vote.user_id, vote.election_id')
+
+
 class ElectionIntegrityConflict(BallotConflict):
     def __init__(self):
         super().__init__('Voting is unavailable because election ballot verification failed. Contact the administrator.')
@@ -33,8 +67,11 @@ def _digest(value):
 
 
 def _lock_and_check(user_id, election_id):
-    # SQLite write lock before eligibility reads serializes acceptance, review
-    # supersession and admin writes. Refresh identity-map objects after locking.
+    # SEC-02 — Acquire SQLite's database write lock before authoritative reads.
+    # Hold it until commit/rollback, serializing acceptance across connections
+    # and processes, including review supersession and application admin writes.
+    # SQLite waits up to the connection's busy timeout; exhaustion fails safely.
+    # The Vote unique index is the final guard even outside this service.
     db.session.execute(db.update(Election).where(Election.id == election_id)
                        .values(status=Election.status).execution_options(synchronize_session=False))
     user = db.session.get(User, user_id, populate_existing=True)
@@ -49,7 +86,7 @@ def _lock_and_check(user_id, election_id):
     if not decision.allowed:
         raise EligibilityDenied(decision)
     if existing_vote(user_id, election_id) is not None:
-        raise BallotConflict('You have already voted in this election.')
+        raise AlreadyVoted()
     if has_legacy_votes(election_id):
         raise BallotConflict(LEGACY_MESSAGE)
     unsigned = db.session.scalar(db.select(Vote.id).outerjoin(
@@ -109,13 +146,24 @@ def prepare_ballot(user_id, election_id, candidate_ids, session_binding):
         prepared = PreparedReview(verified.ranking, tuple(names[candidate] for candidate in verified.ranking))
         db.session.commit()
         return envelope, prepared
+    except OperationalError as error:
+        db.session.rollback()
+        if _sqlite_busy(error):
+            raise BallotBusy() from error
+        raise
     except Exception:
         db.session.rollback()
         raise
 
 
 def accept_ballot(user_id, election_id, payload, tag, session_binding):
-    """Verify independently, consume current review and save all accepted rows together."""
+    """SEC-02: consume the single-use review and commit all accepted rows together.
+
+    The caller supplies authenticated IDs and an SEC08 envelope. Recheck SEC-01,
+    election state, candidates and permanent participation under the write lock.
+    Return success only after commit. Every failure rolls back the claim, ballot,
+    preferences and evidence; a busy failure may be retried as a fresh request.
+    """
     try:
         _, _, candidates = _lock_and_check(user_id, election_id)
         now = int(time.time())
@@ -154,6 +202,16 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
             version=metadata['version'], key_id=metadata['key_id'], **evidence))
         db.session.commit()
         return vote
+    except IntegrityError as error:
+        db.session.rollback()
+        if _duplicate_vote_constraint(error):
+            raise AlreadyVoted() from error
+        raise
+    except OperationalError as error:
+        db.session.rollback()
+        if _sqlite_busy(error):
+            raise BallotBusy() from error
+        raise
     except Exception:
         db.session.rollback()
         raise
