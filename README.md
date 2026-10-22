@@ -34,8 +34,8 @@ transit, while storage uses a separate minimal v3 authenticated format.
 
 **Existing databases require an explicit SEC07 storage upgrade.** Normal
 `init-db` and `seed-demo` stop on legacy ballot schemas without modifying or
-re-signing votes. The preservation migration is the next checkpoint; use a
-fresh isolated database for this version's manual tests. A reset is appropriate
+re-signing votes. The explicit `migrate-sec07` command now checks and converts
+signed SEC08 v2 ballots; see the offline procedure below. A reset is appropriate
 only for explicitly disposable demo data and deletes both managed stores. No
 reset or migration has been performed on your existing data.
 
@@ -48,6 +48,67 @@ flow. These controls do not erase old cookies, backups, history or transaction
 observations. This is metadata minimisation, not complete ballot secrecy.
 See the [SEC07 plan](docs/SEC07-implementation-plan.md) and
 [security report](docs/security/SEC07-security-report.md).
+
+## SEC07 offline ballot storage upgrade
+
+The command supports the known SEC08 v2 schema with complete signed preferential
+ballots. It rejects unsigned/single-choice records, v1 evidence, changed candidate
+metadata, missing/invalid tags, unknown keys, inconsistent participation and
+unsupported custom ballot dependencies. It never invents rankings or certifies
+unverified legacy data. New/current schemas are a no-op, not an implicit data check.
+
+1. Stop all application processes and other writers. Back up **both** managed
+   SQLite stores consistently. Keep existing SEC08 verification keys and audit
+   key configuration available; do not print or commit them. Disable SQL echo
+   and SQL statement logging. The command holds an application DB write lock,
+   but operators must keep the application offline through verification/restart.
+2. Check compatibility and verify source evidence without changing rows:
+
+   ```bash
+   python -m flask --app evp migrate-sec07
+   ```
+
+3. Explicitly apply the upgrade after a successful check:
+
+   ```bash
+   python -m flask --app evp migrate-sec07 --apply
+   ```
+
+4. Validate the new store before restarting the application:
+
+   ```bash
+   python -m flask --app evp init-db
+   python -m flask --app evp verify-ballots
+   python -m flask --app evp audit-verify
+   ```
+
+Apply re-verifies every source ballot under the lock, reconstructs participation
+only from verified voter/election pairs, rebuilds four minimal WITHOUT ROWID
+tables, generates independent ballot IDs and signs v3 evidence with the active
+key. Retired verification keys may validate the old evidence. The command verifies
+the new stored rows and compares complete per-election ranking multisets before
+committing. Preferences, election release/status, saved tie draws, existing audit
+entries and registry data are preserved. A generic migration audit event is
+committed atomically, without identity, ballot IDs, payloads or an ID mapping.
+
+All pending and historical consumed review rows are cleared on successful apply;
+unsubmitted voters must prepare a fresh review. Already accepted participation
+still blocks repeat voting. Verification-only checks retain review state. Any
+verification, write, audit or commit failure rolls back schema and data together.
+Running apply again on a current schema makes no changes; use `verify-ballots`
+to check current data. A failed migration must be investigated rather than
+bypassed or repaired by re-signing unverified data.
+
+For the development Docker service, rebuild the image while the app is stopped
+and run the check using `docker compose run --rm web python -m flask --app evp
+migrate-sec07`; add `--apply` only when ready. Run the validation subcommands in
+the same container configuration before normal startup. No migration runs
+automatically in Docker or ordinary initialization.
+
+Backups, old copies, transaction journals and distinctive rankings can retain
+identity correlations. Logical conversion is not physical erasure or complete
+ballot secrecy. No existing database has been migrated or reset by the agent;
+the maintainer chooses when to run the offline command.
 
 ## Technology stack
 
@@ -373,7 +434,7 @@ SEC07 replaces the historical SEC02 Vote index with a composite participation
 primary key. Initialization now checks schema compatibility before creating or
 seeding tables. Legacy identity-bearing ballot schemas stop initialization for
 an explicit upgrade; they are never silently anonymized or re-signed. The
-preservation migration is pending. Keep both stores backed up and stop writers
+explicit offline migration supports signed SEC08 v2 records. Keep both stores backed up and stop writers
 before any future upgrade. Historical SEC02 guidance is in
 [SEC-02 design](SEC02_DESIGN.md); SEC07's current schema boundary supersedes its
 Vote-index upgrade instructions.
@@ -607,7 +668,7 @@ status, with results labelled provisional until closed.
 See [the full preferential SDLC record](docs/full-preferential-sdlc.md) for
 requirements, design, tests, rollout and maintenance. For an existing local database,
 stop application writers and back up both stores. SEC07 initialization rejects
-legacy ballot schemas until an explicit verified upgrade is available. Existing
+legacy ballot schemas until the explicit verified upgrade is applied. Existing
 single-choice rankings cannot be inferred. A new schema can be initialized in a
 fresh isolated database; only disposable demo stores should be reset.
 
@@ -1457,7 +1518,7 @@ This modifies demo data permanently. Reset the demo database afterwards
 
 - Authentication is deliberately basic and uses local demo accounts.
 - SEC07 removes identity from new-schema ballots; server observation, backups and
-  transaction timing can still correlate voter activity. Legacy upgrades remain pending.
+  transaction timing can still correlate voter activity. Legacy stores require the explicit offline upgrade.
 - SEC-01 uses a synthetic registry; other unselected security controls remain deferred.
 - The application is for local development/demonstration only.
 - It must not be treated as a production voting system.
@@ -1472,7 +1533,7 @@ This modifies demo data permanently. Reset the demo database afterwards
   forms; other baseline state-changing forms still need broader CSRF coverage.
 - Election status and candidate management are deliberately permissive.
 - SEC07 initialization rejects legacy ballot schemas; an explicit preservation
-  migration remains pending. There is no general-purpose migration framework.
+  migration supports signed v2 ballots only. There is no general-purpose migration framework.
 
 Intentionally deferred controls include password recovery,
 lockout, rate limiting, session controls beyond the SEC-05 inactivity lifecycle

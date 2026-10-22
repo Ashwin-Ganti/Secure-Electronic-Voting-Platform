@@ -12,7 +12,7 @@ def ensure_ballot_schema():
     """Guard the new schema before initialization, preserving the CLI integration.
 
     Fresh databases get participation uniqueness from create_all. Legacy ballots
-    require the explicit preservation upgrade in the next SEC07 checkpoint.
+    require the explicit offline migrate-sec07 command, never an automatic rewrite.
     """
     if db.engine.dialect.name != 'sqlite':
         raise ParticipationUpgradeConflict('SEC07 schema checks support SQLite only.')
@@ -35,7 +35,8 @@ def ensure_ballot_schema():
                 raise ParticipationUpgradeConflict(
                     'SEC07 legacy or incompatible ballot schema detected. Stop writers and '
                     'back up both databases. An explicit verified storage upgrade is required; '
-                    'no ballots were changed. Use a reset only for disposable demo data.')
+                    'run migrate-sec07 to check compatibility. No ballots were changed. '
+                    'Use a reset only for disposable demo data.')
             if schema.has_table(table):
                 columns = {column['name']: column for column in schema.get_columns(table)}
                 definition = connection.exec_driver_sql(

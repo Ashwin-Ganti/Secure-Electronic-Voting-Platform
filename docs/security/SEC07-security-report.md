@@ -4,7 +4,7 @@ Project: Electronic Voting Platform · Assignment 3 · Group 24.
 Assessment date: 22 October 2026.
 Scope: minimal accepted-ballot storage, participation, SEC08 integration and
 transient review/browser-binding cleanup.
-Status: implemented for the new schema; existing-data preservation upgrade pending.
+Status: minimal new-schema storage and explicit signed-v2 preservation upgrade implemented.
 
 Related design: [SEC07 implementation plan](../SEC07-implementation-plan.md).
 This is a source review and automated regression report for a coursework
@@ -17,7 +17,7 @@ correlate a ballot with an individual voter.
 
 | Criterion | New-schema behavior | Legacy-data qualification |
 | --- | --- | --- |
-| AC1: No voter identity in ballot | Vote and integrity evidence have no voter ID, user relationship or voter field inside authenticated JSON. Participation has no ballot reference. | Old SQLite tables are not silently rewritten; explicit preservation migration remains pending. |
+| AC1: No voter identity in ballot | Vote and integrity evidence have no voter ID, user relationship or voter field inside authenticated JSON. Participation has no ballot reference. | Old SQLite tables are not silently rewritten; conversion requires the explicit verified migration command. |
 | AC2: No unnecessary IP/session/device identifiers | Accepted rows/evidence exclude IP, device, session binding, review nonce and payload digest. Completed reviews delete atomically. | Old copies and historical consumed reviews remain identifying until explicitly handled. |
 | AC3: Only processing fields | Strict schema/payload allowlists retain election, complete ranking, first choice, random ballot identifier and necessary integrity evidence. | Initialization stops on the old schema; Python model changes alone do not remove old columns. |
 | AC4: Tallying preserved | The existing verification gate reconstructs minimal semantic data before preferential counts/publication. | Verify migration tally equivalence before adopting existing data; no legacy raw-count fallback. |
@@ -87,11 +87,11 @@ blocks results and preserves the existing privacy-safe audit response.
 
 | Finding | Treatment / remaining limit |
 | --- | --- |
-| SEC07-F01: Direct voter identity in ballots/evidence | Removed from new-schema rows, relationships and storage JSON. Legacy migration pending. |
+| SEC07-F01: Direct voter identity in ballots/evidence | Removed from new-schema rows, relationships and storage JSON. Supported v2 legacy rows require explicit verified conversion. |
 | SEC07-F02: Review nonce/session join | Accepted evidence no longer stores review nonce/digest; completed reviews delete atomically. Historical copies remain outside this new-schema guarantee. |
 | SEC07-F03: Timestamp and sequential ordering | No accepted-ballot timestamps or sequential IDs; random IDs and WITHOUT ROWID avoid those persisted joins. Transaction observation remains possible. |
 | SEC07-F04: Split acceptance causes duplicates or partial state | Participation uniqueness, writer lock and one acceptance transaction remain; collision and failure tests require rollback/retry. |
-| SEC07-F05: Old schema/evidence remains identifying | Initialization rejects legacy schemas before creating/seeding unrelated data. No automatic conversion, deletion or re-signing. Explicit preservation upgrade is pending. |
+| SEC07-F05: Old schema/evidence remains identifying | Initialization rejects legacy schemas before creating/seeding unrelated data. No automatic conversion, deletion or re-signing. The explicit offline upgrade verifies v2 sources before conversion. |
 | SEC07-F06: Browser/log disclosure | Review binding removed on success; no-store on voter responses. Application-owned source has no local/session storage, console logging or remember-me flow. Existing audit safeguards remain. |
 
 | STRIDE category | Relevant treatment |
@@ -168,13 +168,67 @@ tests are not passing evidence; opt-in Docker workflows were not enabled.
 
 ## Initialization and migration readiness
 
+### Explicit offline conversion
+
+`migrate-sec07` is verification-only by default; `--apply` explicitly enables
+conversion. Neither startup nor `init-db` calls it. Both modes take the SQLite
+write lock before reading authoritative source rows. Operators must still stop
+all application writers, back up both stores and disable SQL statement logging.
+The command rejects SQL echo/engine INFO logging before reading sensitive rows.
+
+Supported input is the known identity-bearing SEC08 v2 schema with complete
+rankings. Verification independently reconstructs its original canonical payload
+and checks the original `evp-sec08:storage:v2` MAC using the configured active or
+retired verification key. It also checks source/evidence membership, candidate
+meaning, rank completeness, nonces, identity/election pairs, participation
+consistency, foreign keys and the audit chain. It does not re-evaluate present
+eligibility to invalidate previously accepted ballots. Unsigned/v1/malformed
+sources, unknown keys and unsupported custom schema dependencies are rejected.
+
+All source ballots must verify before tables are rebuilt. Apply constructs
+minimal tables and random independent IDs, reconstructs participation only from
+verified source pairs, clears all review rows, and signs v3 evidence with the
+active key. It flushes the generic migration audit event, independently verifies
+new rows, compares complete per-election ranking multisets and checks foreign
+keys before commit. Audit event details contain only format versions and CLI
+source, with no actor, IP, ballot IDs or payload. No reverse ID mapping is stored.
+
+V3 evidence attests to the verified conversion, not a new voter confirmation.
+Original identity-bearing v2 payloads/tags are removed from active ballot storage;
+old backups may retain them and can still reveal correlations. The migration does
+not establish physical erasure or independent historical provenance after loss
+of the original keys/copies. Existing status/release decisions, saved draws,
+historical audit entries and registry data are preserved.
+
+Verification-only checks roll back without changing source or review state.
+Any conversion/signing/verification/audit/commit failure rolls back original
+schema and rows together. Repeated apply on a current schema is a no-op, not a
+claim that current data were verified; use `verify-ballots` for that check.
+
+Thirty-two tests in `test_sec07_migration.py` cover read-only preview, apply,
+idempotence, corrupt/unsigned sources, missing/retired keys, duplicate JSON keys,
+missing historical participation, empty stores, dependency rejection, actual
+saved-draw tie resolution, post-upgrade voter confirmation/duplicate denial and
+rollback after signing, post-verification, audit and commit errors. Test fixtures
+enable SQLite foreign keys and assert that both source schema and rows survive
+failed conversion; successful conversion preserves registry bytes and prior
+audit entries. These fixtures are independently signed with test-only v2 keys.
+
+The final focused run passed **75 tests** (32 migration cases plus storage,
+schema, acceptance and review regressions), with the existing SQLAlchemy warning.
+The full-suite run passed **1,050 tests, with 21 skipped and one existing warning**,
+in 243.48 seconds. Its collection preceded the last custom-trigger test; the
+subsequent 75-case focused run includes that test and the final audit-flush ordering.
+Opt-in Docker workflows were not enabled; skipped cases are not passing evidence.
+
 Fresh isolated databases can be initialized and seeded normally. Repeated normal
 initialization must preserve new-schema data and evidence. On existing legacy
 schemas, `init-db` and `seed-demo` stop with a specific upgrade message; they do
 not silently drop the old index or voter fields, backfill identity from anonymous
 ballots or authenticate old ballots with the current key.
 
-The preservation migration is the next checkpoint. Do not deploy this schema on
-an existing ballot store until its deliberate upgrade is ready. A full reset is
+The `migrate-sec07` command provides the deliberate upgrade for signed SEC08 v2
+stores. Do not restart the application on an old store until conversion and
+post-upgrade validation have completed. A full reset is
 an alternative only for explicitly disposable demo data and deletes both managed
 stores. No reset, migration or live-data inspection was performed for this work.

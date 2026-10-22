@@ -162,6 +162,30 @@ def register_commands(app):
         _prepare_database()
         click.echo("Database initialized.")
 
+    @app.cli.command('migrate-sec07')
+    @click.option('--apply', is_flag=True,
+                  help='Convert verified legacy v2 ballots; default only checks. Stop writers and back up both stores first.')
+    def migrate_sec07(apply):
+        """Explicit offline ballot minimisation; never part of normal startup."""
+        from .services.ballot_migration import BallotMigrationError, migrate_ballot_storage
+        from .services.ballot_integrity import BallotIntegrityConfigurationError
+        try:
+            result = migrate_ballot_storage(apply=apply)
+        except BallotMigrationError as error:
+            raise click.ClickException(str(error)) from None
+        except BallotIntegrityConfigurationError:
+            raise click.ClickException('SEC08 key configuration is unavailable; nothing was migrated.') from None
+        except (SQLAlchemyError, audit.AuditLogError, ValueError, TypeError, KeyError, UnicodeError):
+            raise click.ClickException('SEC07 verification or conversion failed; all changes rolled back.') from None
+        if result.state == 'already-current':
+            click.echo('SEC07 schema is already current; no conversion performed. Use verify-ballots to check data.')
+        elif result.state == 'checked':
+            click.echo(f'Verified {result.ballots} legacy ballots across {result.elections} elections. '
+                       'No changes made. After backups and stopping writers, use --apply to convert.')
+        else:
+            click.echo(f'Migrated and verified {result.ballots} ballots across {result.elections} elections. '
+                       'Participation preserved; pending reviews cleared. Run init-db and verify-ballots before restarting.')
+
     @app.cli.command("seed-demo")
     def seed_demo():
         """Add demo records without resetting existing accounts/elections/votes."""
