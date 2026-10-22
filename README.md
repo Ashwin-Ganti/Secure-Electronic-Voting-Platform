@@ -686,3 +686,22 @@ encrypted ballots or storage, vote signatures, cryptographic integrity,
 tamper-evident records, anti-replay mechanisms, secure token architecture, and
 other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,
 including template escaping; they have not been deliberately disabled.
+
+
+## SEC17: Controlled Result Release
+
+### Summary of Implementation
+Enforces strict server-side access control preventing premature exposure of election tallies. Election results remain confidential and inaccessible across all public/voter-facing endpoints while the election is in `draft` or `open` status, or in `closed` status prior to explicit authorized publication.
+
+### Key Changes
+- **Data Model (`evp/models.py`):** Added `results_released` (Boolean), `results_released_at` (DateTime), and `results_released_by` (ForeignKey to User) to track publication state independently of the election lifecycle.
+- **Service Layer (`evp/services/voting.py`):** Implemented `are_results_public()` and `release_election_results()` enforcing role checks, election state preconditions, and idempotent release behavior.
+- **Admin Workflow (`evp/admin/routes.py`, admin templates):**
+  - Added `POST /admin/elections/<id>/release` route protected by `@role_required("admin")` and integrated with `SEC12` audit logging.
+  - Added dedicated **Publish Results** actions on both the election management dashboard and the internal tally inspection page.
+  - Reopening a closed election automatically revokes previous public release flags to prevent state inconsistency.
+- **Voter Gatekeeper (`evp/voter/routes.py`, voter templates):**
+  - Enforced route-level redirect and warning if unreleased results are directly requested (`GET /voter/elections/<id>/results`).
+  - Added a "Completed elections" section to `voter/dashboard.html` that exposes results only once published.
+- **Automated Verification (`tests/test_results_release.py`):**
+  - Unit tests covering AC1 (blocking unreleased view), AC3 (authorized admin publication), and AC4 (unauthorized voter rejection).

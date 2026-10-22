@@ -6,7 +6,12 @@ from ..auth.routes import role_required
 from ..extensions import db
 from ..models import AuditLog, Candidate, Election, Vote
 from ..services import audit
-from ..services.voting import LEGACY_MESSAGE, election_result, has_legacy_votes
+from ..services.voting import (
+    LEGACY_MESSAGE,
+    election_result,
+    has_legacy_votes,
+    release_election_results,
+)
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 
@@ -85,10 +90,34 @@ def change_status(election_id):
         flash("Add at least one candidate before opening the election.", "danger")
     else:
         election.status = status
+        # SEC17: If an election is reopened or moved to draft, revoke previous result release state
+        if status != "closed" and election.results_released:
+            election.results_released = False
+            election.results_released_at = None
+            election.results_released_by = None
         audit.record("election.status_change", target_type="election", target_id=election.id,
                      details={"from": old_status, "to": status})
         db.session.commit()
         flash(f"Election status changed to {status}.", "success")
+    return redirect(url_for("admin.manage_election", election_id=election.id))
+
+
+# SEC17: Admin route to explicitly release closed election results
+@bp.post("/elections/<int:election_id>/release")
+@role_required("admin")
+def release_results(election_id):
+    election = db.get_or_404(Election, election_id)
+    try:
+        release_election_results(g.user, election)
+    except (ValueError, PermissionError) as error:
+        audit.record("election.release_results", "failure", target_type="election", target_id=election.id,
+                     details={"reason": str(error)}, commit=True)
+        flash(str(error), "danger")
+    else:
+        audit.record("election.release_results", "success", target_type="election", target_id=election.id,
+                     details={"released_by": g.user.username}, commit=True)
+        db.session.commit()
+        flash("Election results have been successfully released to the public.", "success")
     return redirect(url_for("admin.manage_election", election_id=election.id))
 
 
