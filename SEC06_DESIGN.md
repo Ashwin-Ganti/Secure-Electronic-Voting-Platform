@@ -5,7 +5,7 @@ must be separated from stored choices so a stored ballot does not directly
 identify its voter. Selected Part Two solution: separate identity/participation
 from ballot content using a single-use voting authorization.
 
-## Scope through checkpoint 3 and deployment state
+## Scope through checkpoint 4 and deployment state
 
 Checkpoint 1 added target models and a read-only migration preflight. Checkpoint
 2 added authenticated identity-separated persistence and stored verification.
@@ -46,8 +46,9 @@ new HTTP submission fails closed. A partial target schema also fails closed.
 
 Normal `create_all()` can add empty target tables; it does not transform old
 records. There is no automatic SEC-06 migration at startup, seeding or init-db.
-This transitional checkout is not ready for deployment over elections containing
-historical votes until the reviewed migration in later checkpoints is ready.
+Checkpoint 4 adds the explicit offline migration service and tests it only on
+isolated fixtures/copies. Final operational instructions and verification remain
+in checkpoint 5. No approval has been requested for a real persistent cutover.
 
 ## Inspected baseline
 
@@ -211,11 +212,38 @@ SEC08 evidence by blindly resigning it. A reviewed legacy compatibility policy
 is still required before cutover of such databases; existing foundation failures
 for unsigned/incomplete preferential history must not become a raw-count fallback.
 
-## Reviewed migration procedure to implement and test later
+## Explicit migration service and reviewed procedure
 
-There is deliberately no executable migration command in checkpoint 1.
+`migrate_verified_legacy_ballots(engine)` now implements the cutover. The engine
+argument is mandatory; the service is never called by startup, seeding, routes
+or normal init-db. Only disposable test stores/copies have been migrated. There
+is no CLI migration command at checkpoint 4.
 
-1. Develop the migration on generated historical fixtures and temporary SQLite
+The service acquires `BEGIN IMMEDIATE` before preflight, verifies signed source
+rankings under the original SEC08 keys and rejects unsigned/incomplete history.
+It creates missing target tables transactionally, validates existing target
+columns, PKs, FKs, uniqueness and check constraints, and requires empty targets.
+Identity pairs are written independently; content stripped of source/voter IDs
+is shuffled before independent random ballot allocation. No translation table,
+old ID, nonce, timestamp or identity-bearing payload is copied into ballots.
+
+Before retirement, it verifies each new proof against actual rows and compares
+exact participation pairs, ballot counts and full ranking multisets. It compares
+preferential counts using existing saved tie draws without generating new draws.
+Old Vote/Preference/Integrity rows and all outstanding reviews are deleted inside
+the same transaction. Empty legacy schema shells remain for framework/schema
+compatibility, with insert/update rejection triggers. A singleton
+`BallotStorageVersion(id=1, version=1)` records global cutover without identity,
+ballot or time references. The service also blocks legacy callers in empty/new
+elections after cutover. Results reject unsupported versions or reintroduced
+legacy content. SQLite FK/integrity checks precede the single commit.
+
+Any pre-commit failure rolls back live records, created tables, triggers and the
+marker. Repeat migrations are rejected. Rollback of a write transaction does
+not promise identical free pages; preflight alone has byte-preservation tests.
+There is no automatic repair or downgrade. The reviewed operational steps are:
+
+1. Rehearse the migration on generated historical fixtures and temporary SQLite
    copies. Cover empty installations, verified historical rankings, duplicate or
    inconsistent history, unsupported legacy formats, tampering and rollback.
 2. Stop writers and take a consistent SQLite snapshot using the backup API or
@@ -236,13 +264,14 @@ There is deliberately no executable migration command in checkpoint 1.
    and invalidate outstanding reviews without retaining identity-to-choice
    mappings in active tables/views/logs. Do not leave a legacy compatibility
    writer enabled alongside the new participation ledger. Enforce an explicit
-   schema/version readiness gate in the later cutover implementation.
+   schema/version readiness gate; the implemented marker and rejection triggers
+   enforce this for the supported schema.
 7. Exercise dashboard, duplicate rejection, confirmation, result verification
    and restart behavior against the migrated copy. Rehearse failure recovery.
 8. Present the tested migration and consequences for explicit maintainer approval
    before any irreversible anonymisation of actual local/Docker data. Approval
-   has **not** been requested or granted at checkpoint 1 because no executing
-   persistent migration is being proposed yet.
+   has **not** been requested or granted: no execution against a real persistent
+   store is being proposed at this checkpoint.
 
 Backups, WAL/journals, free pages and previously copied databases can retain old
 identity-linked records. A normal logical transformation does not prove secure
@@ -279,9 +308,18 @@ read separated ballots and counting does not read account/participation data.
 Existing HTTP regressions assert the new storage and attack its proof/ranking
 rows; historical-format fixtures are explicit and keep testing the old verifier.
 
+`tests/test_sec06_migration.py` covers copied verified history, exact domain and
+ranking preservation, multi-election counts, saved draws/publication, restart,
+normal initialization, fresh acceptance and concurrency after cutover, pending
+review invalidation, key rotation and rejection of unsafe source/target state.
+Failure injection covers each write/retirement/marker stage, DDL, signing and
+commit, with rollback and successful retry. The source copy remains unchanged.
+`tests/test_sec06_privacy.py` checks persisted domains, responses and logs for
+receipt/authorization bridges and rejects inconsistent cutover state.
+
 These results are not proof of executed migration or final AC1–AC12 completion.
-Migration implementation, comprehensive privacy regressions and final
-verification remain in checkpoints 4–5. The new MAC
+Final traceability, operational documentation and local/Docker verification
+remain in checkpoint 5. The new MAC
 preserves the existing stored-integrity boundary; it adds no blind credentials,
 voter receipts or broader SEC-09 protocol.
 

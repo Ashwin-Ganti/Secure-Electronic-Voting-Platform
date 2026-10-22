@@ -18,6 +18,7 @@ from .ballot_verification import (
     StoredBallotIntegrityError, load_verified_legacy_ballots,
     load_verified_identity_separated_ballots, identity_separated_schema_exists,
     has_identity_linked_ballots,
+    identity_separation_version,
 )
 from .voting import LEGACY_MESSAGE, existing_vote, has_legacy_votes
 from .eligibility import EligibilityDenied, check_eligibility
@@ -113,8 +114,11 @@ def _lock_and_check(user_id, election_id, *, identity_separated=False):
         raise EligibilityDenied(decision)
     try:
         separated_schema = identity_separated_schema_exists()
+        cutover = identity_separation_version()
     except StoredBallotIntegrityError:
         raise ElectionIntegrityConflict() from None
+    if cutover is not None and (not separated_schema or not identity_separated):
+        raise BallotConflict('This database requires identity-separated voting.')
     if identity_separated and not separated_schema:
         raise BallotConflict('Identity-separated storage requires schema initialization.')
     if (existing_vote(user_id, election_id) is not None

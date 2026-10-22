@@ -6,13 +6,26 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy import inspect
 
 from ..extensions import db
-from ..models import Ballot, BallotEvidence, BallotIntegrity, Candidate, Election, Vote
+from ..models import Ballot, BallotEvidence, BallotIntegrity, BallotStorageVersion, Candidate, Election, Vote
 from . import ballot_integrity as integrity
 
 
 class StoredBallotIntegrityError(ValueError):
     def __init__(self):
         super().__init__('Results are unavailable because ballot verification failed.')
+
+
+def identity_separation_version(connection=None):
+    """Absent/empty means pre-cutover; only the reviewed version is supported."""
+    connection = connection if connection is not None else db.session.connection()
+    if not inspect(connection).has_table(BallotStorageVersion.__tablename__):
+        return None
+    rows = connection.execute(db.select(BallotStorageVersion.__table__)).all()
+    if not rows:
+        return None
+    if len(rows) != 1 or tuple(rows[0]) != (1, 1):
+        raise StoredBallotIntegrityError()
+    return 1
 
 
 def identity_separated_schema_exists():
@@ -110,6 +123,8 @@ def load_verified_election_ballots(election_id):
                        .values(status=Election.status).execution_options(synchronize_session=False))
     separated = identity_separated_schema_exists()
     old_content = has_identity_linked_ballots(election_id)
+    if identity_separation_version() is not None and (not separated or old_content):
+        raise StoredBallotIntegrityError()
     new_content = separated and (
         db.session.scalar(db.select(Ballot.id).where(Ballot.election_id == election_id).limit(1)) is not None
         or db.session.scalar(db.select(BallotEvidence.ballot_id).where(

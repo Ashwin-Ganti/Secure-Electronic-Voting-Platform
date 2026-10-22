@@ -199,12 +199,21 @@ class VotePreference(db.Model):
     )
 
 
+class BallotStorageVersion(db.Model):
+    """Global SEC-06 cutover marker; contains no identity or ballot references."""
+    __tablename__ = "ballot_storage_version"
+
+    id = db.Column(db.Integer, primary_key=True)
+    version = db.Column(db.Integer, nullable=False)
+    __table_args__ = (db.CheckConstraint("id = 1 AND version = 1"),)
+
+
 class VoterParticipation(db.Model):
     """SEC-06 target identity domain: row presence means accepted participation.
 
     Composite uniqueness replaces Vote's combined participation/choice role at
     cutover. No ballot ID, choice, timestamp or authorization digest is stored.
-    Checkpoint 1 is additive: the running acceptance path still uses legacy Vote.
+    Historical Vote rows are retired by the explicit, reviewed migration.
     """
     __tablename__ = "voter_participation"
 
@@ -246,7 +255,7 @@ class BallotEvidence(db.Model):
 
     Do not copy the SEC08 legacy JSON payload: it contains voter_id and nonce.
     No review nonce, session binding, legacy vote ID or acceptance time belongs
-    here. A purpose-separated MAC over actual ballot rows is integrated later.
+    here. A purpose-separated MAC authenticates the actual ballot rows.
     """
     __tablename__ = "ballot_evidence"
 
