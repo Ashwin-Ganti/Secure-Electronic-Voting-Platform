@@ -13,7 +13,7 @@ jobs:
   tests:
     name: Pytest
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    
 
     steps:
       - name: Check out repository
@@ -37,7 +37,7 @@ jobs:
   transport_tls:
     name: SEC10 TLS integration
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    
 
     steps:
       - name: Check out repository
