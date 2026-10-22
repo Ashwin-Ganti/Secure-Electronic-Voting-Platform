@@ -1,4 +1,4 @@
-"""SEC08 reviewed submission and atomic acceptance. Tally gate is a later increment."""
+"""SEC08 reviewed submission and atomic acceptance; stored verification is separate."""
 import hashlib
 import hmac
 import json
@@ -93,7 +93,10 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
         _ranking(verified.ranking, candidates)
         nonce_digest = _digest(verified.nonce)
         review = db.session.get(BallotReview, (user_id, election_id), populate_existing=True)
-        if (review is None or review.consumed or review.expires_at <= now
+        if (review is None or review.consumed
+                or type(review.expires_at) is not int or review.expires_at <= now
+                or any(not isinstance(value, str) or not integrity.HEX_256.fullmatch(value)
+                       for value in (review.nonce_digest, review.session_binding, review.payload_digest))
                 or not hmac.compare_digest(review.nonce_digest, nonce_digest)
                 or not hmac.compare_digest(review.session_binding, session_binding)
                 or not hmac.compare_digest(review.payload_digest, _digest(payload))):

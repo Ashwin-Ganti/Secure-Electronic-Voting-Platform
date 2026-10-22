@@ -253,3 +253,26 @@ def test_existing_app_remains_usable_without_ballot_key():
     assert app is not None
     with app.app_context(), pytest.raises(integrity.BallotIntegrityConfigurationError):
         integrity._keys()
+
+
+@pytest.mark.parametrize('size', [65535, 65536, 65537])
+def test_exact_payload_byte_boundary_before_json_parsing(configured, fields, monkeypatch, size):
+    parsed = []
+    def parse(value):
+        parsed.append(True)
+        raise integrity.BallotIntegrityError()
+    monkeypatch.setattr(integrity, '_parse_json', parse)
+    with pytest.raises(integrity.BallotIntegrityError):
+        verify({'payload': 'x' * size, 'tag': '00' * 32}, fields)
+    # Exact-size malformed data reaches schema parsing; one byte over never does.
+    assert bool(parsed) == (size <= 65536)
+
+
+def test_multibyte_limit_is_bytes_not_character_count(configured, fields, monkeypatch):
+    def must_not_parse(value):
+        raise AssertionError('Oversized UTF-8 content reached parsing')
+    monkeypatch.setattr(integrity, '_parse_json', must_not_parse)
+    payload = '\u20ac' * 21846  # 21,846 characters but 65,538 UTF-8 bytes.
+    assert len(payload) < integrity.MAX_PAYLOAD_BYTES
+    with pytest.raises(integrity.BallotIntegrityError):
+        verify({'payload': payload, 'tag': '00' * 32}, fields)

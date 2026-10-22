@@ -307,3 +307,74 @@ def test_confirm_enforces_authentication_and_role(app, client, login, reviewed):
     login('demo-admin', 'DEMO-ONLY-admin')
     assert client.post(URL + '/confirm', data=reviewed).status_code == 403
     assert_unaccepted(app)
+
+
+@pytest.mark.parametrize('field,value', [('nonce_digest', '\u00e9' * 64),
+    ('payload_digest', 'invalid'), ('session_binding', '\u20ac' * 64), ('expires_at', 'invalid')])
+def test_corrupt_server_review_fails_safely(app, client, reviewed, field, value):
+    with app.app_context():
+        # Fixed allowlisted identifiers only; values remain bound parameters.
+        db.session.execute(db.text(f'UPDATE ballot_review SET {field}=:value'), {'value': value})
+        db.session.commit()
+    assert client.post(URL + '/confirm', data=reviewed).status_code == 400
+    assert_unaccepted(app)
+
+
+@pytest.mark.parametrize('url', [URL, URL + '/confirm'])
+def test_submission_database_outage_does_not_reread_expired_orm(app, client, reviewed, monkeypatch, url):
+    def unavailable(*args, **kwargs):
+        def must_not_reread(*args, **kwargs):
+            raise AssertionError('Error layout attempted another DB query')
+        monkeypatch.setattr(db.session, 'execute', must_not_reread)
+        raise SQLAlchemyError('private database outage detail')
+    if url == URL:
+        monkeypatch.setattr('evp.voter.routes.prepare_ballot', unavailable)
+        form = RANKS
+    else:
+        monkeypatch.setattr('evp.voter.routes.cast_vote', unavailable)
+        form = reviewed
+    response = client.post(url, data=form)
+    assert response.status_code == 503
+    assert b'private database outage detail' not in response.data
+    assert response.headers['Cache-Control'] == 'no-store'
+
+
+def test_parallel_distinct_reviews_only_current_envelope_is_accepted(app):
+    with app.app_context():
+        voter_id = db.session.scalar(db.select(User.id).where(User.username == 'demo-voter1'))
+    binding = integrity.new_nonce()
+
+    def prepare(ranking):
+        with app.app_context():
+            try:
+                return prepare_ballot(voter_id, 1, ranking, binding)[0]
+            finally:
+                db.session.remove()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        envelopes = list(workers.map(prepare, [[1, 2, 3], [2, 1, 3]]))
+    with app.app_context():
+        import hashlib
+        review = db.session.get(BallotReview, (voter_id, 1))
+        current_digest = review.payload_digest
+        current = next(item for item in envelopes if hashlib.sha256(item['payload'].encode()).hexdigest() == current_digest)
+        old = next(item for item in envelopes if item != current)
+        with pytest.raises(integrity.BallotIntegrityError):
+            accept_ballot(voter_id, 1, **old, session_binding=binding)
+        assert db.session.scalar(db.select(Vote)) is None
+        accept_ballot(voter_id, 1, **current, session_binding=binding)
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
+
+
+def test_failed_verification_exposes_no_payload_or_secret_in_response_logs_event(app, client, reviewed, caplog):
+    data = json.loads(reviewed['payload'])
+    response = client.post(URL + '/confirm', data={**reviewed, 'tag': '00' * 32})
+    assert response.status_code == 400
+    with app.app_context():
+        event = db.session.scalar(db.select(AuditLog).where(AuditLog.action == 'integrity.submission_rejected'))
+        fields = {column.name: getattr(event, column.name) for column in AuditLog.__table__.columns}
+        text = response.data.decode() + caplog.text + json.dumps(fields)
+        for secret in (reviewed['payload'], reviewed['tag'], data['nonce'], data['session_binding'],
+                       app.config['BALLOT_INTEGRITY_KEY'], 'Alex Example', 'Blair Example', 'Casey Example'):
+            assert secret not in text
+        assert fields['actor_id'] is None and fields['source_ip'] is None

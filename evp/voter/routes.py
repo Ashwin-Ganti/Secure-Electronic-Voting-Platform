@@ -67,6 +67,10 @@ def election_detail(election_id):
 
 
 def _failure_page(message, status):
+    if status == 503:
+        # Rollback expires g.user. Do not query the unavailable database again
+        # through the shared navigation template when reporting an outage.
+        return message, status, {"Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8"}
     return render_template("voter/verification_error.html", message=message), status, {"Cache-Control": "no-store"}
 
 

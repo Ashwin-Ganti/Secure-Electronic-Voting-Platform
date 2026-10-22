@@ -796,3 +796,71 @@ including structurally valid preference swaps, identities, evidence metadata/tag
 missing records, moved ballots, unsigned insertion, cached-ORM rereads and blocked
 draw creation. Missing keys, rotation and failure-event write errors are covered. Existing regression helpers now
 perform both review and confirmation rather than bypassing the new gate.
+
+### SEC08 acceptance evidence and manual verification
+
+Run automated security checks without changing the local/Docker database:
+
+```bash
+python -m pytest -q tests/test_ballot_integrity.py tests/test_ballot_submission.py tests/test_ballot_tally_integrity.py
+python -m pytest -q
+node --test tests/frontend/voting.test.cjs
+```
+
+| Criterion | Executable evidence |
+| --- | --- |
+| AC1: valid unmodified ballot verifies | Authentication roundtrip, review/confirm persistence, valid verified totals and restart tests |
+| AC2: modified ballot fails | Every signed-field mutation, valid-ranking swap, direct SQL preference/evidence changes, stale review/context tests |
+| AC3: failed ballot is not accepted/counted | No accepted rows on failure, atomic rollback/nonce retry, replay/concurrent confirmation, whole-tally blocking and no draw creation |
+| AC4: appropriate response/event | Generic 400/409/413/503 responses, sanitized SEC12 events, event-write failure and outage tests |
+
+For a browser demonstration, use a disposable database/application instance with
+the normal demo setup, not the database containing work you need to preserve.
+Use a new election with at least two candidates. Never tamper with a real account's
+ballot or a database shared with another maintainer.
+
+1. Log in, rank every candidate, and select **Review ballot**. Verify no Vote row
+   has been created. Confirm without changing anything: one Vote, its preferences
+   and one BallotIntegrity record should appear, and admin results should verify.
+2. With another demo voter, prepare a review. In browser developer tools, change
+   the signed payload's ranking while leaving its tag unchanged:
+
+   ```javascript
+   const input = document.querySelector('#ballot-confirmation input[name="payload"]');
+   const data = JSON.parse(input.value);
+   [data.ranking[0], data.ranking[1]] = [data.ranking[1], data.ranking[0]];
+   input.value = JSON.stringify(data);
+   document.querySelector('#ballot-confirmation').requestSubmit();
+   ```
+
+   Expect HTTP 400 and no new accepted Vote/Preference/Integrity records. The swap
+   remains a structurally valid full ranking: rejection proves more than rank
+   validation. Start a fresh review to continue normally.
+3. Confirm a valid review and resend the same confirmation request: expect HTTP
+   409 and one accepted ballot only. Prepare two valid reviews before confirming;
+   the older review must fail, even if its old signed cookie is restored.
+4. On the disposable database only, change one existing evidence tag in the SQLite
+   viewer, replacing `DEMO_VOTE_ID` with the accepted test Vote ID:
+
+   ```sql
+   UPDATE ballot_integrity
+   SET tag = (CASE WHEN substr(tag, 1, 1) = '0' THEN '1' ELSE '0' END) || substr(tag, 2)
+   WHERE vote_id = DEMO_VOTE_ID;
+   ```
+
+   Open admin results. Expect HTTP 409 with no first-choice counts, total, rounds,
+   winner or draw. It must not silently drop the modified ballot and tally others.
+5. Check the audit page/`audit-verify`: failures have the appropriate integrity
+   event, an election target and an allowlisted reason. The event has no voter
+   identity, source IP, choices, token, nonce or MAC. Existing login/MFA events
+   continue their normal actor/IP behaviour.
+6. Restore the known-good disposable backup and unchanged verification keys, or
+   discard that disposable database. Do not "repair" tampering by re-signing it.
+
+Additional edge checks cover exact 65,535/65,536/65,537-byte parsing boundaries,
+UTF-8 byte length versus character count, 1,000/1,001 candidates, duplicate fields,
+malformed server review state, concurrent distinct reviews, configuration/key
+rotation, and database/event failures without exposing payloads or driver errors.
+These tests validate the scoped threat model; they do not establish protection
+against a compromised browser before review, stolen session, compromised server
+key, whole-election deletion/rollback, or altered saved-draw priorities.

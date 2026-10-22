@@ -1,4 +1,4 @@
-"""SEC08 authentication primitives used by reviewed acceptance; tally gate pending.
+"""SEC08 authentication primitives used by reviewed acceptance and stored verification.
 
 A MAC authenticates server-issued data, not voter intent. Verification here does
 not consume nonces or authorize storage: those require the acceptance transaction.
@@ -189,7 +189,7 @@ def _verify(payload, tag, purpose):
 
 
 def new_nonce():
-    """A 256-bit random value; future acceptance must track consumption server-side."""
+    """A 256-bit random value; acceptance must track consumption server-side."""
     return secrets.token_hex(32)
 
 
@@ -232,8 +232,8 @@ def seal_storage(fields):
 def verify_storage(payload, tag, *, expected_fields):
     """Compare authenticated content with independently reconstructed DB values.
 
-    Do not pass the stored payload itself as expected_fields. A subsequent tally
-    gate must reconstruct these fields from the actual Vote/Preference rows.
+    Do not pass the stored payload itself as expected_fields. The tally gate
+    must reconstruct these fields from the actual Vote/Preference rows.
     """
     if not isinstance(expected_fields, dict):
         raise BallotIntegrityError()
