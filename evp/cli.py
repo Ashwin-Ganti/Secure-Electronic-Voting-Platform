@@ -159,6 +159,9 @@ def seed_demo_data():
 
 
 def register_commands(app):
+    from .recovery_cli import backup
+    app.cli.add_command(backup)
+
     @app.cli.command("check-db-integrity")
     def check_db_integrity():
         """SEC-19: read-only SQLite structure and foreign-key checks on both stores."""

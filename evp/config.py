@@ -17,6 +17,11 @@ class Config:
         ),
     }
     SQLALCHEMY_TRACK_MODIFICATIONS = False
+    # SEC-20 — Recovery sets belong outside the live Flask instance directory.
+    # Relative paths resolve from the project root; Docker persistence follows
+    # in the automated-backup checkpoint. No background work starts here.
+    BACKUP_DIRECTORY = os.environ.get("BACKUP_DIRECTORY", "backups")
+    BACKUP_TIMEOUT_SECONDS = 30.0
     # SEC-19 — Bound each read-only SQLite readiness probe's lock wait.
     # This does not change application transaction/busy-timeout behavior.
     AVAILABILITY_PROBE_TIMEOUT_SECONDS = 1.0
