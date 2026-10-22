@@ -45,3 +45,17 @@ def confirmation(election_id):
         abort(404)
     # SEC18: Pass the vote object to display the receipt
     return render_template("voter/confirmation.html", election=election, vote=vote)
+
+#SEC18: Public verification engine for cryptographic receipts
+@bp.route("/verify", methods=["GET", "POST"])
+def verify_receipt():
+    receipt_code = request.form.get("receipt_code", "").strip() if request.method == "POST" else None
+    vote = None
+    searched = False
+    
+    if receipt_code:
+        searched = True
+        # Look up the vote strictly by the provided receipt hex
+        vote = db.session.scalar(db.select(Vote).where(Vote.receipt_id == receipt_code))
+        
+    return render_template("voter/verify.html", vote=vote, searched=searched, receipt_code=receipt_code)
