@@ -686,3 +686,48 @@ encrypted ballots or storage, vote signatures, cryptographic integrity,
 tamper-evident records, anti-replay mechanisms, secure token architecture, and
 other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,
 including template escaping; they have not been deliberately disabled.
+
+## SEC08 ballot authentication foundation — issue #15
+
+The first SEC08 increment adds `evp/services/ballot_integrity.py` and unit tests.
+It provides versioned canonical JSON, purpose-separated HMAC-SHA256 for reviewed
+submissions and stored evidence, constant-time tag comparison, strict schemas,
+context/expiry checks and retained verification keys. **It is not yet connected to
+submission or results. Existing ballots do not acquire SEC08 protection from this
+increment, and AC1–AC4 are not complete end to end.** No schema changes/reset are
+required. Existing voting and audit functionality can run without a ballot key;
+using the new authentication service without a valid key fails closed.
+
+Configure a new independent `BALLOT_INTEGRITY_KEY` as 64 lowercase hexadecimal
+characters (32 random bytes), plus `BALLOT_INTEGRITY_KEY_ID` (default `v1`). Generate
+locally and put the output only in your untracked `.env`:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Never reuse the Flask or audit key. Compose passes these settings at runtime;
+rebuild after source changes. Do not copy keys into source code or SQLite.
+`BALLOT_INTEGRITY_VERIFICATION_KEYS` optionally contains a JSON object mapping up
+to eight retained key IDs to old hex keys. New records always use the active key;
+old records can only verify while their key is retained. Duplicate JSON keys,
+conflicting active/retained IDs and malformed configuration are rejected without
+printing key material. Retain old verification keys during rotation and protect
+key backups separately from database backups. Never silently regenerate keys or
+re-sign records after failed verification.
+
+Submission envelopes bind election, voter, a 256-bit session binding, candidate
+membership digest, ordered candidate IDs, random nonce, issuance and expiry. The
+maximum lifetime is five minutes, future issuance permits up to 30 seconds of
+clock skew, and expiry itself is exclusive. Canonical payloads are bounded to
+64 KiB and 1,000 candidates. Candidate membership digests bind election ID and
+candidate IDs; display order, names and descriptions are not part of membership.
+Storage evidence uses a distinct purpose/subkey and binds record ID, voter,
+election, first choice, ordered ranking, nonce digest and acceptance timestamp.
+
+These primitives do not authorize acceptance or consume nonces. The next increment
+must add server-side review state, atomic one-use acceptance and independent
+candidate/eligibility validation; the following tally gate must reconstruct actual
+rows before verification. A valid HMAC proves server issuance, not voter intent,
+anonymity, encryption or protection from a compromised server/key holder. Neither
+plain checksums nor frontend validation provide equivalent authenticity.

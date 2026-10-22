@@ -11,6 +11,10 @@ services:
       DATABASE_URL: sqlite:///evp.sqlite
       # SEC12: optional audit log signing key from .env (empty means derived from SECRET_KEY).
       AUDIT_HMAC_KEY: "${AUDIT_HMAC_KEY:-}"
+      # SEC08 primitives: missing keys fail closed when authentication is invoked.
+      BALLOT_INTEGRITY_KEY: "${BALLOT_INTEGRITY_KEY:-}"
+      BALLOT_INTEGRITY_KEY_ID: "${BALLOT_INTEGRITY_KEY_ID:-v1}"
+      BALLOT_INTEGRITY_VERIFICATION_KEYS: "${BALLOT_INTEGRITY_VERIFICATION_KEYS:-}"
     volumes:
       - ./instance/docker:/app/instance
     command:
