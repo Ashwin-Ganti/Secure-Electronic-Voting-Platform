@@ -2327,24 +2327,32 @@ to conceal an incident; investigate against independently known-good evidence.
 
 ## SEC-18: Voter Receipts
 
-New accepted ballots receive an opaque 32-character hexadecimal receipt generated
-with `secrets.token_hex(16)` inside the existing ballot-acceptance transaction.
-After login, MFA and eligibility checks, cast a vote and save the receipt shown
-on the **Vote recorded** page. Use **Verify a Ballot Receipt** on the dashboard
-or public `/voter/verify` to look up the receipt. The lookup does not display
-voter names or candidate choices.
+New accepted ballots receive an independent opaque 32-character hexadecimal
+receipt inside the atomic SEC08 acceptance transaction. Receipt delivery is a
+one-time redirect fragment: the confirmation script displays it and removes the
+fragment from browser history. The fragment is not sent in subsequent HTTP
+requests. No receipt is stored in the login cookie, participation record,
+localStorage or sessionStorage. JavaScript is required for this display.
 
-Run the existing `python -m flask --app evp init-db` command with application
-writers stopped to add the nullable receipt column and unique index to an older
-database. Initialization preserves existing records and is safe to repeat;
-historical ballots retain NULL receipts and are not retroactively assigned codes.
-Back up both database files before upgrading. No database reset is required.
+Save the receipt on initial confirmation. A later confirmation GET is generic:
+the server cannot recover a receipt from voter identity without recreating the
+link SEC07 removes. Use **Verify a Ballot Receipt** or public `/voter/verify` to
+check the saved code. Verification displays no identity, rankings, election
+labels or timestamps, and blocks a matching election with failed stored-ballot
+verification. Voter responses remain no-store/no-referrer. A receipt-holder may
+choose to disclose their code; this does not establish complete ballot secrecy.
 
-Receipt lookup establishes that a matching row exists. It does not prove ballot
-integrity, inclusion in a published tally, encryption or anonymity of the stored
-data. The underlying baseline still links votes to voter identities. Existing
-SEC08 verification remains required for confirmation and results.
+With writers stopped and both stores backed up, normal `init-db` adds a nullable
+receipt field and unique index to the compatible anonymous SEC07 schema. Older
+identity-bearing schemas still require explicit `migrate-sec07`; ordinary startup
+must not bypass verification to add receipts. Supported v2 migrations preserve
+existing opaque receipts, while records without one retain NULL. Initialization
+never fabricates or recovers historical receipts. No reset is required.
 
+The optional receipt is required SEC18 lookup data rather than a voter identifier.
+It is not part of SEC08's v3 semantic ballot MAC. Successful lookup confirms a
+matching record and verified stored election ballots, not independent receipt
+mapping authenticity, voter intent, published tally inclusion or encryption.
 
 
 ### SEC15 - Independent Tally Validation
