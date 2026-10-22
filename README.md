@@ -97,6 +97,34 @@ configuration before restarting services. Retain protected source backups.
 See the [SEC11 conversion/cutover guide](docs/security/SEC11-operations.md) for
 verification, rollback boundaries and Docker path considerations.
 
+### SEC11 encrypted storage with the TLS deployment
+
+Use the existing TLS setup with the additional encrypted-storage overlay:
+
+```bash
+docker compose -f compose.secure.yaml -f compose.encrypted.yaml up --build -d
+```
+
+Set `SEC11_INSTANCE_DIR` to the dedicated initialised encrypted pair directory,
+and `SEC11_APPLICATION_KEY_FILE` / `SEC11_REGISTRY_KEY_FILE` to separate host key
+files outside it. Existing SEC10 certificate and application-secret settings are
+still required. The overlay fixes encrypted mode, disables automatic creation and
+mounts only the two key files read-only into the app. The gateway receives no
+storage keys or database mount. Missing mount sources are not created.
+
+Startup never converts, seeds or resets data. Prepare the pair through the offline
+conversion procedure or deliberate new-store initialisation first. Ordinary
+`compose.yaml` development and `compose.secure.yaml` alone retain their existing
+behaviour; using the encrypted overlay is explicit. The two TLS deployment
+variants use the same default host ports, so select one for those ports.
+
+The `SEC11 encrypted storage integration` CI job creates temporary synthetic keys,
+databases and certificates, then exercises real TLS, authentication, voting,
+publication and restart on the encrypted pair. In-process secured workflow tests
+also run with both plaintext and SQLCipher storage. No repository secrets are
+needed by these acceptance fixtures. See the operations guide for offline
+encrypted backup/restore instructions and the remaining recovery limitations.
+
 This repository currently contains the initial functional prototype of the
 Electronic Voting Platform. It is intentionally not the final secure
 implementation. Security requirements will be selected, prioritised, implemented

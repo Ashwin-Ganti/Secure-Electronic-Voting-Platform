@@ -118,7 +118,7 @@ The command does not alter `.env`, Compose, files mounted into an existing
 container or running processes. Docker paths refer to container-visible paths;
 both encrypted files must be on the intended persistent data mount and key files
 mounted separately. Do not leave the only copy inside an ephemeral container.
-Full secure-Compose/key-mount integration is a subsequent increment.
+Use the encrypted overlay below to mount the pair and separate keys explicitly.
 
 ## Rollback boundary
 
@@ -131,3 +131,107 @@ lose those changes. Stop writers and investigate; do not blindly roll back,
 merge SQLite files or overwrite one copy. This increment supplies neither an
 online reconciliation tool nor automatic recovery. Key loss cannot be repaired
 from ciphertext; retain separately protected key recovery material and backups.
+
+## TLS Compose with encrypted storage
+
+This overlay extends the existing secured deployment, including gateway and
+upstream certificate verification. Set these host-path variables in your local
+configuration, using your actual independently provisioned key files:
+
+```text
+SEC11_INSTANCE_DIR=/absolute/path/to/initialised-encrypted-pair
+SEC11_APPLICATION_KEY_FILE=/absolute/path/outside-data/application.key
+SEC11_REGISTRY_KEY_FILE=/absolute/path/outside-data/registry.key
+```
+
+The data directory must already exist and contain `application.sqlite` and
+`registry.sqlite`. For converted data, confirm successful conversion and its
+completion marker first. Existing SEC10 certificate settings, `SECRET_KEY`,
+ballot-integrity and audit configuration remain required and unchanged.
+
+```bash
+docker compose -f compose.secure.yaml -f compose.encrypted.yaml up --build -d
+```
+
+The effective app configuration always uses SQLCipher and disables new-store
+creation. Its data mount is writable for SQLite transactions; each storage key
+is a separate read-only file mount with `create_host_path: false`. Neither the
+key directory nor database directory is mounted into the gateway, which receives
+no storage-key settings.
+The app has no published ports; the inherited gateway/upstream TLS policy stays
+in place. Never put key files inside the data directory or bake them into images.
+
+For integrity verification through the keyed application engine:
+
+```bash
+docker compose -f compose.secure.yaml -f compose.encrypted.yaml run --rm --no-deps app python -m flask --app evp verify-ballots
+docker compose -f compose.secure.yaml -f compose.encrypted.yaml run --rm --no-deps app python -m flask --app evp audit-verify
+```
+
+Startup has no init/seed/reset chain. For a deliberate **new disposable pair**,
+prepare a new empty data directory and independent keys, then allow creation for
+only the initial CLI invocation:
+
+```bash
+docker compose -f compose.secure.yaml -f compose.encrypted.yaml run --rm --no-deps -e STORAGE_ALLOW_CREATE=true app python -m flask --app evp init-db
+```
+
+Subsequent commands and normal startup retain disabled creation. Use `seed-demo`
+only when public demonstration accounts are intended. Do not use this procedure
+to bypass a failed conversion, missing existing file or wrong-key error.
+
+The encrypted and TLS-only variants use the same default gateway ports. Choose
+one for those ports. Test deployments allocate ephemeral loopback ports and use
+unique project names instead of changing an existing user's deployment.
+
+## Encrypted backup and restore
+
+This is an offline operator procedure, not automated SEC20 disaster recovery.
+Back up/restore both stores as a coherent pair, retaining the exact compatible
+runtime and key configuration needed to verify/decrypt that snapshot.
+
+1. Stop **all** writers and close all database connections cleanly. A quiescent
+   main-file copy is suitable only after committed WAL content is checkpointed.
+   If non-empty WAL files remain, use SQLCipher-aware backup/checkpoint tooling
+   with the correct keys before copying. Do not copy just the main files and
+   discard outstanding WAL data, or use ordinary `sqlite3` to decrypt/export them.
+2. Copy both encrypted main files to a separate protected backup directory while
+   writers remain stopped, preserving restrictive permissions. Do not include
+   storage keys or plaintext SQL exports in that directory. Keep the original
+   Flask/SEC08/SEC12 key configuration and separately protected storage-key recovery
+   material. Encryption keys are not embedded in the backup or recoverable from it.
+3. Test restoration into a **new** directory with the pair's original filenames.
+   Point both URLs/data mounts at that restored pair, select SQLCipher, disable
+   new-store creation and supply the correct independent keys. Never overwrite
+   the only backup during testing.
+4. Run ballot and audit verification, then confirm expected records, eligibility,
+   authentication and tally/receipt behaviour before reopening service. Wrong
+   keys must fail without modifying/recreating either restored database. A
+   historical snapshot does not establish freshness or reconcile later votes,
+   sessions or authority decisions.
+
+The automated restore test closes every test pool before copying, confirms no
+outstanding WAL, copies only the encrypted pair, checks wrong-key rejection without
+file changes and verifies original evidence, tally and receipt with the correct
+keys. This exercises quiescent same-key restore only. Online backup, key rotation,
+cross-version restoration and reconciliation of writes after a backup are not
+implemented or claimed by this increment.
+
+## Repeatable checks
+
+Local application/Compose checks (Docker Compose CLI needed for config checks):
+
+```bash
+python -m pytest -q tests/test_storage_workflows.py tests/test_transport_workflows.py tests/test_storage_compose.py
+```
+
+Real encrypted-storage deployment over both TLS hops:
+
+```bash
+SEC11_DOCKER_TESTS=1 python -m pytest -q tests/test_storage_live_workflows.py
+```
+
+These fixtures create temporary synthetic stores, certificates and keys outside
+the repository, use `--env-file /dev/null`, unique Compose projects and ephemeral
+ports, and clean up only their own deployments. They never read `.env` or mount
+existing instance data. Do not reuse synthetic test key material for real stores.

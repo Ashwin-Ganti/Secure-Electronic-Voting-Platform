@@ -30,10 +30,10 @@ Database encryption does not itself provide ballot secrecy or rollback detection
 
 | AC | Status | Required evidence |
 | --- | --- | --- |
-| AC1 | Component evidence passed | Both test databases reject ordinary SQLite; raw sensitive markers are absent from database, WAL and rollback-journal page content. Deployment/export/backup coverage remains pending. |
-| AC2 | Component evidence passed | Both binds retrieve original Unicode/NULL/large values after restart; login GET works. Full authorised workflows remain pending. |
+| AC1 | Secured configuration evidence passed | Encrypted test stores reject ordinary SQLite, including after real TLS workflows. The encrypted overlay separates data/key mounts and keys stay off the gateway. Old plaintext copies still require operator handling. |
+| AC2 | Workflow evidence passed | Registration, MFA, eligibility approval, reviewed voting, receipts, publication and restart run on encrypted stores. Correct-key quiescent restore retrieves original evidence and tally. |
 | AC3 | Component evidence passed | Wrong/swapped keys, missing driver, non-cipher driver and corrupted headers fail; existing files remain unchanged. Configuration tests cover missing/malformed keys. |
-| AC4 | Conversion evidence passed; workflow coverage pending | Copies preserve every table row, schema objects, IDs, receipts, relationships, original signatures/audit head and tally outputs. Full authorised workflow/recovery integration remains pending. |
+| AC4 | Conversion/workflow evidence passed | Conversion preserves rows/schema/evidence/tallies. Protected workflows, restart and quiescent same-key backup/restore pass. Online backup, rotation and broad recovery remain outside demonstrated coverage. |
 
 ## Implementation and verification record
 
@@ -43,7 +43,7 @@ Database encryption does not itself provide ballot secrecy or rollback detection
 | Driver/platform compatibility | macOS ARM64 and Linux ARM64 Docker exercised; Linux x86_64 wheel availability verified only |
 | Encrypted connections for both binds | Implemented; real encrypted-file tests pass |
 | Verified offline conversion | Implemented; local and Linux conversion tests pass |
-| Application, Docker/CI and operational integration | Pending |
+| Application, Docker/CI and operational integration | Encrypted overlay and CI job implemented; protected workflows and quiescent restore exercised locally |
 | Full regression/manual acceptance evidence | Pending |
 
 Initial configuration increment validation on Python 3.14.7:
@@ -114,8 +114,9 @@ Compatibility checks completed:
 
 Docker checks used temporary synthetic keys and databases inside an ephemeral
 container. No existing service, volume or host database was changed. Secure
-Compose key mounts, complete encrypted workflows and backup restore/rotation
-remain subsequent increments. Offline conversion is covered below.
+Compose key mounts, complete encrypted workflows and backup restore were
+subsequent increments at that stage; they are covered below. Rotation remains
+unimplemented.
 
 ### Verified offline conversion increment
 
@@ -180,6 +181,62 @@ evidence, orphan rows, unsupported schemas, duplicate stores, malformed key erro
 export failure, corrupted copies, partial publication and failed completion-marker
 creation. Original SEC08 signatures are never recomputed during conversion.
 
+### Application, Compose and CI integration increment
+
+`compose.encrypted.yaml` overlays `compose.secure.yaml`, with a distinct default
+project name. It fixes SQLCipher mode, disables creation, requires an existing
+dedicated data directory and mounts two separate key files read-only with missing
+host-path creation disabled. The gateway gets neither keys nor database mounts.
+The inherited TLS listeners, hostname verification, internal network and port
+policy remain unchanged. Startup has no init/seed/reset/conversion chain.
+
+The existing secured WSGI workflow suite now runs for plaintext and SQLCipher
+storage. Additional encrypted workflows exercise real self-registration, CSRF,
+MFA, server-authoritative eligibility and minimal-ballot acceptance. Synthetic test
+keys are separate from data directories and not inherited from developer `.env`.
+
+Local workflow/configuration command:
+
+```bash
+python -m pytest -q tests/test_storage_workflows.py tests/test_transport_workflows.py tests/test_storage_compose.py
+```
+
+Result: **25 passed**, with the existing SQLAlchemy warning. The restore scenario
+closes all pools and confirms no outstanding WAL before copying both encrypted
+files. It rejects an incorrect recovery key without file changes, then retrieves
+the original signed evidence, audit chain, tally and public receipt using correct
+keys. It demonstrates quiescent same-key restoration, not online backup or
+key-rotation support.
+
+Real Docker commands:
+
+```bash
+SEC11_DOCKER_TESTS=1 python -m pytest -q tests/test_storage_live_workflows.py
+SEC10_DOCKER_TESTS=1 python -m pytest -q tests/test_gateway_tls.py tests/test_transport_live_workflows.py
+```
+
+Results: **3 SEC11 tests passed** and **21 existing SEC10 tests passed**. The
+encrypted deployment runs password/MFA/eligibility gates, tampered/replayed review
+rejection, voting, receipt verification, two-admin closure, publication and verified
+result views over real gateway/upstream TLS. Restart preserves sessions, votes and
+receipt lookup. Controlled SQL tampering through the keyed engine still blocks
+results/release. Wrong mounted keys fail startup without changing the pair;
+missing key mounts fail without creating host files. Tests also check raw stores
+reject ordinary SQLite and logs omit payloads, tags, passwords and key contents.
+
+The added `SEC11 encrypted storage integration` GitHub Actions job provisions
+temporary synthetic fixtures and runs the live SEC11 file. Existing `Pytest`
+and `SEC10 TLS integration` job names remain stable. The workflow was implemented
+locally; no GitHub settings were changed and no remote CI execution is claimed.
+Full local regression: **1,537 passed, 24 skipped**, no failures/errors, with the
+existing SQLAlchemy reserved-`metadata` warning. The 24 opt-in Docker cases skipped
+in that general run passed in the separate 21-case SEC10 and 3-case SEC11 runs.
+The final SEC11 run also asserts that a missing mount fails specifically with the
+daemon's missing-source error and does not create a file or directory.
+
+See the [operations guide](SEC11-operations.md) for explicit Compose launch,
+new-pair initialisation, offline backup/restore and rollback boundaries.
+
 ### Implemented key handling
 
 - `STORAGE_ENCRYPTION_MODE` accepts exactly `plaintext` or `sqlcipher`.
@@ -214,6 +271,9 @@ Never commit keys, database files or sensitive test data as evidence.
 
 ## Release decision
 
-SEC11 is not ready to be marked complete. New stores and converted copies are
-verified on the recorded platforms. Complete authorised-workflow, secure deployment
-and recovery evidence before claiming full operational AC1–AC4 coverage.
+The first four implementation increments are complete. Final acceptance review
+and evidence consolidation remain before closing SEC11. Claims apply to the
+explicit secured configuration and tested platforms/procedures; ordinary plaintext
+development, old plaintext backups and decrypted exports remain outside that
+configuration. Online backup, rotation and broad recovery automation are not
+implemented or claimed.

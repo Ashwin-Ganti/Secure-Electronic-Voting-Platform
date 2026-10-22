@@ -40,6 +40,33 @@ class Deployment:
         self.https_port = int(self.compose('port', 'gateway', '5443').strip().rsplit(':', 1)[1])
         self.http_port = int(self.compose('port', 'gateway', '5080').strip().rsplit(':', 1)[1])
 
+    def rows(self, query, parameters=(), *, registry=False):
+        """Read only synthetic fixture state; no production diagnostics endpoint."""
+        if getattr(self, 'encrypted', False):
+            from sqlcipher3 import dbapi2 as driver
+            path = self.instance / ('registry.sqlite' if registry else 'application.sqlite')
+            key_path = self.env['SEC11_REGISTRY_KEY_FILE' if registry else 'SEC11_APPLICATION_KEY_FILE']
+            key = bytes.fromhex(Path(key_path).read_text().strip())
+        else:
+            driver = sqlite3
+            path = self.instance / ('citizen_registry.sqlite' if registry else 'evp.sqlite')
+            key = None
+        connection = driver.connect(path.as_uri() + '?mode=ro', uri=True)
+        try:
+            if key is not None:
+                connection.execute('PRAGMA key = "x\'' + key.hex() + '\'"')
+            return connection.execute(query, parameters).fetchall()
+        finally:
+            connection.close()
+
+    def mutate(self, statement):
+        # Controlled tampering of disposable fixtures occurs inside the container
+        # through its actual keyed engine, avoiding host/VM page-cache differences.
+        self.compose('exec', '-T', 'app', 'python', '-c',
+            'from evp import create_app\nfrom evp.extensions import db\nfrom sqlalchemy import text\n'
+            'app=create_app()\nwith app.app_context():\n'
+            f'    db.session.execute(text({statement!r}))\n    db.session.commit()\n')
+
     def request(self, path='/login', method='GET', encrypted=True, host=None, extra='', version=None, data=None):
         port = self.https_port if encrypted else self.http_port
         raw = socket.create_connection(('127.0.0.1', port), timeout=5)
@@ -77,7 +104,7 @@ def deployment(tmp_path_factory):
     yield from isolated_deployment(tmp_path_factory)
 
 
-def isolated_deployment(tmp_path_factory, hashes=None):
+def isolated_deployment(tmp_path_factory, hashes=None, *, encrypted=False):
     folder = tmp_path_factory.mktemp('gateway-tls')
     certs = folder / 'certificates'
     generate(certs)
@@ -85,14 +112,27 @@ def isolated_deployment(tmp_path_factory, hashes=None):
     generate(wrong)
     instance = folder / 'instance'
     instance.mkdir()
-    dbfiles = [instance / 'evp.sqlite', instance / 'citizen_registry.sqlite']
-    for path in dbfiles:
-        with sqlite3.connect(path) as connection:
-            connection.execute('CREATE TABLE preserved (value TEXT)')
-            connection.execute("INSERT INTO preserved VALUES ('synthetic existing record')")
+    dbfiles = [instance / name for name in (('application.sqlite', 'registry.sqlite') if encrypted
+                                            else ('evp.sqlite', 'citizen_registry.sqlite'))]
+    if not encrypted:
+        for path in dbfiles:
+            with sqlite3.connect(path) as connection:
+                connection.execute('CREATE TABLE preserved (value TEXT)')
+                connection.execute("INSERT INTO preserved VALUES ('synthetic existing record')")
+    storage_paths = {}
     if hashes is not None:
         from tests.transport_helpers import seeded_secured_app, dispose
-        seeded = seeded_secured_app(instance, hashes, secret='gateway-test-only-secret')
+        seeded = seeded_secured_app(instance, hashes, secret='gateway-test-only-secret', encrypted=encrypted)
+        if encrypted:
+            from evp.extensions import db
+            storage_paths = {'SEC11_INSTANCE_DIR': str(instance),
+                'SEC11_APPLICATION_KEY_FILE': seeded.config['STORAGE_APPLICATION_KEY_FILE'],
+                'SEC11_REGISTRY_KEY_FILE': seeded.config['STORAGE_REGISTRY_KEY_FILE']}
+            with seeded.app_context():
+                for engine in db.engines.values():
+                    with engine.begin() as connection:
+                        connection.exec_driver_sql('CREATE TABLE preserved (value TEXT)')
+                        connection.exec_driver_sql("INSERT INTO preserved VALUES ('synthetic existing record')")
         dispose(seeded)
     before = [path.read_bytes() for path in dbfiles]
     config = folder / 'Caddyfile'
@@ -110,11 +150,15 @@ def isolated_deployment(tmp_path_factory, hashes=None):
                SEC10_CERT_DIR=str(certs), SEC10_INSTANCE_DIR=str(instance),
                AUDIT_HMAC_KEY='', BALLOT_INTEGRITY_KEY='33' * 32 if hashes is not None else '',
                BALLOT_INTEGRITY_KEY_ID='v1',
-               BALLOT_INTEGRITY_VERIFICATION_KEYS='')
+               BALLOT_INTEGRITY_VERIFICATION_KEYS='', **storage_paths)
     command = ['docker', 'compose', '--env-file', os.devnull, '-p', 'sec10-test-' + uuid.uuid4().hex[:12],
-               '-f', str(ROOT / 'compose.secure.yaml'), '-f', str(override)]
+               '-f', str(ROOT / 'compose.secure.yaml')]
+    if encrypted:
+        command.extend(['-f', str(ROOT / 'compose.encrypted.yaml')])
+    command.extend(['-f', str(override)])
     deployed = Deployment(command, env, certs, config)
     deployed.instance = instance
+    deployed.encrypted = encrypted
     try:
         deployed.compose('up', '--build', '-d')
         deployed.https_port = int(deployed.compose('port', 'gateway', '5443').strip().rsplit(':', 1)[1])
@@ -126,9 +170,8 @@ def isolated_deployment(tmp_path_factory, hashes=None):
         if hashes is None:
             assert [path.read_bytes() for path in dbfiles] == before
         else:
-            for path in dbfiles:
-                with sqlite3.connect(path) as connection:
-                    assert connection.execute('SELECT value FROM preserved').fetchall() == [('synthetic existing record',)]
+            for registry in (False, True):
+                assert deployed.rows('SELECT value FROM preserved', registry=registry) == [('synthetic existing record',)]
 
 
 def test_missing_certificate_source_is_not_created(deployment, tmp_path):
