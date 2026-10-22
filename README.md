@@ -1794,3 +1794,111 @@ remain the next increment; the complete SEC10 deployment is not finished yet.
 
 Implementation references: [Gunicorn TLS and forwarding settings](https://gunicorn.org/reference/settings/)
 and the [pinned Gunicorn release](https://pypi.org/project/gunicorn/26.2.0/).
+
+### SEC10 increment 3: verified HTTPS gateway and secured Compose
+
+`compose.secure.yaml` is a standalone local secured configuration. Its connection
+path is browser -> Caddy HTTPS -> certificate-verified Gunicorn HTTPS. Caddy pins
+upstream trust to the supplied public CA and verifies the application DNS name
+`app`. The external origin is fixed at `https://evp.test:5443`. These hostname/port
+values are deliberately fixed together in Compose and `deploy/Caddyfile`; changing
+only `.env` does not retarget this demonstration deployment.
+
+Only the gateway publishes ports, both on host loopback: HTTPS 5443 and the HTTP
+landing/rejection port 5080. The app listens on TLS 5444 on an internal Docker
+network and has no published port. Only the gateway also joins an edge network
+for its published ports. Both TLS services require TLS 1.2 or newer.
+Each service mounts its own leaf certificate/key and the public CA read-only;
+neither receives the CA signing key or the other service's private key. Missing
+certificate bind sources fail instead of becoming directories.
+
+Use the existing local test certificates from increment 2; generate them only if
+`local-certs/` does not yet exist. Keep the existing local `.env` SECRET_KEY,
+SEC08 verification keys and audit configuration. This configuration preserves the
+whole `instance/docker/` directory, including both SQLite files. Do not run the
+normal development Compose deployment against that directory concurrently. Stop
+it explicitly with `docker compose -f compose.yaml down` before switching, and
+retain a backup of both database files. Stop the standalone increment-2 TLS
+listener with Ctrl+C before checking Docker port isolation. No reset or re-signing
+is required.
+
+Build and, on a first launch, initialize missing tables without resetting data:
+
+```bash
+docker compose -f compose.secure.yaml build app
+docker compose -f compose.secure.yaml run --rm --no-deps app \
+  python -m flask --app evp init-db
+```
+
+For a fresh synthetic demonstration only, optionally run the existing `seed-demo`
+command in the same way. The secured server does not automatically seed accounts
+or reset databases. Start the services:
+
+```bash
+docker compose -f compose.secure.yaml up --build -d
+docker compose -f compose.secure.yaml ps
+```
+
+Always specify this file explicitly. Do not merge it with the development Compose
+file, which publishes an HTTP application port. For isolated manual experiments,
+`SEC10_INSTANCE_DIR` can select another host directory and `SEC10_CERT_DIR` another
+certificate directory; default paths are `./instance/docker` and `./local-certs`.
+The directory must retain the certificate layout documented above.
+
+Verify the complete proxy connection with explicit certificate trust:
+
+```bash
+curl --noproxy '*' --cacert local-certs/ca/ca.crt \
+  --resolve evp.test:5443:127.0.0.1 -i https://evp.test:5443/login
+```
+
+Expect HTTP 200 and HSTS. A plaintext GET/HEAD returns a 302 to the fixed HTTPS
+root, dropping path/query; plaintext writes return 403 without a redirect or
+session cookie. Use synthetic payloads for negative checks:
+
+```bash
+curl --noproxy '*' --resolve evp.test:5080:127.0.0.1 \
+  -I 'http://evp.test:5080/login?discard-this-query'
+curl --noproxy '*' --resolve evp.test:5080:127.0.0.1 \
+  -i -X POST http://evp.test:5080/login
+```
+
+Unknown Host values are rejected. HTTP requests are never sent upstream. The
+HTTPS proxy preserves the fixed external Host, strips client forwarding claims,
+and relies on the actual upstream TLS socket; no ProxyFix is installed. The
+application sees the gateway address as its network peer; audit client-IP
+reconstruction is not added by this increment. Invalid
+upstream CA/name/expiry causes a generic 502, with no plaintext retry. Gateway
+error responses retain HSTS. Requests may briefly receive 502 while the app starts.
+No gateway access log is enabled; gateway runtime logging is restricted to fatal
+messages to avoid proxy errors containing sensitive request URLs. This limits
+transport diagnostics; it does not modify the application's existing audit events.
+
+Stop this configuration while preserving host-mounted data:
+
+```bash
+docker compose -f compose.secure.yaml down
+```
+
+Configuration checks are in `tests/test_secure_compose.py`. Real gateway tests are
+explicitly opt-in because they build/start Docker services:
+
+```bash
+SEC10_DOCKER_TESTS=1 python -m pytest -q tests/test_gateway_tls.py
+```
+
+These tests require Docker Compose 2.24.4+ (for isolated port overrides), generate
+temporary certificates and both SQLite stores, and use a unique Compose project
+with temporary loopback ports. They verify encrypted proxying, plaintext/Host
+handling, port isolation, and wrong upstream CA/name failures. Test services are
+removed afterward; the existing `.env`, certificates, databases and running
+application are not used. Ordinary Pytest runs skip these live Docker checks when
+not explicitly enabled; those skips are not evidence that gateway TLS works.
+
+This provides a reproducible local secured deployment. Staging/production require
+an environment-specific hostname, certificates, trust and deployment configuration;
+a managed hosting gateway can replace Caddy when it provides equivalent verified
+transport. Complete workflow acceptance testing and operational threat-model
+documentation remain the next increments.
+
+Gateway implementation reference: [Caddy verified upstream TLS and Host handling](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy).
