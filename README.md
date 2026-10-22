@@ -539,3 +539,10 @@ encrypted ballots or storage, vote signatures, cryptographic integrity,
 tamper-evident records, anti-replay mechanisms, secure token architecture, and
 other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,
 including template escaping; they have not been deliberately disabled.
+
+
+
+### SEC18: Privacy-Preserving Voter Receipts
+* **Cryptographic Generation:** A 32-character hex receipt (`secrets.token_hex(16)`) is generated and securely attached to each ballot upon submission.
+* **Anonymous Verification:** Voters can mathematically verify their ballot's presence in the database without revealing their identity or candidate selections via the public `/voter/verify` endpoint.
+* **Manual Testing:** To test, cast a vote as an authenticated voter, copy the receipt code from the confirmation screen, and paste it into the "Verify a Ballot Receipt" search engine linked on the voter dashboard.
