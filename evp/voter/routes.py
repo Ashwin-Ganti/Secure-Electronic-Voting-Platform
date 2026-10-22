@@ -145,9 +145,13 @@ def _recorded_ballot_page(election, *, confirmation=False):
     display = SimpleNamespace(id=election.id, title=election.title, status=election.status)
     try:
         candidates, _ = load_verified_election_ballots(election.id)
-        if existing_vote(g.user.id, election.id) is None:
+        vote = existing_vote(g.user.id, election.id)
+        if vote is None:
             db.session.rollback()
             abort(404)
+        # SEC-18 — Copy the receipt only after existing SEC08 verification passes.
+        # Keep scalar display data across rollback without another ORM lookup.
+        receipt_id = vote.receipt_id
         # Copy verified informational fields before releasing the snapshot lock.
         cards = [SimpleNamespace(name=candidate.name, description=candidate.description)
                  for candidate in candidates]
@@ -162,7 +166,7 @@ def _recorded_ballot_page(election, *, confirmation=False):
         return _failure_page("Ballot verification is temporarily unavailable.", 503)
     db.session.rollback()  # Read-only verification: release the lock without an acceptance/audit write.
     if confirmation:
-        return render_template("voter/confirmation.html", election=display), 200, {"Cache-Control": "no-store"}
+        return render_template("voter/confirmation.html", election=display, receipt_id=receipt_id), 200, {"Cache-Control": "no-store"}
     return render_template("voter/submitted.html", election=display, candidates=cards,
                            integrity_failed=False), 200, {"Cache-Control": "no-store"}
 
@@ -286,6 +290,21 @@ def confirmation(election_id):
     if vote is None:
         abort(404)
     return _recorded_ballot_page(election, confirmation=True)
+
+
+# SEC18: Public verification engine for cryptographic receipts
+@bp.route("/verify", methods=["GET", "POST"])
+def verify_receipt():
+    receipt_code = request.form.get("receipt_code", "").strip() if request.method == "POST" else None
+    vote = None
+    searched = False
+    
+    if receipt_code:
+        searched = True
+        # Look up the vote strictly by the provided receipt hex
+        vote = db.session.scalar(db.select(Vote).where(Vote.receipt_id == receipt_code))
+        
+    return render_template("voter/verify.html", vote=vote, searched=searched, receipt_code=receipt_code)
 
 
 #SEC17: Public/Voter endpoint to view officially released results

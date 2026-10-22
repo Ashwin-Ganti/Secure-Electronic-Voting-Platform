@@ -63,14 +63,16 @@ def historical_app(tmp_path):
 def test_upgrade_preserves_historical_vote_and_is_repeatable(historical_app):
     app, path = historical_app
     with sqlite3.connect(path) as connection:
-        before = connection.execute("SELECT * FROM vote").fetchall()
+        before = connection.execute("SELECT id, user_id, election_id, candidate_id, created_at FROM vote").fetchall()
     for _ in range(2):
         result = app.test_cli_runner().invoke(args=["init-db"])
         assert result.exit_code == 0, result.output
     with sqlite3.connect(path) as connection:
-        assert connection.execute("SELECT * FROM vote").fetchall() == before
+        assert connection.execute("SELECT id, user_id, election_id, candidate_id, created_at FROM vote").fetchall() == before
+        # SEC-18 adds a nullable receipt without changing historical vote fields.
+        assert connection.execute("SELECT receipt_id FROM vote").fetchall() == [(None,)]
         with pytest.raises(sqlite3.IntegrityError):
-            connection.execute("INSERT INTO vote VALUES (8, 2, 3, 5, '2026-02-01 00:00:00')")
+            connection.execute("INSERT INTO vote (id, user_id, election_id, candidate_id, created_at) VALUES (8, 2, 3, 5, '2026-02-01 00:00:00')")
 
 
 @pytest.mark.parametrize("command", ["init-db", "seed-demo"])

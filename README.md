@@ -2234,3 +2234,24 @@ application container, then open its post-vote page or run `verify-ballots`. Exp
 new timestamped incident visible to an MFA-authenticated administrator. Do not
 edit live ballots for a demonstration, re-sign changed data, or reset databases
 to conceal an incident; investigate against independently known-good evidence.
+
+
+## SEC-18: Voter Receipts
+
+New accepted ballots receive an opaque 32-character hexadecimal receipt generated
+with `secrets.token_hex(16)` inside the existing ballot-acceptance transaction.
+After login, MFA and eligibility checks, cast a vote and save the receipt shown
+on the **Vote recorded** page. Use **Verify a Ballot Receipt** on the dashboard
+or public `/voter/verify` to look up the receipt. The lookup does not display
+voter names or candidate choices.
+
+Run the existing `python -m flask --app evp init-db` command with application
+writers stopped to add the nullable receipt column and unique index to an older
+database. Initialization preserves existing records and is safe to repeat;
+historical ballots retain NULL receipts and are not retroactively assigned codes.
+Back up both database files before upgrading. No database reset is required.
+
+Receipt lookup establishes that a matching row exists. It does not prove ballot
+integrity, inclusion in a published tally, encryption or anonymity of the stored
+data. The underlying baseline still links votes to voter identities. Existing
+SEC08 verification remains required for confirmation and results.
