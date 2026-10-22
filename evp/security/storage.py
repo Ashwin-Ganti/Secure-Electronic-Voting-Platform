@@ -140,14 +140,14 @@ def configure_storage(app):
     return driver, keys, paths, allow_create
 
 
-def _connection_hook(driver, path, key, allow_create):
+def _connection_hook(driver, path, key, allow_create, *, readonly=False, timeout=5.0):
     # Only the initial startup probe may create a missing file. Later pooled
     # connections always require the existing file, even if the flag stays set.
     first = True
 
     def connect(dialect, record, args, params):
         nonlocal first
-        create = first and allow_create
+        create = first and allow_create and not readonly
         first = False
         connection = None
         try:
@@ -160,8 +160,9 @@ def _connection_hook(driver, path, key, allow_create):
                 created = True
             else:
                 created = False
-            connection = driver.connect(path.as_uri() + "?mode=rw", uri=True,
-                                        check_same_thread=False, timeout=5.0)
+            mode = "ro" if readonly else "rw"
+            connection = driver.connect(path.as_uri() + f"?mode={mode}", uri=True,
+                                        check_same_thread=False, timeout=timeout)
             cursor = connection.cursor()
             try:
                 # Validated hex only; executed directly before SQLAlchemy tracing.
@@ -199,6 +200,9 @@ def verify_storage_engines(app, db, policy):
     """Install key hooks on both engines and eagerly reject invalid storage."""
     if policy is None:
         return
+    # SEC11 + SEC19 — Health/maintenance probes must use the same startup keys
+    # through genuinely read-only connections, never a separate plaintext DBAPI.
+    app.extensions["evp.encrypted_storage"] = policy
     driver, keys, paths, allow_create = policy
     with app.app_context():
         for bind, key in ((None, keys.application), ("registry", keys.registry)):
@@ -216,3 +220,15 @@ def verify_storage_engines(app, db, policy):
             raise StorageConfigurationError(
                 "SEC11: encrypted storage verification failed; no plaintext fallback."
             ) from None
+
+
+def readonly_storage_connection(app, bind, timeout):
+    """Open existing encrypted storage read-only using validated startup material.
+
+    No caller receives key material. The returned connection must be closed by
+    its caller; missing or unreadable files are rejected without creating them.
+    """
+    driver, keys, paths, _ = app.extensions["evp.encrypted_storage"]
+    key = keys.application if bind is None else keys.registry
+    return _connection_hook(driver, paths[bind], key, False,
+                            readonly=True, timeout=timeout)(None, None, None, None)

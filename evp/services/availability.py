@@ -12,6 +12,7 @@ from flask import current_app
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..extensions import db
+from ..security.storage import StorageConfigurationError
 from .database_resilience import readonly_database
 
 
@@ -26,8 +27,12 @@ def _probe(execute, tables):
 
 def _database_ready(bind, timeout):
     tables = db.metadatas[bind].tables.values()
-    with readonly_database(bind, timeout) as execute:
-        _probe(execute, tables)
+    try:
+        with readonly_database(bind, timeout) as execute:
+            _probe(execute, tables)
+    except (sqlite3.Error, db.engines[bind].dialect.dbapi.Error,
+            StorageConfigurationError, SQLAlchemyError, OSError, ValueError):
+        return False
     return True
 
 

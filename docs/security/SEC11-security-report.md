@@ -11,8 +11,9 @@ plaintext sources and optionally creates a separate encrypted pair. Only isolate
 synthetic test stores were converted; existing local databases were not migrated,
 reset or re-signed.
 
-See the [implementation plan](../SEC11-implementation-plan.md) for the five manual
-commits, proposed SQLCipher architecture, attack tree and STRIDE assessment.
+See the [operations guide](SEC11-operations.md) for verified conversion, deployment,
+backup and recovery procedures. The implementation and verification evidence below
+describe the encrypted-storage boundary and its limitations.
 
 ## Protected data and boundary
 
@@ -44,7 +45,7 @@ Database encryption does not itself provide ballot secrecy or rollback detection
 | Encrypted connections for both binds | Implemented; real encrypted-file tests pass |
 | Verified offline conversion | Implemented; local and Linux conversion tests pass |
 | Application, Docker/CI and operational integration | Encrypted overlay and CI job implemented; protected workflows and quiescent restore exercised locally |
-| Full regression/manual acceptance evidence | Pending |
+| Full regression/manual acceptance evidence | Recorded below for the SEC11 review; foundation integration requires a fresh regression run |
 
 Initial configuration increment validation on Python 3.14.7:
 
@@ -338,3 +339,54 @@ The complete local regression run passed **1,558 tests**, with **24 opt-in
 Docker tests skipped**, in 328.12 seconds. All 24 skipped cases passed in the
 separate live Docker run above. No failures or errors remained. `git diff --check`
 also passed. Changes are left uncommitted for maintainer review.
+
+## Foundation integration review — 23 October 2026
+
+The maintainer's in-progress foundation merge had conflicts in `.env.example`,
+`.github/workflows/tests.yml`, `evp/__init__.py`, `evp/cli.py` and
+`evp/services/ballot_submission.py`. File contents now preserve SEC11 settings and
+its CI job, SEC19 settings/health/connection policy, both maintenance commands,
+and shared voting error handling. No Git history or index operations were used;
+marking the files resolved and completing the merge remain manual maintainer steps.
+
+Confirmed integration fixes:
+
+- SEC19 readiness and structural checks now open SQLCipher stores through native
+  keyed `mode=ro` connections using validated startup material. They cannot create
+  missing stores or write even if SQL `query_only` is disabled. Both binds are
+  covered. Missing/corrupt stores produce redacted unavailable results.
+- Shared BUSY/LOCKED classification recognises the actual encrypted DBAPI without
+  relying on diagnostic text. SEC19 timeout listeners are installed before SEC11
+  eager probes, so initial pooled and replacement connections obey the configured
+  timeout. SEC02 transaction/uniqueness and rollback behavior is preserved.
+- Malformed result-certificate payload/signature types, non-ASCII/BLOB signatures
+  and invalid UTF-8 fail normal verification rather than raising a type/encoding
+  error. This is an error-handling correction, not a redesign of SEC16 certificate
+  policy, public verification or key rotation.
+- Four documentation links targeting ignored local plans now point to tracked
+  reports, operations or implementation sources. All 56 checked tracked local
+  Markdown targets/anchors resolve. All 30 Jinja templates parse, with literal
+  endpoint/static references resolving. External websites were not crawled.
+
+Focused native evidence: 79 database resilience/availability/migration tests and
+25 certificate tests passed. Five Compose configurations render with synthetic
+settings. All 11 frontend Node tests passed. Real deployment evidence: all 24
+SEC10/SEC11 Docker tests passed; the additional SEC19 real-proxy ballot rejection
+test passed with both structural database checks reporting `ok`. Its unique
+project used only a disposable named volume, no published ports or host database
+mount, and its own containers/network/volume were removed after testing.
+
+These checks preserve SEC07 anonymous ballots/participation separation and SEC08
+signed review/acceptance and verified tallying. No live database conversion,
+reset, key change or `.env` update was performed. Existing SEC16 compatibility
+behavior for absent certificates and semantic comparison of certificates with
+current tallies remains a separate requirement decision; this integration review
+does not claim an independent SEC16 security audit.
+
+Final foundation regression: **1,816 passed, 25 skipped**, with no failures or
+errors, in 373.77 seconds. All 25 opt-in skipped cases passed separately above
+(24 SEC10/SEC11 deployment cases plus one SEC19 proxy case). The refreshed Linux
+ARM64 image passed **95 tests** covering native encryption, acceptance, resilience
+and certificate failures. The existing SQLAlchemy reserved-`metadata` warning
+remains. `git diff --check` and the tracked-source conflict-marker scan passed.
+The five index conflicts still require manual staging; no merge commit was made.

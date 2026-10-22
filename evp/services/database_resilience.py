@@ -8,17 +8,21 @@ from contextlib import contextmanager
 from pathlib import Path
 import sqlite3
 
-from flask import g, jsonify
+from flask import current_app, g, has_app_context, jsonify
 from sqlalchemy import event
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from ..extensions import db
+from ..security.storage import StorageConfigurationError, readonly_storage_connection
 
 
 def is_sqlite_busy(error):
     # Preserve SEC-02's error-code classification, including extended BUSY codes.
     # A diagnostic merely containing "locked" is not evidence of lock pressure.
-    return (isinstance(error.orig, sqlite3.OperationalError)
+    operational_errors = (sqlite3.OperationalError,)
+    if has_app_context():
+        operational_errors += (db.engine.dialect.dbapi.OperationalError,)
+    return (isinstance(error.orig, operational_errors)
             and getattr(error.orig, "sqlite_errorcode", 0) & 0xff
             in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
 
@@ -66,8 +70,11 @@ def readonly_database(bind, timeout):
         raise ValueError("This prototype supports SQLite only")
     filename = engine.url.database
     if filename and filename != ":memory:":
-        uri = Path(filename).resolve().as_uri() + "?mode=ro"
-        connection = sqlite3.connect(uri, uri=True, timeout=timeout)
+        if current_app.config.get("STORAGE_ENCRYPTION_MODE", "plaintext") == "sqlcipher":
+            connection = readonly_storage_connection(current_app, bind, timeout)
+        else:
+            uri = Path(filename).resolve().as_uri() + "?mode=ro"
+            connection = sqlite3.connect(uri, uri=True, timeout=timeout)
         try:
             yield connection.execute
         finally:
@@ -91,6 +98,7 @@ def check_database_integrity():
                 structure = [row[0] for row in execute("PRAGMA integrity_check").fetchall()]
                 foreign_keys = execute("PRAGMA foreign_key_check").fetchall()
                 results[label] = structure == ["ok"] and not foreign_keys
-        except (sqlite3.Error, SQLAlchemyError, OSError, ValueError, KeyError):
+        except (sqlite3.Error, db.engines[bind].dialect.dbapi.Error,
+                StorageConfigurationError, SQLAlchemyError, OSError, ValueError, KeyError):
             results[label] = False
     return results
