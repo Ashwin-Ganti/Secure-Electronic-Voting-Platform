@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from flask import current_app
 
 VERSION = 2  # v1 authenticated only candidate IDs, not their displayed meaning.
+STORAGE_VERSION = 3  # SEC07: minimal anonymous storage; submission remains v2.
 MAX_PAYLOAD_BYTES = 65536
 MAX_CANDIDATES = 1000
 MAX_LIFETIME_SECONDS = 300
@@ -24,11 +25,8 @@ HEX_256 = re.compile(r"[0-9a-f]{64}\Z")
 KEY_ID = re.compile(r"[A-Za-z0-9_-]{1,32}\Z")
 CONTEXT_FIELDS = {"version", "key_id", "election_id", "voter_id", "candidate_set_digest", "ranking"}
 SUBMISSION_FIELDS = CONTEXT_FIELDS | {"session_binding", "nonce", "issued_at", "expires_at"}
-STORAGE_FIELDS = CONTEXT_FIELDS | {"vote_id", "first_choice_id", "nonce_digest", "accepted_at"}
+STORAGE_FIELDS = (CONTEXT_FIELDS - {"voter_id"}) | {"vote_id", "first_choice_id"}
 PURPOSES = {"submission": SUBMISSION_FIELDS, "storage": STORAGE_FIELDS}
-SEPARATED_STORAGE_FIELDS = {
-    "ballot_id", "election_id", "first_choice_id", "ranking", "candidate_set_digest",
-}
 
 
 class BallotIntegrityError(ValueError):
@@ -120,11 +118,11 @@ def _hex(value):
 def _validate(data, purpose):
     if not isinstance(data, dict) or set(data) != PURPOSES[purpose]:
         raise BallotIntegrityError()
-    if type(data["version"]) is not int or data["version"] != VERSION:
+    if type(data["version"]) is not int or data["version"] != (VERSION if purpose == "submission" else STORAGE_VERSION):
         raise BallotIntegrityError()
     if not isinstance(data["key_id"], str) or not KEY_ID.fullmatch(data["key_id"]):
         raise BallotIntegrityError()
-    if not _integer(data["election_id"]) or not _integer(data["voter_id"]):
+    if not _integer(data["election_id"]):
         raise BallotIntegrityError()
     if not _hex(data["candidate_set_digest"]):
         raise BallotIntegrityError()
@@ -134,14 +132,14 @@ def _validate(data, purpose):
             or len(set(ranking)) != len(ranking)):
         raise BallotIntegrityError()
     if purpose == "submission":
-        if not _hex(data["nonce"]) or not _hex(data["session_binding"]):
+        if (not _integer(data["voter_id"]) or not _hex(data["nonce"])
+                or not _hex(data["session_binding"])):
             raise BallotIntegrityError()
         if (not _integer(data["issued_at"], 0) or not _integer(data["expires_at"], 0)
                 or not 0 < data["expires_at"] - data["issued_at"] <= MAX_LIFETIME_SECONDS):
             raise BallotIntegrityError()
-    elif (not _integer(data["vote_id"]) or not _integer(data["first_choice_id"])
-          or data["first_choice_id"] != ranking[0] or not _hex(data["nonce_digest"])
-          or not _integer(data["accepted_at"], 0)):
+    elif (not _hex(data["vote_id"]) or not _integer(data["first_choice_id"])
+          or data["first_choice_id"] != ranking[0]):
         raise BallotIntegrityError()
 
 
@@ -156,7 +154,8 @@ def _canonical(data):
 
 
 def _tag(key, purpose, payload):
-    label = f"evp-sec08:{purpose}:v{VERSION}".encode("ascii")
+    version = VERSION if purpose == "submission" else STORAGE_VERSION
+    label = f"evp-sec08:{purpose}:v{version}".encode("ascii")
     subkey = hmac.digest(key, label + b":key", "sha256")
     return hmac.new(subkey, label + b"\x00" + payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
@@ -165,7 +164,8 @@ def _seal(fields, purpose):
     active_id, keys = _keys()
     if not isinstance(fields, dict) or "version" in fields or "key_id" in fields:
         raise BallotIntegrityError()
-    data = {**fields, "version": VERSION, "key_id": active_id}
+    version = VERSION if purpose == "submission" else STORAGE_VERSION
+    data = {**fields, "version": version, "key_id": active_id}
     _validate(data, purpose)
     payload = _canonical(data)
     return {"payload": payload, "tag": _tag(keys[active_id], purpose, payload)}
@@ -274,40 +274,3 @@ def verify_storage(payload, tag, *, expected_fields):
     if not hmac.compare_digest(_canonical(expected), payload):
         raise BallotIntegrityError()
     return tuple(data["ranking"])
-
-
-def _separated_storage_data(fields, version, key_id):
-    """SEC-06 exact allowlist: stored authentication must contain no voter context."""
-    if (not isinstance(fields, dict) or set(fields) != SEPARATED_STORAGE_FIELDS
-            or type(version) is not int or version != VERSION
-            or not isinstance(key_id, str) or not KEY_ID.fullmatch(key_id)
-            or not _hex(fields['ballot_id']) or not _integer(fields['election_id'])
-            or not _integer(fields['first_choice_id']) or not _hex(fields['candidate_set_digest'])):
-        raise BallotIntegrityError()
-    ranking = fields['ranking']
-    if (not isinstance(ranking, list) or not 1 <= len(ranking) <= MAX_CANDIDATES
-            or any(not _integer(candidate) for candidate in ranking)
-            or len(set(ranking)) != len(ranking) or ranking[0] != fields['first_choice_id']):
-        raise BallotIntegrityError()
-    return {**fields, 'version': version, 'key_id': key_id}
-
-
-def seal_identity_separated_storage(fields):
-    """SEC-06 reuse SEC08 keys/MAC with a distinct purpose and no stored payload."""
-    key_id, keys = _keys()
-    data = _separated_storage_data(fields, VERSION, key_id)
-    return {'version': VERSION, 'key_id': key_id,
-            'tag': _tag(keys[key_id], 'identity-separated-storage', _canonical(data))}
-
-
-def verify_identity_separated_storage(fields, *, version, key_id, tag):
-    """Authenticate reconstructed ballot rows, never an identity-bearing envelope."""
-    data = _separated_storage_data(fields, version, key_id)
-    if not _hex(tag):
-        raise BallotIntegrityError()
-    _, keys = _keys()
-    key = keys.get(key_id)
-    if key is None or not hmac.compare_digest(
-            _tag(key, 'identity-separated-storage', _canonical(data)), tag):
-        raise BallotIntegrityError()
-    return tuple(fields['ranking'])

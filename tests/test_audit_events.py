@@ -5,7 +5,7 @@ import json
 import pytest
 
 from evp.extensions import db
-from evp.models import AuditLog, Ballot, BallotPreference, Election, Vote, VotePreference
+from evp.models import AuditLog, Election, Vote, VotePreference
 from evp.services import audit
 
 ADMIN = ("demo-admin", "TEST-ONLY-long-admin-pass")
@@ -134,8 +134,8 @@ def test_voting_writes_no_ballot_choice_to_the_audit_log(app, client, login, gra
     login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     post_ballot(client, "/voter/elections/1", data={"rank_1": "3", "rank_2": "2", "rank_3": "1"})
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 2
-        assert db.session.scalar(db.select(db.func.count()).select_from(BallotPreference)) == 6
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 2
+        assert db.session.scalar(db.select(db.func.count(VotePreference.vote_id))) == 6
     actions = {e.action for e in _entries(app)}
     # SEC-01 — Trusted provisioning now records the admin's eligibility review;
     # casting the ballots still adds no entry disclosing either selection.

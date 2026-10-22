@@ -8,7 +8,7 @@ from werkzeug.datastructures import MultiDict
 
 from evp import create_app
 from evp.extensions import db
-from evp.models import Ballot, Candidate, Election, User, Vote, VotePreference
+from evp.models import Candidate, Election, User, Vote, VotePreference
 from evp.services.voting import count_preferences, election_result
 from tests.ballot_helpers import cast_vote
 
@@ -32,7 +32,7 @@ def test_invalid_form_saves_nothing(app, client, login, form):
     assert b"confirmation" not in response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
-        assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(VotePreference.vote_id))) == 0
 
 
 def test_ranking_persists_in_preference_order(app, client, login):
@@ -41,10 +41,10 @@ def test_ranking_persists_in_preference_order(app, client, login):
     assert response.status_code == 302
     with app.app_context():
         db.session.remove()
-        vote = db.session.scalar(db.select(Ballot))
+        vote = db.session.scalar(db.select(Vote))
         assert vote.candidate_id == 2
         assert [(p.candidate_id, p.rank) for p in vote.preferences] == [(2, 1), (3, 2), (1, 3)]
-        assert election_result(db.session.get(Election, vote.election_id))["winner"] == 2
+        assert election_result(vote.election)["winner"] == 2
 
 
 @pytest.mark.parametrize("ranking", [[1], [1, 1, 3], [1, 2, 999], [], 1, [True, 2, 3]])
@@ -135,13 +135,13 @@ def test_candidates_frozen_after_first_ballot(app, client, login, change_status)
 def test_legacy_election_preserved_but_not_mixed(app, client, login, grant_eligibility):
     with app.app_context():
         voter = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
-        db.session.add(Vote(user_id=voter.id, election_id=1, candidate_id=1))
+        db.session.add(Vote(election_id=1, candidate_id=1))
         db.session.commit()
     grant_eligibility("demo-voter2")
     login("demo-voter2", "TEST-ONLY-long-voter2-pass")
     assert b"legacy single-choice" in client.get("/voter/elections/1").data
     response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
-    assert response.status_code == 409 and b"temporarily unavailable" in response.data
+    assert b"legacy single-choice" in response.data
     login("demo-admin", "TEST-ONLY-long-admin-pass")
     response = client.get("/admin/elections/1/results")
     assert response.status_code == 409
@@ -179,13 +179,16 @@ def test_additive_initialization_preserves_old_schema(tmp_path):
     app = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
                       "SQLALCHEMY_DATABASE_URI": f"sqlite:///{path}",
                       "SQLALCHEMY_BINDS": {"registry": f"sqlite:///{tmp_path / 'registry.sqlite'}"}})
-    assert app.test_cli_runner().invoke(args=["init-db"]).exit_code == 0
+    result = app.test_cli_runner().invoke(args=["init-db"])
+    assert result.exit_code != 0
+    assert "explicit verified storage upgrade" in result.output
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT * FROM vote").fetchall() == [
+            (1, 1, 1, 1, '2026-01-01 00:00:00')]
     with app.app_context():
-        vote = db.session.get(Vote, 1)
-        assert vote.candidate_id == 1
-        assert vote.preferences == []
         db.session.remove()
-        db.engine.dispose()
+        for engine in db.engines.values():
+            engine.dispose()
 
 
 def test_failed_ballot_write_rolls_back_all_rows(app, monkeypatch):
@@ -203,7 +206,7 @@ def test_failed_ballot_write_rolls_back_all_rows(app, monkeypatch):
         with pytest.raises(SQLAlchemyError):
             cast_vote(voter, election, [1, 2, 3])
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
-        assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(VotePreference.vote_id))) == 0
 
 
 @pytest.mark.parametrize("damage", ["missing", "wrong_first", "foreign"])
@@ -320,7 +323,7 @@ def test_dynamic_candidate_count_full_workflow(app, client, login, change_status
     with app.app_context():
         db.session.remove()
         election = db.session.get(Election, election_id)
-        [ballot] = db.session.scalars(db.select(Ballot).where(Ballot.election_id == election_id)).all()
+        [ballot] = election.votes
         assert [preference.candidate_id for preference in ballot.preferences] == ranking
         assert [preference.rank for preference in ballot.preferences] == list(range(1, candidate_count + 1))
         assert election_result(election)["winner"] == ranking[0]

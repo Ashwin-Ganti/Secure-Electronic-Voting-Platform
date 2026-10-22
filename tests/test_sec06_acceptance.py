@@ -1,5 +1,4 @@
-"""SEC-06 checkpoint 2: actual transactions and independent content storage."""
-from dataclasses import asdict
+"""SEC-06 integration with the canonical foundations identity-separated store."""
 import hashlib
 import re
 
@@ -9,18 +8,12 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from evp.extensions import db
 from evp.models import (
-    Ballot, BallotEvidence, BallotPreference, BallotReview, Candidate, Election,
-    User, Vote, VoterElectionApproval, VoterParticipation,
+    BallotIntegrity, BallotReview, Candidate, Election, User, Vote, VotePreference,
+    VoterElectionApproval, VoterParticipation,
 )
 from evp.services import ballot_integrity as integrity
-from evp.services.ballot_submission import (
-    AlreadyVoted, BallotConflict, BallotMigrationRequired, accept_ballot, accept_identity_separated_ballot,
-    ElectionIntegrityConflict, prepare_ballot, prepare_identity_separated_ballot,
-)
-from evp.services.ballot_verification import (
-    StoredBallotIntegrityError, load_verified_election_ballots, load_verified_legacy_ballots,
-    load_verified_identity_separated_ballots,
-)
+from evp.services.ballot_submission import AlreadyVoted, BallotConflict, accept_ballot, prepare_ballot
+from evp.services.ballot_verification import load_verified_election_ballots
 from evp.services.eligibility import EligibilityDenied
 from tests.test_sec02_security import coordinated_acceptance, run_workers
 
@@ -31,7 +24,7 @@ def voter_id(name='demo-voter1'):
 
 def prepare(identifier, election_id=1, ranking=None):
     binding = integrity.new_nonce()
-    envelope, _ = prepare_identity_separated_ballot(identifier, election_id, ranking or [1, 2, 3], binding)
+    envelope, _ = prepare_ballot(identifier, election_id, ranking or [1, 2, 3], binding)
     return dict(user_id=identifier, election_id=election_id, session_binding=binding, **envelope)
 
 
@@ -42,8 +35,8 @@ def review(app):
 
 
 def assert_state(envelope, count):
-    for model, expected in ((VoterParticipation, count), (Ballot, count),
-                            (BallotPreference, count * 3), (BallotEvidence, count), (Vote, 0)):
+    for model, expected in ((VoterParticipation, count), (Vote, count),
+                            (VotePreference, count * 3), (BallotIntegrity, count)):
         assert db.session.scalar(db.select(db.func.count()).select_from(model)) == expected
     row = db.session.get(BallotReview, (envelope['user_id'], envelope['election_id']), populate_existing=True)
     if count:
@@ -52,28 +45,30 @@ def assert_state(envelope, count):
         assert row is not None and not row.consumed
 
 
-def test_identity_separated_acceptance_returns_no_ballot_identifier(app, review):
+def test_shared_acceptance_returns_identity_free_ballot_for_transient_receipt_handoff(app, review):
     with app.app_context():
-        result = accept_identity_separated_ballot(**review)
-        assert asdict(result) == {'election_id': 1}
+        result = accept_ballot(**review)
+        assert integrity.HEX_256.fullmatch(result.id)
+        assert not hasattr(result, 'user_id') and not hasattr(result, 'created_at')
+        assert result.receipt_id and not hasattr(result, 'participation_id')
         assert_state(review, 1)
         contents = str({model.__tablename__: db.session.execute(db.select(model.__table__)).all()
-                        for model in (Ballot, BallotPreference, BallotEvidence, VoterParticipation)})
+                        for model in (Vote, VotePreference, BallotIntegrity, VoterParticipation)})
         assert review['payload'] not in contents and review['session_binding'] not in contents
         nonce = integrity._parse_json(review['payload'])['nonce']
         assert nonce not in contents and hashlib.sha256(nonce.encode()).hexdigest() not in contents
-        assert load_verified_identity_separated_ballots(1)[1] == [[1, 2, 3]]
+        assert load_verified_election_ballots(1)[1] == [[1, 2, 3]]
         db.session.rollback()
         with pytest.raises(AlreadyVoted):
-            accept_identity_separated_ballot(**review)
+            accept_ballot(**review)
         with pytest.raises(AlreadyVoted):
             prepare(review['user_id'])
         assert_state(review, 1)
 
 
 @pytest.mark.parametrize('operation,table', [
-    ('INSERT', 'voter_participation'), ('INSERT', 'ballot'),
-    ('INSERT', 'ballot_preference'), ('INSERT', 'ballot_evidence'),
+    ('INSERT', 'voter_participation'), ('INSERT', 'vote'),
+    ('INSERT', 'vote_preference'), ('INSERT', 'ballot_integrity'),
     ('UPDATE', 'ballot_review'), ('DELETE', 'ballot_review'),
 ])
 def test_failure_rolls_back_both_domains_and_review_then_allows_retry(app, review, operation, table):
@@ -82,12 +77,12 @@ def test_failure_rolls_back_both_domains_and_review_then_allows_retry(app, revie
             connection.exec_driver_sql(f'CREATE TRIGGER sec06_failure BEFORE {operation} ON {table} '
                                        "BEGIN SELECT RAISE(ABORT, 'SEC06 injected failure'); END")
         with pytest.raises(IntegrityError):
-            accept_identity_separated_ballot(**review)
+            accept_ballot(**review)
         assert_state(review, 0)
         db.session.rollback()
         with db.engine.begin() as connection:
             connection.exec_driver_sql('DROP TRIGGER sec06_failure')
-        accept_identity_separated_ballot(**review)
+        accept_ballot(**review)
         assert_state(review, 1)
 
 
@@ -100,9 +95,9 @@ def test_commit_failure_rolls_back_flushed_content_participation_and_cleanup(app
         with monkeypatch.context() as patch:
             patch.setattr(db.session, 'commit', fail_commit)
             with pytest.raises(SQLAlchemyError, match='commit failure'):
-                accept_identity_separated_ballot(**review)
+                accept_ballot(**review)
         assert_state(review, 0)
-        accept_identity_separated_ballot(**review)
+        accept_ballot(**review)
         assert_state(review, 1)
 
 
@@ -112,11 +107,11 @@ def test_storage_authentication_failure_does_not_consume_participation(app, revi
             raise integrity.BallotIntegrityConfigurationError()
 
         with monkeypatch.context() as patch:
-            patch.setattr(integrity, 'seal_identity_separated_storage', unavailable)
+            patch.setattr(integrity, 'seal_storage', unavailable)
             with pytest.raises(integrity.BallotIntegrityConfigurationError):
-                accept_identity_separated_ballot(**review)
+                accept_ballot(**review)
         assert_state(review, 0)
-        accept_identity_separated_ballot(**review)
+        accept_ballot(**review)
         assert_state(review, 1)
 
 
@@ -140,8 +135,8 @@ def test_unverified_or_stale_authorization_never_persists_a_ballot(app, review, 
                 row.expires_at = 1
             db.session.commit()
         with pytest.raises(integrity.BallotIntegrityError):
-            accept_identity_separated_ballot(**submitted)
-        for model in (Ballot, VoterParticipation, BallotPreference, BallotEvidence):
+            accept_ballot(**submitted)
+        for model in (Vote, VoterParticipation, VotePreference, BallotIntegrity):
             assert db.session.scalar(db.select(db.func.count()).select_from(model)) == 0
 
 
@@ -151,7 +146,7 @@ def test_rechecks_eligibility_at_acceptance(app, review):
         approval.approved = False
         db.session.commit()
         with pytest.raises(EligibilityDenied):
-            accept_identity_separated_ballot(**review)
+            accept_ballot(**review)
         assert_state(review, 0)
 
 
@@ -166,11 +161,11 @@ def test_two_eligible_voters_each_persist_one_unlinked_ballot(app, grant_eligibi
     with app.app_context():
         first = prepare(voter_id())
         second = prepare(voter_id('demo-voter2'), ranking=[3, 2, 1])
-        accept_identity_separated_ballot(**first)
-        accept_identity_separated_ballot(**second)
+        accept_ballot(**first)
+        accept_ballot(**second)
         assert_state(first, 2)
         assert db.session.scalar(db.select(db.func.count()).select_from(BallotReview)) == 0
-        assert sorted(load_verified_identity_separated_ballots(1)[1]) == [[1, 2, 3], [3, 2, 1]]
+        assert sorted(load_verified_election_ballots(1)[1]) == [[1, 2, 3], [3, 2, 1]]
 
 
 def test_same_voter_can_participate_in_another_explicitly_eligible_election(app, grant_eligibility):
@@ -184,10 +179,10 @@ def test_same_voter_can_participate_in_another_explicitly_eligible_election(app,
     grant_eligibility('demo-voter1', election_id)
     with app.app_context():
         identifier = voter_id()
-        accept_identity_separated_ballot(**prepare(identifier))
-        accept_identity_separated_ballot(**prepare(identifier, election_id, [candidate_id]))
+        accept_ballot(**prepare(identifier))
+        accept_ballot(**prepare(identifier, election_id, [candidate_id]))
         assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation)) == 2
-        assert load_verified_identity_separated_ballots(election_id)[1] == [[candidate_id]]
+        assert load_verified_election_ballots(election_id)[1] == [[candidate_id]]
 
 
 @pytest.mark.parametrize('different_voters', [False, True])
@@ -201,7 +196,7 @@ def test_concurrent_acceptance_preserves_single_use_and_both_domains(app, grant_
     def submit(index):
         with app.app_context():
             try:
-                accept_identity_separated_ballot(**(first if index == 0 else second))
+                accept_ballot(**(first if index == 0 else second))
                 return 'accepted'
             except AlreadyVoted:
                 return 'duplicate'
@@ -213,54 +208,10 @@ def test_concurrent_acceptance_preserves_single_use_and_both_domains(app, grant_
         assert_state(first, 2 if different_voters else 1)
 
 
-def test_storage_modes_cannot_mix_acceptance_or_silently_omit_ballots(app, grant_eligibility):
-    grant_eligibility('demo-voter2')
+
+def test_verified_count_reads_no_account_identity_and_only_aggregate_participation(app, review):
     with app.app_context():
-        accept_identity_separated_ballot(**prepare(voter_id()))
-        with pytest.raises(BallotConflict, match='identity-separated'):
-            prepare_ballot(voter_id('demo-voter2'), 1, [1, 2, 3], integrity.new_nonce())
-        with pytest.raises(StoredBallotIntegrityError):
-            load_verified_legacy_ballots(1)
-        db.session.rollback()
-
-
-def test_concurrent_legacy_and_separated_calls_cannot_double_accept(app, review):
-    def submit(index):
-        with app.app_context():
-            try:
-                (accept_ballot if index == 0 else accept_identity_separated_ballot)(**review)
-                return 'accepted'
-            except AlreadyVoted:
-                return 'duplicate'
-
-    with coordinated_acceptance(app, 2):
-        assert sorted(run_workers(submit, 2)) == ['accepted', 'duplicate']
-    with app.app_context():
-        old_count = db.session.scalar(db.select(db.func.count()).select_from(Vote))
-        new_count = db.session.scalar(db.select(db.func.count()).select_from(Ballot))
-        assert old_count + new_count == 1
-        assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation)) == new_count
-        assert db.session.scalar(db.select(db.func.count()).select_from(BallotEvidence)) == new_count
-        row = db.session.get(BallotReview, (review['user_id'], 1))
-        assert row is None if new_count else row is not None and row.consumed
-
-
-def test_legacy_election_requires_reviewed_migration_before_separated_acceptance(app, grant_eligibility):
-    grant_eligibility('demo-voter2')
-    with app.app_context():
-        identifier = voter_id()
-        binding = integrity.new_nonce()
-        envelope, _ = prepare_ballot(identifier, 1, [1, 2, 3], binding)
-        accept_ballot(identifier, 1, **envelope, session_binding=binding)
-        with pytest.raises(BallotMigrationRequired):
-            prepare(voter_id('demo-voter2'))
-        assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation)) == 0
-        assert len(load_verified_election_ballots(1)[1]) == 1
-
-
-def test_ballot_verification_does_not_query_account_or_participation_data(app, review):
-    with app.app_context():
-        accept_identity_separated_ballot(**review)
+        accept_ballot(**review)
         statements = []
 
         def observe(connection, cursor, statement, parameters, context, executemany):
@@ -268,42 +219,39 @@ def test_ballot_verification_does_not_query_account_or_participation_data(app, r
 
         event.listen(db.engine, 'before_cursor_execute', observe)
         try:
-            assert load_verified_identity_separated_ballots(1)[1] == [[1, 2, 3]]
+            assert load_verified_election_ballots(1)[1] == [[1, 2, 3]]
         finally:
             event.remove(db.engine, 'before_cursor_execute', observe)
-        assert all(not re.search(r'\b(?:from|join)\s+"?(?:user|voter_participation|vote|authenticated_session)"?\b',
-                                 statement) for statement in statements)
+        assert all('user_id' not in statement and not re.search(
+            r'\b(?:from|join)\s+"?(?:user|authenticated_session|ballot_review)"?\b', statement)
+                   for statement in statements)
+        ledger_reads = [statement for statement in statements if 'from voter_participation' in statement]
+        assert ledger_reads and all('count(' in statement for statement in ledger_reads)
 
 
-def test_ballot_verification_still_works_without_the_identity_ledger_table(app, review):
+def test_missing_participation_cannot_silently_produce_a_partial_tally(app, review):
+    from evp.services.ballot_verification import StoredBallotIntegrityError
+    from evp.services.voting import count_preferences
     with app.app_context():
-        accept_identity_separated_ballot(**review)
-        # This is an isolated test DB, proving that tally inputs come solely
-        # from the ballot domain, not an identity join or ledger lookup.
-        with db.engine.begin() as connection:
-            connection.exec_driver_sql('DROP TABLE voter_participation')
-        assert load_verified_identity_separated_ballots(1)[1] == [[1, 2, 3]]
+        accept_ballot(**review)
+        vote = db.session.scalar(db.select(Vote))
+        ranking = [preference.candidate_id for preference in vote.preferences]
+        db.session.execute(db.delete(VoterParticipation))
+        db.session.commit()
+        # Counting itself is identity independent; the shared verifier additionally
+        # enforces SEC07 election-level cardinality without joining voter IDs.
+        assert count_preferences([1, 2, 3], [ranking])['total'] == 1
+        with pytest.raises(StoredBallotIntegrityError):
+            load_verified_election_ballots(1)
 
 
-def test_old_store_without_target_tables_preserves_legacy_acceptance_and_tally(app):
+@pytest.mark.parametrize('table', ['ballot_integrity', 'voter_participation'])
+def test_incomplete_shared_schema_cannot_accept_ballots(app, table):
     with app.app_context():
-        with db.engine.begin() as connection:
-            for table in ('ballot_evidence', 'ballot_preference', 'ballot', 'voter_participation'):
-                connection.exec_driver_sql(f'DROP TABLE {table}')
         identifier = voter_id()
-        binding = integrity.new_nonce()
-        envelope, _ = prepare_ballot(identifier, 1, [1, 2, 3], binding)
-        accept_ballot(identifier, 1, **envelope, session_binding=binding)
-        assert load_verified_election_ballots(1)[1] == [[1, 2, 3]]
-
-
-@pytest.mark.parametrize('partial', [False, True])
-def test_missing_or_partial_target_schema_cannot_accept_separated_ballots(app, partial):
-    with app.app_context():
+        db.session.rollback()
         with db.engine.begin() as connection:
-            for table in (('ballot_evidence',) if partial else
-                          ('ballot_evidence', 'ballot_preference', 'ballot', 'voter_participation')):
-                connection.exec_driver_sql(f'DROP TABLE {table}')
-        with pytest.raises(ElectionIntegrityConflict if partial else BallotConflict):
-            prepare(voter_id())
+            connection.exec_driver_sql('DROP TABLE ' + table)
+        with pytest.raises(SQLAlchemyError):
+            prepare(identifier)
         assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 0

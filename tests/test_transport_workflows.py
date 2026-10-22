@@ -4,7 +4,7 @@ from datetime import date
 import pytest
 
 from evp.extensions import db
-from evp.models import ApprovalRequest, BallotEvidence, Election, SyntheticCitizenProfile, User, Ballot
+from evp.models import ApprovalRequest, BallotIntegrity, Election, SyntheticCitizenProfile, User, Vote
 from tests.ballot_helpers import post_ballot, review_fields
 from tests.transport_helpers import ORIGIN, dispose, seeded_secured_app
 
@@ -31,7 +31,7 @@ def test_https_password_alone_does_not_authorize_voting(client, app):
     assert response.headers['Location'] == '/mfa'
     assert client.post(URL, data=RANKS).headers['Location'] == '/login'
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
 
 @pytest.mark.parametrize('username', ['demo-voter2', 'demo-voter3'])
@@ -41,7 +41,7 @@ def test_https_does_not_grant_registry_or_application_eligibility(client, login,
                      client.post(URL + '/confirm', data={'payload': '{}', 'tag': '00' * 32})):
         assert assert_https(response).status_code == 403
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
 
 def test_https_still_denies_underage_linked_voter(app, client, login):
@@ -73,13 +73,13 @@ def test_https_signed_review_rejects_tampering_and_replay(app, client, login):
     assert set(fields) == {'payload', 'tag'}
     assert assert_https(client.post(URL + '/confirm', data={**fields, 'tag': '00' * 32})).status_code == 400
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
     response = assert_https(client.post(URL + '/confirm', data=fields, follow_redirects=True))
     assert b'Vote recorded' in response.data
     assert client.post(URL + '/confirm', data=fields).status_code == 409
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 1
-        assert db.session.scalar(db.select(db.func.count(BallotEvidence.ballot_id))) == 1
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
+        assert db.session.scalar(db.select(db.func.count(BallotIntegrity.vote_id))) == 1
 
 
 def test_https_dual_approval_publication_and_verified_public_tally(app, client, login):
@@ -104,7 +104,7 @@ def test_https_dual_approval_publication_and_verified_public_tally(app, client, 
     response = assert_https(client.get(URL + '/results'))
     assert response.status_code == 200 and b'Official Election Results' in response.data
     with app.app_context():
-        db.session.scalar(db.select(BallotEvidence)).tag = 'deadbeef' * 8
+        db.session.scalar(db.select(BallotIntegrity)).tag = 'tampered'
         db.session.commit()
     response = assert_https(client.get(URL + '/results'))
     assert response.status_code == 409
@@ -130,4 +130,4 @@ def test_https_weak_password_gate_still_requires_update_before_ballot(app, clien
     assert response.request.path == '/password'
     assert client.post(URL, data=RANKS).headers['Location'] == '/password'
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0

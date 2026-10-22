@@ -4,9 +4,9 @@ import json
 import pytest
 
 from evp.extensions import db
-from evp.models import AuditLog, BallotEvidence, BallotReview, Candidate, Election, User, Ballot
+from evp.models import AuditLog, BallotIntegrity, BallotReview, Candidate, Election, User, Vote
 from evp.services import audit, ballot_integrity as integrity
-from evp.services.ballot_submission import ElectionIntegrityConflict, prepare_identity_separated_ballot as prepare_ballot, accept_identity_separated_ballot as accept_ballot
+from evp.services.ballot_submission import ElectionIntegrityConflict, prepare_ballot, accept_ballot
 from tests.ballot_helpers import post_ballot, review_fields
 
 URL = '/voter/elections/1'
@@ -28,7 +28,7 @@ def corrupt(kind):
         'name': "UPDATE candidate SET name='Changed identity' WHERE id=1",
         'description': "UPDATE candidate SET description='Changed platform' WHERE id=1",
         'order': 'UPDATE candidate SET display_order=display_order+1 WHERE id=1',
-        'evidence': "UPDATE ballot_evidence SET tag='deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef'",
+        'evidence': "UPDATE ballot_integrity SET tag='invalid'",
     }
     db.session.execute(db.text(statements[kind]))
     db.session.commit()
@@ -49,8 +49,8 @@ def test_corrupt_election_blocks_new_review_and_confirmation(app, client, first_
     assert b'Voting is unavailable' in response.data
     assert response.headers['Cache-Control'] == 'no-store'
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 1
-        assert db.session.scalar(db.select(db.func.count(BallotEvidence.ballot_id))) == 1
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
+        assert db.session.scalar(db.select(db.func.count(BallotIntegrity.vote_id))) == 1
         review = db.session.get(BallotReview, (first_vote, 1))
         if phase == 'prepare':
             assert review is None
@@ -69,7 +69,7 @@ def test_direct_service_cannot_prepare_review_for_changed_metadata(app, first_vo
         corrupt('name')
         with pytest.raises(ElectionIntegrityConflict):
             prepare_ballot(first_vote, 1, [1, 2, 3], integrity.new_nonce())
-        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 1
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
         assert db.session.get(BallotReview, (first_vote, 1)) is None
 
 
@@ -86,7 +86,7 @@ def test_restored_original_metadata_allows_existing_unconsumed_review(app, clien
         db.session.commit()
     assert client.post(URL + '/confirm', data=envelope).status_code == 302
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 2
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 2
 
 
 def test_no_previous_ballots_can_review_current_metadata(app, client, login):

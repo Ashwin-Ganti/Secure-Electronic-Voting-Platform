@@ -3,10 +3,8 @@ from random import SystemRandom
 from sqlalchemy.dialects.sqlite import insert
 
 from ..extensions import db
-from ..models import (
-    Ballot, BallotEvidence, BallotIntegrity, Candidate, ElectionTieDraw,
-    Vote, VotePreference, VoterParticipation, utc_now,
-)
+from ..models import Candidate, ElectionTieDraw, User, Vote, VotePreference, utc_now
+from ..security.permissions import Permission, role_has_permission
 from .eligibility import EligibilityDenied, check_eligibility
 
 
@@ -14,41 +12,6 @@ LEGACY_MESSAGE = (
     "This election contains legacy single-choice votes. Create a new election "
     "for full preferential voting; existing votes cannot supply missing preferences."
 )
-
-
-def existing_vote(user_id, election_id):
-    """Legacy participation projection only; never return choices or a ballot ID."""
-    return db.session.execute(db.select(Vote.user_id, Vote.election_id).where(
-        Vote.user_id == user_id, Vote.election_id == election_id)).first()
-
-
-def has_participated(user_id, election_id):
-    from .ballot_verification import identity_separated_schema_exists
-    if identity_separated_schema_exists() and db.session.get(
-            VoterParticipation, (user_id, election_id), populate_existing=True) is not None:
-        return True
-    # Historical identity projection preserves duplicate/status behavior before
-    # migration without selecting a candidate, legacy ballot ID or preferences.
-    return existing_vote(user_id, election_id) is not None
-
-
-def participated_election_ids(user_id):
-    from .ballot_verification import identity_separated_schema_exists
-    query = db.select(Vote.election_id).where(Vote.user_id == user_id)
-    if identity_separated_schema_exists():
-        query = query.union(db.select(VoterParticipation.election_id).where(
-            VoterParticipation.user_id == user_id))
-    return set(db.session.scalars(query))
-
-
-def has_recorded_ballots(election_id):
-    """Freeze candidate metadata for historical or separated accepted content."""
-    from .ballot_verification import identity_separated_schema_exists
-    models = [Vote, BallotIntegrity]
-    if identity_separated_schema_exists():
-        models.extend([Ballot, BallotEvidence])
-    return any(db.session.scalar(db.select(db.exists().where(model.election_id == election_id)))
-               for model in models)
 
 
 def has_legacy_votes(election_id):
@@ -69,11 +32,19 @@ def has_legacy_votes(election_id):
 
 def cast_vote(user, election, candidate_ids=None, *, payload=None, tag=None, session_binding=None):
     """SEC08 acceptance gate: unsigned calls cannot bypass review verification."""
-    from .ballot_submission import accept_identity_separated_ballot
+    from .ballot_submission import accept_ballot
     from .ballot_integrity import BallotIntegrityError
     if candidate_ids is not None or payload is None or tag is None:
         raise BallotIntegrityError()
-    return accept_identity_separated_ballot(user.id, election.id, payload, tag, session_binding)
+    return accept_ballot(user.id, election.id, payload, tag, session_binding)
+
+
+def receipt_election_id(receipt_code):
+    """SEC18 returns election membership only; never expose voter or choices."""
+    import re
+    if not isinstance(receipt_code, str) or re.fullmatch(r'[0-9a-f]{32}', receipt_code) is None:
+        return None
+    return db.session.scalar(db.select(Vote.election_id).where(Vote.receipt_id == receipt_code))
 
 
 def count_preferences(candidate_ids, ballots, draw_order=None):
@@ -183,11 +154,55 @@ def election_result(election):
 def are_results_public(election):
     return election.status == "closed" and bool(election.results_released)
 
+# SEC15 — Independent tally validation is performed by a separate engine using the verified ballot set.
+def validate_election_results(election, actor=None):
+    """SEC15: Independent Tally Validation"""
+    from .ballot_verification import load_verified_election_ballots
+    from . import audit
+
+    # AC1: First calculation (Primary engine)
+    primary_tally = election_result(election)
+
+    # AC1: Second calculation (Independent raw recalculation from accepted ballot set)
+    candidate_rows, ballots = load_verified_election_ballots(election.id)
+    candidates = [candidate.id for candidate in candidate_rows]
+
+    # Fix Issue 1: If a tie was broken by a saved tie draw, pass draw_order
+    draw = db.session.get(ElectionTieDraw, election.id)
+    draw_order = draw.candidate_order if draw else None
+    verification_tally = count_preferences(candidates, ballots, draw_order=draw_order)
+
+    # Fix Issue 2: Verify rounds as well to guarantee 100% mathematical match
+    is_match = (
+        primary_tally.get("winner") == verification_tally.get("winner") and
+        primary_tally.get("total") == verification_tally.get("total") and
+        primary_tally.get("rounds") == verification_tally.get("rounds")
+    )
+
+    # AC4: Tally validation outcome is recorded
+    status = "success" if is_match else "failure"
+    audit.record(
+        "integrity.tally_validation",
+        status,
+        actor=actor,                # Fix Issue 4: Attributes action to the releasing admin
+        target_type="election",
+        target_id=election.id,
+        details={"match": is_match},
+        commit=not is_match         # Fix Issue 3: Only commits on failure so release stays atomic
+    )
+
+    if not is_match:
+        raise ValueError("SEC15 Validation Failed: Independent tally calculations do not match.")
+
+    return True
+
 
 # SEC17 — Only an administrator can explicitly publish closed results.
 # The route commits this change together with its audit record.
 def release_election_results(user, election):
-    if user is None or user.role != "admin":
+    user_id = user.id if user is not None else None
+    user = db.session.get(User, user_id, populate_existing=True) if user_id is not None else None
+    if user is None or not role_has_permission(user.role, Permission.ADMIN_RESULTS_RELEASE):
         raise PermissionError(
             "Only authorised administrators can release election results."
         )
@@ -204,6 +219,11 @@ def release_election_results(user, election):
     db.session.refresh(election)
     if election.status != "closed" or election.results_released:
         raise ValueError("Election state changed; reload before publishing results.")
+    
+    # SEC15 Integration: Independently validate the tally before permitting approval.
+    # Pass user as actor so audit log records who triggered validation
+    validate_election_results(election, actor=user)
+
     election.results_released = True
     election.results_released_at = utc_now()
     election.results_released_by = user.id

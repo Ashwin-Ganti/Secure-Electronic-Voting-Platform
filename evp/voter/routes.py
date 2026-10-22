@@ -9,21 +9,26 @@ from ..extensions import db
 from ..models import Election, VoterRegistryLink
 from ..services import audit, ballot_integrity
 from ..services.ballot_submission import (
-    AlreadyVoted, BallotBusy, BallotConflict, ElectionIntegrityConflict,
-    prepare_identity_separated_ballot as prepare_ballot,
+    AlreadyVoted, BallotBusy, BallotConflict, ElectionIntegrityConflict, prepare_ballot,
 )
-from ..services.ballot_verification import (
-    StoredBallotIntegrityError, load_verified_election_ballots, has_identity_linked_ballots,
-)
-from ..services.voting import (
-    LEGACY_MESSAGE, cast_vote, has_participated, has_legacy_votes, participated_election_ids,
-)
+from ..services.ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
+from ..services.voting import LEGACY_MESSAGE, cast_vote, has_legacy_votes, receipt_election_id
+from ..services.participation import has_participated, participated_election_ids
 from ..services.eligibility import EligibilityDenied, EligibilityStatus, check_eligibility
 from ..services.forms import protected_form
 from ..services.registry import RegistryValidationError, link_voter_card
 from ..services.voting import are_results_public, get_election_tally
 
 bp = Blueprint("voter", __name__, url_prefix="/voter")
+
+
+@bp.after_request
+def prevent_voter_response_storage(response):
+    # SEC07 — Rankings, review envelopes and voter state must not be cached.
+    # This is a cache directive, not a promise of browser-history erasure.
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
 
 
 def _deny_ballot(election, decision):
@@ -88,7 +93,6 @@ def election_detail(election_id):
             return _duplicate_vote(election_id)
         return _recorded_ballot_page(election)
     legacy = has_legacy_votes(election.id)
-    migration_required = has_identity_linked_ballots(election.id)
     ranks = {}
     if request.method == "POST":
         ranks = {candidate.id: request.form.get(f"rank_{candidate.id}", "")
@@ -132,8 +136,6 @@ def election_detail(election_id):
         except EligibilityDenied as error:
             # SEC-01 — A revoked grant must not fall back to rendering a ballot.
             return _deny_ballot(election, error.decision)
-        except BallotConflict as error:
-            return _failure_page(str(error), 409)
         except ValueError as error:
             flash(str(error), "danger")
         else:
@@ -146,8 +148,7 @@ def election_detail(election_id):
         return _recorded_ballot_page(election)
     return render_template("voter/election.html", election=election,
                            vote=None, ranks=ranks,
-                           legacy=legacy, legacy_message=LEGACY_MESSAGE,
-                           migration_required=migration_required)
+                           legacy=legacy, legacy_message=LEGACY_MESSAGE)
 
 
 def _recorded_ballot_page(election, *, confirmation=False):
@@ -258,7 +259,7 @@ def confirm_ballot(election_id):
             len(request.form.getlist(key)) != 1 for key in request.form):
         return _rejected(election_id)
     try:
-        _accept_review(g.user, election, payload=request.form["payload"], tag=request.form["tag"],
+        accepted = _accept_review(g.user, election, payload=request.form["payload"], tag=request.form["tag"],
                   session_binding=session.get("ballot_binding"))
     except _ConfirmationAuditUnavailable:
         return _failure_page("Ballot verification is temporarily unavailable.", 503)
@@ -284,7 +285,14 @@ def confirm_ballot(election_id):
         audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
                                election_id=election_id, status=503, persist=False)
         return _failure_page("Your ballot was not accepted. Please try again later.", 503)
-    return redirect(url_for("voter.confirmation", election_id=election_id))
+    # SEC07 — Retire only the transient ballot binding after committed success.
+    # Keep authenticated login/MFA/session and authority checks unchanged.
+    session.pop('ballot_binding', None)
+    # SEC07 + SEC18 — Deliver the receipt once, via a fragment that is not sent
+    # in subsequent HTTP requests. No voter->receipt mapping goes into cookies,
+    # participation, query strings or database records. Later GETs stay generic.
+    return redirect(url_for("voter.confirmation", election_id=election_id,
+                            _anchor='receipt=' + accepted.receipt_id))
 
 
 @bp.get("/elections/<int:election_id>/confirmation")
@@ -294,6 +302,30 @@ def confirmation(election_id):
     if not has_participated(g.user.id, election.id):
         abort(404)
     return _recorded_ballot_page(election, confirmation=True)
+
+
+@bp.route('/verify', methods=['GET', 'POST'])
+def verify_receipt():
+    code = request.form.get('receipt_code', '').strip() if request.method == 'POST' else ''
+    searched = bool(code)
+    verified = False
+    if searched:
+        try:
+            identifier = receipt_election_id(code)
+            if identifier is not None:
+                load_verified_election_ballots(identifier)
+                verified = receipt_election_id(code) == identifier
+        except StoredBallotIntegrityError:
+            if not audit.security_failure('integrity.stored_ballot_failed', 'verification_failed',
+                                          election_id=identifier, status=409):
+                return _failure_page('Ballot verification is temporarily unavailable.', 503)
+            return _failure_page('Ballot verification failed.', 409)
+        except (ballot_integrity.BallotIntegrityConfigurationError, SQLAlchemyError):
+            db.session.rollback()
+            return _failure_page('Ballot verification is temporarily unavailable.', 503)
+        finally:
+            db.session.rollback()
+    return render_template('voter/verify.html', verified=verified, searched=searched)
 
 
 #SEC17: Public/Voter endpoint to view officially released results

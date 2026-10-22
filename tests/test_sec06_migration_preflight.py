@@ -1,162 +1,101 @@
-"""SEC-06 safe migration planning on generated fixtures and temporary copies."""
-from dataclasses import asdict
+"""SEC-06 migration checks use the canonical foundations conversion on copies."""
+from pathlib import Path
 import sqlite3
 
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine
 
+from evp import create_app
 from evp.extensions import db
-from evp.models import Ballot, BallotEvidence, BallotPreference, Election, User, Vote, VotePreference, VoterParticipation
 from evp.services.identity_separation import SeparationMigrationConflict, inspect_legacy_separation
-from tests.ballot_helpers import cast_vote
-
-
-def voter(name):
-    return db.session.scalar(db.select(User).where(User.username == name))
-
-
-def snapshot(engine):
-    with engine.connect() as connection:
-        return connection.connection.driver_connection.serialize()
+from tests.test_sec07_migration import legacy, snapshot
 
 
 @pytest.fixture
-def historical_copy(app, grant_eligibility, tmp_path):
-    # Trusted eligibility is provisioned only for this explicit second voter.
-    grant_eligibility('demo-voter2')
+def copied_legacy(app, legacy, grant_eligibility, tmp_path):
+    # Provision only this explicitly authorized post-migration test participant.
+    grant_eligibility('demo-voter3')
     with app.app_context():
-        election = db.session.get(Election, 1)
-        cast_vote(voter('demo-voter1'), election, [2, 1, 3])
-        cast_vote(voter('demo-voter2'), election, [3, 2, 1])
         db.session.remove()
-        destination = tmp_path / 'isolated-historical-copy.sqlite'
-        with sqlite3.connect('file:' + db.engine.url.database + '?mode=ro', uri=True) as source:
-            with sqlite3.connect(destination) as target:
-                source.backup(target)
-    engine = create_engine(f'sqlite:///{destination}')
-    yield engine
-    engine.dispose()
+        paths = {name: Path(db.engines[bind].url.database) for name, bind in [('app', None), ('registry', 'registry')]}
+    copies = {name: tmp_path / ('sec06-' + name + '-copy.sqlite') for name in paths}
+    for name, source in paths.items():
+        with sqlite3.connect(source.resolve().as_uri() + '?mode=ro', uri=True) as original:
+            with sqlite3.connect(copies[name]) as destination:
+                original.backup(destination)
+    clone = create_app({'TESTING': True, 'SECRET_KEY': app.config['SECRET_KEY'],
+        'AUDIT_HMAC_KEY': app.config['AUDIT_HMAC_KEY'],
+        'BALLOT_INTEGRITY_KEY': '11' * 32, 'BALLOT_INTEGRITY_KEY_ID': 'v1',
+        'BALLOT_INTEGRITY_VERIFICATION_KEYS': None,
+        'SQLALCHEMY_DATABASE_URI': f'sqlite:///{copies["app"]}',
+        'SQLALCHEMY_BINDS': {'registry': f'sqlite:///{copies["registry"]}'}})
+    yield clone
+    with clone.app_context():
+        db.session.remove()
+        for engine in db.engines.values():
+            engine.dispose()
 
 
-def test_preflight_on_copy_preserves_historical_counts_and_database_bytes(app, historical_copy):
+def test_check_on_copied_history_changes_neither_source_nor_copy(app, copied_legacy):
+    source_before, copy_before = snapshot(app), snapshot(copied_legacy)
+    with copied_legacy.app_context():
+        result = inspect_legacy_separation(db.engine)
+        assert (result.ballots, result.elections, result.state) == (2, 1, 'checked')
+        assert set(vars(result)) == {'ballots', 'elections', 'state'}
+    assert snapshot(app) == source_before
+    assert snapshot(copied_legacy) == copy_before
+
+
+def test_current_schema_check_is_not_a_claim_of_ballot_completeness(app):
     with app.app_context():
-        before = snapshot(historical_copy)
-        statements = []
-
-        def observe(connection, cursor, statement, parameters, context, executemany):
-            statements.append(statement.lstrip().split()[0].upper())
-
-        event.listen(historical_copy, 'before_cursor_execute', observe)
-        try:
-            report = inspect_legacy_separation(historical_copy)
-        finally:
-            event.remove(historical_copy, 'before_cursor_execute', observe)
-        assert set(statements) <= {'BEGIN', 'SELECT', 'PRAGMA'}
-        assert report.ballots == report.participation_pairs == 2
-        assert report.outstanding_review_rows == 2 and report.verified_source
-        election, = report.elections
-        assert election.first_choice_counts == ((2, 1), (3, 1))
-        assert election.verified_ranked == election.ballots == 2
-        assert snapshot(historical_copy) == before
-        # The report is an aggregate plan, never a stored voter-to-ballot map.
-        text = str(asdict(report))
-        assert all(field not in text for field in ('user_id', 'vote_id', 'payload', 'nonce', 'session_binding'))
+        result = inspect_legacy_separation()
+        assert result.state == 'already-current'
+        assert result.ballots == 0  # Explicit schema-state report, not a tally.
 
 
-def test_preflight_accepts_empty_existing_schema_without_writing(app):
-    with app.app_context():
-        before = snapshot(db.engine)
-        report = inspect_legacy_separation()
-        assert report.ballots == report.participation_pairs == 0 and report.verified_source
-        assert snapshot(db.engine) == before
+@pytest.mark.parametrize('damage', ['unsigned', 'ranking', 'tag', 'metadata', 'duplicate', 'orphan', 'wrong_key', 'audit'])
+def test_unsafe_source_is_refused_without_repair(copied_legacy, damage):
+    with copied_legacy.app_context():
+        with db.engine.begin() as connection:
+            statements = {
+                'unsigned': 'DELETE FROM ballot_integrity',
+                'ranking': 'DELETE FROM vote_preference WHERE rank=3',
+                'tag': "UPDATE ballot_integrity SET tag='bad'",
+                'metadata': "UPDATE candidate SET name='Changed meaning' WHERE id=1",
+                'orphan': 'INSERT INTO vote_preference(vote_id,candidate_id,rank) VALUES(999,1,1)',
+                'audit': "UPDATE audit_chain_head SET head_mac='bad'",
+            }
+            if damage in statements:
+                connection.exec_driver_sql(statements[damage])
+            elif damage == 'duplicate':
+                connection.exec_driver_sql('DROP INDEX uq_vote_user_election')
+                connection.exec_driver_sql('INSERT INTO vote(user_id,election_id,candidate_id,created_at) SELECT user_id,election_id,candidate_id,created_at FROM vote LIMIT 1')
+        if damage == 'wrong_key':
+            copied_legacy.config['BALLOT_INTEGRITY_KEY'] = '22' * 32
+        before = snapshot(copied_legacy)
+        with pytest.raises(SeparationMigrationConflict):
+            inspect_legacy_separation(db.engine)
+        assert snapshot(copied_legacy) == before
 
 
-def test_preflight_reads_old_schema_before_additive_target_tables_exist(app, historical_copy):
-    # Only this generated temporary copy is altered; never project instance data.
-    with historical_copy.begin() as connection:
-        for model in (BallotEvidence, BallotPreference, Ballot, VoterParticipation):
-            connection.exec_driver_sql(f'DROP TABLE {model.__tablename__}')
-    before = snapshot(historical_copy)
-    with app.app_context():
-        report = inspect_legacy_separation(historical_copy)
-        assert report.ballots == report.participation_pairs == 2
-        assert report.verified_source
-    assert snapshot(historical_copy) == before
+def test_copy_engine_requires_its_own_application_context(app, tmp_path):
+    other = create_engine(f'sqlite:///{tmp_path / "wrong-context.sqlite"}')
+    try:
+        with app.app_context(), pytest.raises(SeparationMigrationConflict, match='application context'):
+            inspect_legacy_separation(other)
+        assert not Path(other.url.database).exists()
+    finally:
+        other.dispose()
 
 
-def test_missing_vote_table_cannot_hide_orphan_history(app, historical_copy):
-    with historical_copy.begin() as connection:
-        connection.exec_driver_sql('DROP TABLE vote')
-    before = snapshot(historical_copy)
-    with app.app_context(), pytest.raises(SeparationMigrationConflict, match='without a vote table'):
-        inspect_legacy_separation(historical_copy)
-    assert snapshot(historical_copy) == before
-
-
-def test_pristine_copy_needs_no_schema_creation(app, tmp_path):
-    engine = create_engine(f'sqlite:///{tmp_path / "pristine.sqlite"}')
-    with app.app_context():
-        assert inspect_legacy_separation(engine).ballots == 0
-    with engine.connect() as connection:
-        assert connection.exec_driver_sql("SELECT count(*) FROM sqlite_master WHERE type='table'").scalar_one() == 0
-    engine.dispose()
-
-
-@pytest.mark.parametrize('ranked', [False, True])
-def test_unsigned_history_is_preserved_and_classified_without_certification(app, ranked):
-    with app.app_context():
-        record = Vote(user_id=voter('demo-voter1').id, election_id=1, candidate_id=1)
-        if ranked:
-            record.preferences = [VotePreference(candidate_id=candidate, rank=rank)
-                                  for rank, candidate in enumerate([1, 2, 3], 1)]
-        db.session.add(record)
-        db.session.commit()
-        before = snapshot(db.engine)
-        report = inspect_legacy_separation()
-        assert report.ballots == report.participation_pairs == 1
-        assert not report.verified_source
-        election, = report.elections
-        assert election.first_choice_counts == ((1, 1),)
-        assert election.unsigned_ranked == int(ranked)
-        assert election.legacy_single_choice == int(not ranked)
-        assert snapshot(db.engine) == before
-
-
-@pytest.mark.parametrize('corruption,match', [
-    ('duplicate', 'Duplicate voter/election'), ('orphan_preference', 'Orphan'),
-    ('bad_reference', 'reference'), ('bad_tag', 'integrity verification'),
-    ('bad_ranking', 'ranking'), ('metadata_change', 'integrity verification'),
-    ('target_nonempty', 'not empty'), ('missing_schema', 'schema is incomplete'),
-])
-def test_preflight_blocks_unsafe_history_without_repair(app, historical_copy, corruption, match):
-    with historical_copy.begin() as connection:
-        if corruption == 'duplicate':
-            connection.exec_driver_sql('DROP INDEX uq_vote_user_election')
-            connection.exec_driver_sql('INSERT INTO vote(user_id,election_id,candidate_id,created_at) SELECT user_id,election_id,candidate_id,created_at FROM vote LIMIT 1')
-        elif corruption == 'orphan_preference':
-            connection.exec_driver_sql('INSERT INTO vote_preference(vote_id,candidate_id,rank) VALUES(999,1,1)')
-        elif corruption == 'bad_reference':
-            connection.exec_driver_sql('UPDATE vote SET user_id=999 WHERE id=(SELECT min(id) FROM vote)')
-        elif corruption == 'bad_tag':
-            connection.exec_driver_sql("UPDATE ballot_integrity SET tag='broken'")
-        elif corruption == 'bad_ranking':
-            connection.exec_driver_sql('DELETE FROM vote_preference WHERE rank=3')
-        elif corruption == 'metadata_change':
-            connection.exec_driver_sql("UPDATE candidate SET name='Tampered test option'")
-        elif corruption == 'target_nonempty':
-            connection.execute(db.insert(Ballot).values(id='a' * 64, election_id=1, candidate_id=1))
-        else:
-            connection.exec_driver_sql('DROP TABLE ballot_integrity')
-    before = snapshot(historical_copy)
-    with app.app_context(), pytest.raises(SeparationMigrationConflict, match=match):
-        inspect_legacy_separation(historical_copy)
-    assert snapshot(historical_copy) == before
-
-
-def test_wrong_verification_key_cannot_certify_history(app, historical_copy):
-    with app.app_context():
-        before = snapshot(historical_copy)
-        app.config['BALLOT_INTEGRITY_KEY'] = '22' * 32
-        with pytest.raises(SeparationMigrationConflict, match='integrity verification'):
-            inspect_legacy_separation(historical_copy)
-        assert snapshot(historical_copy) == before
+@pytest.mark.parametrize('populated', [False, True])
+def test_previous_parallel_sec06_layout_is_never_silently_reinterpreted(copied_legacy, populated):
+    with copied_legacy.app_context():
+        with db.engine.begin() as connection:
+            connection.exec_driver_sql('CREATE TABLE ballot(id TEXT PRIMARY KEY)')
+            if populated:
+                connection.exec_driver_sql("INSERT INTO ballot VALUES('old-separated-ballot')")
+        before = snapshot(copied_legacy)
+        with pytest.raises(SeparationMigrationConflict, match='separately reviewed conversion'):
+            inspect_legacy_separation(db.engine)
+        assert snapshot(copied_legacy) == before

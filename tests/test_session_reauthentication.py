@@ -9,7 +9,7 @@ import pytest
 from evp.extensions import db
 from evp.models import (
     AuthenticatedSession, BallotReview, Candidate, Election, ElectionEligibility,
-    SyntheticCitizenProfile, SyntheticElector, User, Ballot, VoterElectionApproval,
+    SyntheticCitizenProfile, SyntheticElector, User, Vote, VoterElectionApproval,
 )
 from evp.services import sessions
 from tests.ballot_helpers import post_ballot, review_fields
@@ -175,7 +175,7 @@ def test_sec01_rechecks_current_authority_after_voter_reauthentication(app, clie
         assert response.status_code == 403
         assert b'name="rank_1"' not in response.data
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count()).select_from(Ballot)) == 0
+        assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 0
 
 
 def test_ineligible_voter_stays_ineligible_after_timeout_and_login(client, login, clock):
@@ -211,7 +211,7 @@ def test_unsubmitted_selection_is_not_saved_or_restored_after_timeout(app, clien
     clock["now"] += timedelta(seconds=600)
     assert client.post("/voter/elections/1", data=RANKS).headers["Location"] == "/login"
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count()).select_from(Ballot)) == 0
+        assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 0
         assert db.session.scalar(db.select(db.func.count()).select_from(BallotReview)) == 0
     login()
     page = client.get("/voter/elections/1")
@@ -221,7 +221,7 @@ def test_unsubmitted_selection_is_not_saved_or_restored_after_timeout(app, clien
         "rank_1": "3", "rank_2": "2", "rank_3": "1",
     }).status_code == 302
     with app.app_context():
-        assert db.session.scalar(db.select(Ballot)).candidate_id == 3
+        assert db.session.scalar(db.select(Vote)).candidate_id == 3
 
 
 def test_old_review_does_not_survive_reauthentication_as_an_acceptable_submission(app, client, login, clock):
@@ -235,7 +235,7 @@ def test_old_review_does_not_survive_reauthentication_as_an_acceptable_submissio
         assert "ballot_binding" not in state
     assert client.post("/voter/elections/1/confirm", data=old_review).status_code == 400
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count()).select_from(Ballot)) == 0
+        assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 0
     assert post_ballot(client, "/voter/elections/1", data=RANKS).status_code == 302
 
 

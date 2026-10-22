@@ -47,8 +47,8 @@ def verify(envelope, fields, **changes):
 
 
 def storage_fields(fields):
-    return {key: fields[key] for key in ('election_id', 'voter_id', 'candidate_set_digest', 'ranking')} | dict(
-        vote_id=57, first_choice_id=fields['ranking'][0], nonce_digest='ef' * 32, accepted_at=NOW)
+    return {key: fields[key] for key in ('election_id', 'candidate_set_digest', 'ranking')} | dict(
+        vote_id='57' * 32, first_choice_id=fields['ranking'][0])
 
 
 def test_unmodified_roundtrip_and_immutable_result(configured, fields):
@@ -215,9 +215,8 @@ def test_storage_roundtrip_requires_independent_expected_fields(configured, fiel
 
 
 @pytest.mark.parametrize('field,value', [
-    ('election_id', 10), ('voter_id', 13), ('vote_id', 58), ('first_choice_id', 7),
+    ('election_id', 10), ('vote_id', '58' * 32), ('first_choice_id', 7),
     ('ranking', [7, 31, 44]), ('candidate_set_digest', 'ff' * 32),
-    ('nonce_digest', 'ed' * 32), ('accepted_at', NOW + 1),
 ])
 def test_changed_storage_rows_fail(configured, fields, field, value):
     expected = storage_fields(fields)

@@ -1,5 +1,31 @@
 {% extends 'base.html' %}
 {% block content %}
-<div class="alert alert-success"><h1 class="h3">Vote recorded</h1><p class="mb-0">Your vote in {{ election.title }} has been recorded. Thank you.</p></div>
-<a class="btn btn-primary" href="{{ url_for('voter.dashboard') }}">Return to voter dashboard</a>
+<div class="row justify-content-center">
+  <div class="col-md-8 text-center">
+    <div class="card shadow-sm border-success mt-4">
+      <div class="card-header bg-success text-white">
+        <h2 class="h4 mb-0">Vote recorded</h2>
+      </div>
+      <div class="card-body py-5">
+        <h3 class="h5 mb-4">{{ election.title }}</h3>
+        <p class="lead">Your vote has been recorded. Thank you.</p>
+
+        <div class="alert alert-warning mt-4 text-start">
+          <h4 class="alert-heading h6"><i class="bi bi-shield-lock"></i> Your Privacy-Preserving Receipt</h4>
+          <p class="mb-2">Save the receipt when you first submit your ballot. It cannot be recovered from your account afterward and contains no voter identity or choices.</p>
+          <div class="bg-light p-3 border rounded text-center font-monospace fs-5 user-select-all">
+            <span id="receipt-code" aria-live="polite">No receipt is available on this page. Save it when first submitting your ballot.</span>
+          </div>
+          <noscript><p>Enable JavaScript to display and save your one-time receipt.</p></noscript>
+          <p class="small mt-2 mb-0 text-muted">Use this code to look up your recorded ballot. This does not prove inclusion in a published tally.</p>
+        </div>
+
+        <div class="mt-4">
+          <a class="btn btn-primary" href="{{ url_for('voter.dashboard') }}">Return to voter dashboard</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="{{ url_for('static', filename='js/receipt.js') }}" defer></script>
 {% endblock %}

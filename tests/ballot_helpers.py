@@ -3,7 +3,7 @@ from html.parser import HTMLParser
 
 from evp.services.ballot_integrity import new_nonce
 from evp.services.ballot_submission import prepare_ballot
-from evp.services.ballot_submission import accept_ballot
+from evp.services.voting import cast_vote as accept_vote
 
 
 def review_fields(response):
@@ -31,14 +31,9 @@ def post_ballot(client, url, *, data, follow_redirects=False):
 
 
 def cast_vote(user, election, ranking):
-    """Build explicitly historical signed fixtures; HTTP tests use post_ballot.
-
-    Legacy integrity/migration regressions still need the old stored format.
-    Production voting.cast_vote always uses identity-separated persistence.
-    """
     binding = new_nonce()
     envelope, _ = prepare_ballot(user.id, election.id, ranking, binding)
-    return accept_ballot(user.id, election.id, **envelope, session_binding=binding)
+    return accept_vote(user, election, **envelope, session_binding=binding)
 
 
 def current_candidate_digest(election_id):

@@ -3,10 +3,10 @@ import pytest
 
 from evp.extensions import db
 from evp.models import (
-    AuditLog, BallotEvidence, BallotReview, Election, SyntheticCitizenProfile,
-    SyntheticElector, User, Ballot, BallotPreference, VoterElectionApproval, VoterParticipation,
+    AuditLog, BallotIntegrity, BallotReview, Election, SyntheticCitizenProfile,
+    SyntheticElector, User, Vote, VotePreference, VoterElectionApproval,
 )
-from evp.services.ballot_submission import accept_identity_separated_ballot as accept_ballot
+from evp.services.ballot_submission import accept_ballot
 from evp.services.eligibility import EligibilityDenied
 from tests.ballot_helpers import post_ballot, review_fields
 
@@ -47,7 +47,7 @@ def test_current_eligibility_required_after_review_in_route_and_acceptance(app, 
         with pytest.raises(EligibilityDenied):
             accept_ballot(user_id, 1, **fields, session_binding=binding)
         assert not db.session.get(BallotReview, (user_id, 1)).consumed
-        for model in (Ballot, BallotPreference, BallotEvidence, VoterParticipation):
+        for model in (Vote, VotePreference, BallotIntegrity):
             assert db.session.scalar(db.select(db.func.count()).select_from(model)) == 0
 
 
@@ -65,10 +65,10 @@ def test_publication_and_public_results_reject_modified_ballots(app, client, log
         assert client.post('/admin/elections/1/release').status_code == 302
     with app.app_context():
         statements = {
-            'tag': "UPDATE ballot_evidence SET tag='deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef'",
-            'ranking': 'UPDATE ballot_preference SET rank=8 WHERE rank=1',
+            'tag': "UPDATE ballot_integrity SET tag='invalid'",
+            'ranking': 'UPDATE vote_preference SET rank=8 WHERE rank=1',
             'metadata': "UPDATE candidate SET name='Injected label' WHERE id=1",
-            'missing_evidence': 'DELETE FROM ballot_evidence',
+            'missing_evidence': 'DELETE FROM ballot_integrity',
         }
         db.session.execute(db.text(statements[damage]))
         db.session.commit()

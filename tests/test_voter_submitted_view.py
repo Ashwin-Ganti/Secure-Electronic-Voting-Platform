@@ -3,7 +3,7 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from evp.extensions import db
-from evp.models import Ballot, Candidate
+from evp.models import Candidate, Vote
 from tests.ballot_helpers import post_ballot
 
 URL = '/voter/elections/1'
@@ -37,7 +37,7 @@ def test_post_vote_pages_hide_unverified_metadata_and_confirmation(app, client, 
         if damage == 'metadata':
             db.session.execute(db.text("UPDATE candidate SET name='Changed identity', description='[test change]' WHERE id=1"))
         else:
-            db.session.execute(db.text("UPDATE ballot_evidence SET tag=:tag"), {'tag': 'ff' * 32})
+            db.session.execute(db.text("UPDATE ballot_integrity SET tag='bad'"))
         db.session.commit()
     response = client.get(url)
     assert response.status_code == 409
@@ -60,7 +60,7 @@ def test_repeat_post_does_not_show_form_or_create_another_vote(app, client, vote
     assert response.status_code == 409
     assert b'already voted' in response.data and b'<select' not in response.data
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 1
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
 
 
 def test_healthy_confirmation_still_works_without_preferences(client, voted):

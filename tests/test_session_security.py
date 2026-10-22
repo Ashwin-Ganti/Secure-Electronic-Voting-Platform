@@ -9,8 +9,8 @@ from sqlalchemy.exc import OperationalError
 
 from evp.extensions import db
 from evp.models import (
-    AuditLog, AuthenticatedSession, Ballot, BallotEvidence, BallotPreference,
-    Election, User, VoterElectionApproval, VoterParticipation,
+    AuditLog, AuthenticatedSession, BallotIntegrity, Election, User, Vote,
+    VotePreference, VoterElectionApproval,
 )
 from evp.services import audit, sessions
 from tests.ballot_helpers import post_ballot
@@ -131,9 +131,9 @@ def test_committed_ballot_and_integrity_rows_survive_timeout_and_reauthenticatio
         with app.app_context():
             return {model.__tablename__: [tuple(row) for row in db.session.execute(
                 db.select(model.__table__).order_by(*model.__table__.primary_key.columns)
-            )] for model in (Ballot, BallotPreference, BallotEvidence, VoterParticipation)}
+            )] for model in (Vote, VotePreference, BallotIntegrity)}
     before = accepted_rows()
-    assert len(before["ballot"]) == 1 and len(before["ballot_preference"]) == 3
+    assert len(before["vote"]) == 1 and len(before["vote_preference"]) == 3
     clock["now"] += timedelta(seconds=600)
     assert client.get("/voter/elections/1/confirmation").headers["Location"] == "/login"
     assert accepted_rows() == before

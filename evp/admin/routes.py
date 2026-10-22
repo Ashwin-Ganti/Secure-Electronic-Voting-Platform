@@ -17,7 +17,6 @@ from ..services.voting import (
     LEGACY_MESSAGE,
     election_result,
     has_legacy_votes,
-    has_recorded_ballots,
     release_election_results,
 )
 from types import SimpleNamespace
@@ -156,7 +155,7 @@ def create_candidate(election_id):
                            .values(status=Election.status)
                            .execution_options(synchronize_session=False))
         db.session.refresh(election)
-    if has_recorded_ballots(election_id):
+    if election.votes:
         flash("Candidates cannot be added after voting has begun.", "danger")
         return redirect(url_for("admin.manage_election", election_id=election.id))
     if request.method == "POST":

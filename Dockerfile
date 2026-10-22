@@ -8,8 +8,9 @@ COPY requirements.txt ./
 RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY evp/ ./evp/
+COPY gunicorn.conf.py ./
 EXPOSE 5056
-CMD ["python", "-m", "flask", "--app", "evp", "run", "--host=0.0.0.0", "--port=5056"]
+CMD ["python", "-m", "gunicorn", "--config", "gunicorn.conf.py", "evp:create_app()"]
 
 # Compose uses this development target so the existing pytest suite is available.
 FROM runtime AS development
@@ -19,9 +20,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssl \
 COPY requirements-dev.txt ./
 RUN python -m pip install --no-cache-dir -r requirements-dev.txt
 COPY tests/ ./tests/
+COPY tools/ ./tools/
+# SEC-04 inventory tests compare the documented policy with registered routes.
+COPY SEC04_POLICY.md ./SEC04_POLICY.md
 COPY scripts/ ./scripts/
 
-# Explicit SEC10 target; development remains on the existing Flask HTTP command.
+# Explicit SEC10 target; development uses the separate SEC-19 HTTP proxy/worker stack.
 FROM runtime AS secured
 RUN apt-get update && apt-get install -y --no-install-recommends openssl \
     && rm -rf /var/lib/apt/lists/*

@@ -4,7 +4,7 @@ from tests.ballot_helpers import post_ballot
 import pytest
 
 from evp.extensions import db
-from evp.models import Ballot, Election, ElectionEligibility, User, Vote, VoterParticipation
+from evp.models import Election, ElectionEligibility, User, Vote
 from evp.services.eligibility import EligibilityDenied
 from tests.ballot_helpers import cast_vote
 
@@ -20,7 +20,7 @@ def test_eligible_voter_can_view_and_submit_ballot(app, client, login):
     assert confirmation.request.path == "/voter/elections/1/confirmation"
     assert b"Vote recorded" in confirmation.data
     with app.app_context():
-        assert db.session.scalar(db.select(db.func.count(Ballot.id))) == 1
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
 
 
 @pytest.mark.parametrize("username,message", [
@@ -38,8 +38,7 @@ def test_denied_voter_never_receives_ballot_or_records_vote(app, client, login, 
     assert b"Alex Example" not in response.data
     assert b'name="rank_1"' not in response.data
     with app.app_context():
-        for model in (Ballot, Vote, VoterParticipation):
-            assert db.session.scalar(db.select(db.func.count()).select_from(model)) == 0
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
 
 def test_eligibility_is_rechecked_on_submission_after_ballot_view(app, client, login):
@@ -56,8 +55,7 @@ def test_eligibility_is_rechecked_on_submission_after_ballot_view(app, client, l
     assert response.status_code == 403
     assert b'name="rank_1"' not in response.data
     with app.app_context():
-        for model in (Ballot, Vote, VoterParticipation):
-            assert db.session.scalar(db.select(db.func.count()).select_from(model)) == 0
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
 
 def test_vote_service_rejects_ineligible_user_without_route(app):
@@ -65,8 +63,7 @@ def test_vote_service_rejects_ineligible_user_without_route(app):
         user = db.session.scalar(db.select(User).where(User.username == "demo-voter2"))
         with pytest.raises(EligibilityDenied, match="not eligible"):
             cast_vote(user, db.session.get(Election, 1), [1, 2, 3])
-        for model in (Ballot, Vote, VoterParticipation):
-            assert db.session.scalar(db.select(db.func.count()).select_from(model)) == 0
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
 
 @pytest.mark.parametrize("method", ["GET", "POST"])

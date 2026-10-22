@@ -7,7 +7,7 @@ import json
 import pytest
 
 from evp.extensions import db
-from evp.models import BallotEvidence, BallotReview, Candidate, Election, Ballot, BallotIntegrity, Vote, User
+from evp.models import BallotIntegrity, BallotReview, Candidate, Election, Vote
 from evp.services import ballot_integrity as integrity
 from tests.ballot_helpers import current_candidate_digest, post_ballot, review_fields
 from tests.test_ballot_integrity import snapshot
@@ -37,8 +37,8 @@ def test_metadata_change_after_review_rejects_confirmation(app, client, login, k
     response = client.post(URL + '/confirm', data=envelope)
     assert response.status_code == 400
     with app.app_context():
-        assert db.session.scalar(db.select(Ballot)) is None
-        assert db.session.scalar(db.select(BallotEvidence)) is None
+        assert db.session.scalar(db.select(Vote)) is None
+        assert db.session.scalar(db.select(BallotIntegrity)) is None
         assert not db.session.scalar(db.select(BallotReview)).consumed
 
 
@@ -121,15 +121,13 @@ def test_genuine_v1_review_rejected(app, client, login):
     old, _ = historical_v1(envelope['payload'], 'submission')
     assert client.post(URL + '/confirm', data=old).status_code == 400
     with app.app_context():
-        assert db.session.scalar(db.select(Ballot)) is None
+        assert db.session.scalar(db.select(Vote)) is None
 
 
 def test_v1_evidence_blocks_tally_and_new_submissions_without_rewriting_data(app, client, login, grant_eligibility):
     login()
-    from tests.ballot_helpers import cast_vote
+    post_ballot(client, URL, data=RANKS)
     with app.app_context():
-        voter = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
-        cast_vote(voter, db.session.get(Election, 1), [1, 2, 3])
         evidence = db.session.scalar(db.select(BallotIntegrity))
         old, data = historical_v1(evidence.payload, 'storage')
         evidence.version = 1
@@ -139,8 +137,7 @@ def test_v1_evidence_blocks_tally_and_new_submissions_without_rewriting_data(app
     grant_eligibility('demo-voter2')
     login('demo-voter2', 'TEST-ONLY-long-voter2-pass')
     response = client.post(URL, data=RANKS)
-    assert response.status_code == 409
-    assert b'temporarily unavailable' in response.data
+    assert b'older ballot evidence' in response.data
     login('demo-admin', 'TEST-ONLY-long-admin-pass')
     response = client.get('/admin/elections/1/results')
     assert response.status_code == 409
@@ -153,7 +150,7 @@ def test_v1_evidence_blocks_tally_and_new_submissions_without_rewriting_data(app
 
 
 def test_review_render_uses_prepared_snapshot_even_if_metadata_changes_after_commit(app, client, login, monkeypatch):
-    from evp.services.ballot_submission import prepare_identity_separated_ballot as prepare_ballot
+    from evp.services.ballot_submission import prepare_ballot
     login()
 
     def change_after_preparation(*args, **kwargs):
@@ -173,8 +170,8 @@ def test_unchanged_metadata_remains_verifiable_across_reads(app, client, login):
     post_ballot(client, URL, data=RANKS)
     with app.app_context():
         digest = current_candidate_digest(1)
-        evidence = db.session.scalar(db.select(BallotEvidence))
-        assert evidence.version == 2 and evidence.candidate_set_digest == digest
+        evidence = db.session.scalar(db.select(BallotIntegrity))
+        assert evidence.version == integrity.STORAGE_VERSION and evidence.candidate_set_digest == digest
     login('demo-admin', 'TEST-ONLY-long-admin-pass')
     for _ in range(2):
         assert client.get('/admin/elections/1/results').status_code == 200
