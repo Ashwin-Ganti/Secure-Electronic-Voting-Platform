@@ -2,10 +2,71 @@
 {% block content %}
 <h1>Official Election Results</h1>
 <h2 class="h4">{{ election.title }}</h2>
-<p>Total votes recorded: <strong>{{ total }}</strong></p>
-<table class="table"><thead><tr><th>Candidate / option</th><th>Vote count</th></tr></thead><tbody>
-{% for candidate, count in rows %}<tr><td>{{ candidate.name }}</td><td>{{ count }}</td></tr>
-{% else %}<tr><td colspan="2">No candidates.</td></tr>{% endfor %}
-</tbody></table>
-<a class="btn btn-primary mt-3" href="{{ url_for('voter.dashboard') }}">Back to dashboard</a>
+<p>Total valid ballots: <strong>{% if result %}{{ result.total }}{% else %}{{ total }}{% endif %}</strong></p>
+
+{% if counting_error %}
+    <div class="alert alert-warning">
+        <strong>Notice:</strong> {{ counting_error }}
+    </div>
+    <h3 class="h5 mt-4">First-Preference Tally</h3>
+    <table class="table">
+        <thead><tr><th>Candidate / option</th><th>Vote count</th></tr></thead>
+        <tbody>
+        {% for candidate, count in rows %}<tr><td>{{ candidate.name }}</td><td>{{ count }}</td></tr>
+        {% else %}<tr><td colspan="2">No candidates.</td></tr>{% endfor %}
+        </tbody>
+    </table>
+{% elif result %}
+    {% if result.winner %}
+        <div class="alert alert-success mt-4">
+            <h3 class="h5 mb-0">Winner: <strong>{{ candidate_names[result.winner] }}</strong></h3>
+        </div>
+    {% elif result.tied %}
+        <div class="alert alert-warning mt-4">
+            <h3 class="h5 mb-0">Unresolved Tie Between: 
+            {% for cid in result.tied %}{{ candidate_names[cid] }}{% if not loop.last %}, {% endif %}{% endfor %}
+            </h3>
+        </div>
+    {% endif %}
+
+    <h3 class="h5 mt-4">Instant-Runoff Elimination Rounds</h3>
+    <div class="row g-3">
+    {% for round in result.rounds %}
+        <div class="col-md-6">
+            <div class="card h-100 border-secondary">
+                <div class="card-header bg-light">
+                    <strong>Round {{ loop.index }}</strong>
+                </div>
+                <div class="card-body py-2">
+                    <table class="table table-sm mb-2">
+                        <thead><tr><th>Candidate</th><th>Votes</th></tr></thead>
+                        <tbody>
+                            {% for cid, count in round.counts.items() %}
+                            <tr>
+                                <td>{{ candidate_names[cid] }}</td>
+                                <td>{{ count }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                    {% if round.eliminated %}
+                        <div class="text-danger small mt-2 border-top pt-2">
+                            <i class="bi bi-x-circle"></i> <em>Eliminated: {{ candidate_names[round.eliminated] }}</em>
+                            {% if round.tie_break %}
+                                <br><span class="text-muted">(Tie-break method: {{ round.tie_break.method }})</span>
+                            {% endif %}
+                        </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    {% else %}
+        <p>No counting rounds available.</p>
+    {% endfor %}
+    </div>
+{% endif %}
+
+<div class="mt-4">
+    <a class="btn btn-primary" href="{{ url_for('voter.dashboard') }}">Back to dashboard</a>
+</div>
 {% endblock %}

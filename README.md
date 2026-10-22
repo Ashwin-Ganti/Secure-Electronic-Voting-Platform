@@ -21,6 +21,11 @@ admins, SEC12 audit logging, SEC13 dual authorisation and SEC17 result publishin
 is synthetic, and this prototype must not be described as a production voting
 system or a real electoral-roll integration.
 
+SEC-05 adds server-managed inactivity timeouts: **3 minutes for administrators**
+and **10 minutes for voters**, followed by full re-authentication through the
+existing login/MFA flow. See [SEC-05 implementation and verification](docs/SEC05.md)
+for policy, architecture, acceptance-criteria evidence and demonstration steps.
+
 ## Technology stack
 
 Python, Flask, Flask-SQLAlchemy / SQLAlchemy, SQLite, Jinja templates, Bootstrap
@@ -64,12 +69,16 @@ No Bootstrap JavaScript is needed.
 │   ├── services/registry.py   # SEC-01 verified card links and admin approvals
 │   ├── services/forms.py      # CSRF tokens for the new SEC-01 forms
 │   ├── services/passwords.py  # Password policy and credential assessments
+│   ├── services/sessions.py   # SEC-05 authoritative role-aware session records
+│   ├── services/session_guard.py # SEC-05 request enforcement and activity refresh
 │   ├── data/                  # Licensed offline common-password list
 │   ├── services/audit.py      # SEC12 tamper-evident audit log
 │   ├── services/mfa.py        # SEC03 authenticator codes for voters and admins
 │   ├── services/approvals.py  # SEC13 dual authorisation for status changes
+│   ├── services/monitoring.py # SEC14 monitoring rules and security alerts
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
+├── docs/SEC05.md              # Session policy, traceability and verification
 ├── tests/                    # Isolated SQLite functional tests
 └── instance/                 # Generated local SQLite data; Git-ignored
 ```
@@ -337,6 +346,11 @@ candidates, votes, MFA and audit data) and all managed synthetic registry tables
 Both stores are reset together so stale registry election IDs are not reused.
 `create_all()` does not migrate an existing schema. Future model changes will
 need a deliberate migration approach or a reset of disposable demo data.
+SEC-02 adds a targeted, non-reset index upgrade to `init-db` and `seed-demo`:
+stop application writers, back up both stores and run `init-db` before serving
+the updated code. Historical duplicate voter/election pairs block the upgrade
+for maintainer review; no votes are silently removed. See [SEC-02 design and
+upgrade guidance](SEC02_DESIGN.md).
 
 ## DEMO-ONLY credentials
 
@@ -531,7 +545,9 @@ deleting, election deletion, or general account editing/deletion screens.
 | ElectorVerificationCredential | SEC-01 registry database: elector reference and salted verification-code hash |
 | VoterElectionApproval | SEC-01 application database: voter/election key, current card reference, approved flag, reviewing admin and review time |
 | PasswordPolicyAssessment | Application database: user key, assessed credential digest, policy version and compliance flag |
+| AuthenticatedSession | SEC-05 application database: token digest, user, credential digest, creation/activity/revocation timestamps |
 | ApprovalRequest | SEC13: election, from/to status, state, requested by/at, decided by/at |
+| SecurityAlert | SEC14: time, rule, severity, message, username or IP, acknowledged by/at |
 | ElectionTieDraw | Saved elimination priority for unresolved closed-election ties |
 
 Only authenticated voters with a current authoritative eligibility grant and
@@ -572,10 +588,32 @@ be inferred. No reset is required.
 
 Vote records directly link voter identities to their selections. This is
 intentional for the baseline and must be revisited if ballot secrecy is selected
-as a future requirement. The legacy `vote` table itself has no voter/election unique constraint. New SEC08
-acceptance requires a matching evidence row whose voter/election pair and nonce
-digest are unique, and serializes eligibility checks with acceptance. Raw unsigned
-service calls are rejected.
+as a future requirement. SEC-02 now enforces a unique voter/election pair on the
+`vote` table through `uq_vote_user_election`. SEC08 acceptance also requires a
+matching evidence row whose voter/election pair and nonce digest are unique,
+and serializes eligibility checks with acceptance. Raw unsigned service calls
+are rejected. Existing databases need the non-reset index upgrade described above.
+
+## SEC-02 duplicate-vote prevention
+
+Atomic single-use server-side review consumption and a database unique index
+allow at most one accepted ballot per voter/election, including concurrent
+requests. Acceptance commits the consumed review, Vote, full preferences and
+integrity evidence together; failure rolls them back together. A duplicate POST
+returns 409 with "You have already voted in this election." Temporary SQLite
+lock contention returns 503 and can be retried. Ordinary post-vote GET pages
+and the existing confirmation remain available through SEC08 verification.
+
+SEC-01 eligibility, voter/admin MFA, password-policy session checks, SEC08,
+SEC12, SEC13 and SEC17 remain in place. SEC-05 timeouts are absent on this
+branch. The implementation retains identifiable ballots pending SEC-06 and
+adds no broader SEC-09 token architecture. SQLite remains a local prototype
+with one writer at a time.
+
+See [SEC-02 design, AC1–AC12 traceability, concurrency evidence, migration and
+manual verification](SEC02_DESIGN.md). Dedicated tests are in
+`tests/test_participation_schema.py`, `tests/test_sec02_acceptance.py`,
+`tests/test_sec02_routes.py` and `tests/test_sec02_security.py`.
 
 ## Routes
 
@@ -601,6 +639,8 @@ service calls are rejected.
 | GET | `/admin/audit` | SEC12 audit log and integrity check |
 | GET | `/admin/approvals` | SEC13 pending and recent approval requests |
 | POST | `/admin/approvals/<id>/<approve, reject or cancel>` | SEC13 decide a request |
+| GET | `/admin/alerts` | SEC14 open and acknowledged security alerts |
+| POST | `/admin/alerts/<id>/acknowledge` | SEC14 mark an alert as reviewed |
 | GET | `/voter/` | Open elections dashboard |
 | GET, POST | `/voter/card` | Verify/link own card; view election eligibility |
 | GET, POST | `/voter/elections/<id>` | Candidate display and authenticated ballot review |
@@ -617,6 +657,12 @@ an election-specific control, not a full RBAC redesign.
 ```bash
 python -m pytest -q
 ```
+
+SEC-05 tests cover policy boundaries, protected routes, re-authentication and
+audit/workflow regressions in `tests/test_session_policy.py`,
+`tests/test_session_timeouts.py`, `tests/test_session_reauthentication.py` and
+`tests/test_session_security.py`. They control server time without waiting for
+real inactivity periods. See [the SEC-05 guide](docs/SEC05.md) for targeted commands.
 
 Tests use temporary application AND registry SQLite files, independent of the
 development databases. Coverage
@@ -643,6 +689,9 @@ databases; production routes never accept that test helper or client grants.
 SEC13 tests are in `tests/test_approvals_service.py` (approval rules) and
 `tests/test_approvals_pages.py` (pages and `create-admin`). The `change_status`
 fixture requests a change as `demo-admin` and approves it as `demo-admin2`.
+
+SEC14 tests are in `tests/test_monitoring.py` (rules, including normal activity
+that must not raise alerts) and `tests/test_alerts_page.py` (alerts page).
 
 ## Continuous integration with GitHub Actions
 
@@ -908,8 +957,9 @@ this does not make it a real electoral roll.
 
 Decision statuses are `ELIGIBLE`, `NOT_ELIGIBLE`, `NO_REGISTRY_RECORD`,
 `INACTIVE_OR_INVALID`, `NOT_AUTHENTICATED`, and `REGISTRY_UNAVAILABLE`.
-Only `ELIGIBLE` allows ballot access. Existing election-open, candidate-membership
-and basic duplicate-submission checks remain separate business rules.
+Only `ELIGIBLE` allows ballot access. Election-open and candidate-membership
+checks remain separate. SEC-02 adds database-enforced duplicate-vote prevention
+and atomic single-use acceptance; neither login nor a client field grants eligibility.
 
 ### Card verification and administrator approval
 
@@ -1141,6 +1191,49 @@ reported rather than suppressed and did not fail the verification suite.
 - Ballots still link users to choices. Password hashing and normal framework
   defaults remain enabled. This is a local coursework prototype.
 
+## SEC14 Security Monitoring and Anomaly Alerting
+
+Issue #21. Every new SEC12 audit log entry is checked against a few simple
+rules in `evp/services/monitoring.py`. When a rule matches, a security alert is
+saved and shown to administrators.
+
+### Rules
+
+All rules look at the last 10 minutes of the audit log.
+
+| Rule | Raised when | Severity |
+| --- | --- | --- |
+| `failed_logins_user` | 5 failed logins for the same username | medium |
+| `failed_logins_ip` | 10 failed logins from the same IP address, any usernames | high |
+| `mfa_failures` | 3 wrong MFA codes for one account (the password was correct) | high |
+| `access_denied` | 5 blocked requests by one account to pages outside its role | medium |
+| `self_approval` | An admin tries to approve their own SEC13 request | high |
+
+The same rule does not raise another alert for the same username or IP address
+within the 10 minutes, so one attack does not flood the page. A single wrong
+password or MFA code is normal and does not raise anything.
+
+### Reviewing alerts
+
+Admins open **Security alerts** from the dashboard (a red badge shows how many
+are open). Each alert shows the time, severity, rule and a short message.
+**Acknowledge** records which admin reviewed it and when, and writes
+`alert.acknowledge` to the audit log. Voters cannot see or acknowledge alerts.
+
+### Demo
+
+1. Log out, then try to log in as `demo-voter2` with a wrong password 5 times.
+2. Log in as `demo-admin`. The dashboard shows **Security alerts 1**.
+3. Open it to see the `failed_logins_user` alert, then click **Acknowledge**.
+
+### Known limitations
+
+- Alerts are only shown in the app; there are no emails or other notifications.
+- Thresholds are fixed in code (`monitoring.py`) rather than configurable.
+- Rules run when an event is logged, so they only see what the audit log records.
+- Monitoring raises alerts but does not block anyone. Account lockout and rate
+  limiting are separate requirements.
+
 ## SEC13 Dual Authorisation for Sensitive Election Changes
 
 Issue #20. Changing an election's status (open, close or back to draft) needs two
@@ -1346,17 +1439,21 @@ This modifies demo data permanently. Reset the demo database afterwards
   tallying; it does not detect deletion of a complete ballot/evidence pair or a
   rollback of the whole database.
 
-- The duplicate submission check does not prevent concurrent submissions.
+- SEC-02 prevents duplicate accepted ballots using SQLite writer serialization
+  and database uniqueness; SQLite still permits only one writer at a time.
 - CSRF protection covers SEC-01 registration, card-linking, review and password
   forms; other baseline state-changing forms still need broader CSRF coverage.
 - Election status and candidate management are deliberately permissive.
-- There are no schema migrations yet.
+- Schema upgrades are targeted procedures, including SEC-02's non-reset unique
+  index upgrade; there is no general-purpose migration framework.
 
 Intentionally deferred controls include password recovery,
-lockout, rate limiting, advanced session management and RBAC, application-wide CSRF protection,
-security headers, security monitoring, ballot secrecy/anonymity,
+lockout, rate limiting, session controls beyond the SEC-05 inactivity lifecycle
+(such as an absolute session lifetime and session-management UI), RBAC redesign,
+application-wide CSRF protection,
+security headers, ballot secrecy/anonymity,
 encrypted ballots or storage, vote signatures, cryptographic integrity,
-ballot anti-replay mechanisms, secure token architecture, and
+broader SEC-09 anti-replay mechanisms and secure token architecture, and
 other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,
 including template escaping; they have not been deliberately disabled.
 

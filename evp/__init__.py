@@ -23,6 +23,7 @@ def create_app(test_config=None):
     from .cli import register_commands
     from .services.forms import csrf_token
     from .services import mfa, passwords
+    from .services.session_guard import enforce_session, refresh_activity
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
@@ -31,9 +32,11 @@ def create_app(test_config=None):
     app.jinja_env.globals["registry_csrf_token"] = csrf_token
     app.jinja_env.globals.update(password_min_length=passwords.MIN_LENGTH,
                                 password_max_length=passwords.MAX_LENGTH)
+    app.after_request(refresh_activity)
 
     @app.before_request
     def load_user():
+        g.session_activity = None  # SEC-05 — Activity markers belong to one request.
         user_id = session.get("user_id")
         g.user = db.session.get(User, user_id) if user_id is not None else None
         if g.user is None or request.endpoint == "static":
@@ -47,10 +50,16 @@ def create_app(test_config=None):
             g.user = None
             flash("Please log in again to verify your current credentials.", "warning")
             return redirect(url_for("auth.login"))
+        # SEC-05 — Expire authenticated state before any protected view, CSRF
+        # form handler, eligibility lookup or application mutation can execute.
+        timeout_response = enforce_session()
+        if timeout_response is not None or g.user is None:
+            return timeout_response
         # Password policy — Enforce the update on GET and POST centrally, not
         # merely by hiding dashboard links or trusting a client session flag.
         if (passwords.needs_password_change(g.user)
                 and request.endpoint not in {"auth.change_password", "auth.logout"}):
+            g.session_activity = None  # A policy-denied request is not activity.
             return redirect(url_for("auth.change_password"))
 
     @app.get("/")
