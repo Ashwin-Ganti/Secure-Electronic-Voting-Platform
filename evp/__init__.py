@@ -68,4 +68,11 @@ def create_app(test_config=None):
     def error_page(error):
         return render_template("error.html", error=error), error.code
 
+    @app.errorhandler(500)
+    def internal_error(error):
+        from .services import audit
+        audit.security_failure("application.error", "unhandled_error", status=500)
+        # Avoid querying failed/expired ORM state through the shared navigation.
+        return "The service encountered an unexpected error.", 500, {"Cache-Control": "no-store"}
+
     return app

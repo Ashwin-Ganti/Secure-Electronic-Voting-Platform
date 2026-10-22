@@ -1898,8 +1898,8 @@ not explicitly enabled; those skips are not evidence that gateway TLS works.
 This provides a reproducible local secured deployment. Staging/production require
 an environment-specific hostname, certificates, trust and deployment configuration;
 a managed hosting gateway can replace Caddy when it provides equivalent verified
-transport. Complete workflow acceptance testing and operational threat-model
-documentation remain the next increments.
+transport. Workflow acceptance evidence and operational threat modelling are documented
+in the increment 4 and increment 5 sections below.
 
 Gateway implementation reference: [Caddy verified upstream TLS and Host handling](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy).
 
@@ -1962,6 +1962,113 @@ The existing GitHub Actions `Pytest` job keeps its name and normal regression
 coverage. A separate `SEC10 TLS integration` job enables the live Docker checks on
 the existing workflow triggers. Its configuration is included for review; local
 execution does not claim that the hosted Actions job has already run. Docker-only
-skips in an ordinary local run are not proof of AC3. Threat modelling, deployment
-review and final certificate-operation documentation remain increment 5; these
-checks do not certify this demonstration prototype for production use.
+skips in an ordinary local run are not proof of AC3. These checks do not certify
+this demonstration prototype for production use; see increment 5 for the threat
+model and operational review.
+
+
+### SEC10 increment 5: threat model and operations
+
+The tracked [SEC10 threat model and operator guide](docs/security/SEC10-operations.md)
+contains the architecture/trust-boundary diagram, UML sequence, attack tree, STRIDE
+assessment, AC1–AC3 evidence map, certificate inspection/rotation and failure
+handling, staging/production checklist and remaining issue boundaries. The guide
+is under `docs/security/` so the existing ignore rule for root `docs/*.md` planning
+files does not hide it. No ignore rules or local planning-document policy changed.
+
+TLS rollout does not require a database reset. Existing schema incompatibilities
+(such as missing SEC17 `election.results_released` columns) need separate migration
+review: `init-db` creates missing tables but does not upgrade existing columns.
+Do not use `--reset` as an implicit transport setup step; it deletes both stores.
+The local certificate generator also does not install trust, move its CA signing
+key offline, automate renewal or configure a production hostname. Those operator
+actions and the chosen hosting architecture must be reviewed explicitly.
+
+## Security incidents and SEC08 tamper detections
+
+Admins can open `/admin/audit` and choose **Failures** or **Denied**, or use
+`/admin/audit?outcome=failure`. The entire SEC12 HMAC chain is verified before the
+filtered newest entries are displayed. Authentication/authorization events already
+recorded by SEC12 remain available. New failure paths use the same signed chain;
+there is no new table or database migration.
+
+| Event | Detection |
+| --- | --- |
+| `integrity.stored_ballot_failed` | Stored vote, preferences, evidence or candidate snapshot fails verification on a post-vote/confirmation page or operator scan |
+| `integrity.tally_blocked` | Admin/public tally or fresh result publication fails stored verification |
+| `integrity.submission_rejected` | Invalid reviewed envelope, election integrity failure or oversized submission |
+| `integrity.submission_conflict` | Conflicting/repeated confirmation; this may be an ordinary retry, not malicious activity |
+| `integrity.verification_unavailable` | Verification configuration/storage prevents a check; not proof of tampering |
+| `security.csrf_rejected` | A protected form token is absent or invalid |
+| `application.error` | Unhandled application error returning 500 |
+| `transport.request_rejected` | Direct WSGI admission rejects host, plaintext write, unknown scheme or downgraded secured configuration; server event only |
+| `audit.chain_verification_failed` | Admin page or `audit-verify` detects an invalid audit chain; independent server event, with existing audit-page verification record preserved |
+| `audit.persistence_failed` | An incident could not be written to the audit store; independent server event only |
+
+Each new incident has a UTC **detection** timestamp, fixed event/reason code and,
+for SEC08 events, an election ID. Ballot-related incidents deliberately omit voter
+identity, source IP, vote IDs, preferences, payloads, tags and keys. Operational
+error text, SQL statements, request URLs/query strings and form contents are not
+copied into these records. An integrity failure can result from corruption,
+legacy/missing evidence or wrong configuration as well as an attacker; it does not
+identify the person who made a direct SQL edit or the exact original edit time.
+
+Failure handlers roll back failed/pending changes before appending their audit
+entry, so recording an incident cannot commit a rejected ballot. Invalid data
+remains blocked; an incident-write failure on an integrity rejection yields an
+unavailable response rather than a success. When storage has already failed, no
+additional database query is attempted to record the incident. Healthy read-only
+post-vote pages do not create incident entries.
+
+The dedicated Python logger `evp.security.events` also emits sanitized JSON with
+`detected_at`, `action`, `reason`, `status` and optional `election_id` to the normal
+server logging pipeline. This provides evidence when the database audit write
+fails. These independent log records are **not HMAC-protected** and need operator
+retention/access control; no external log collector or alerting service is set up.
+Existing framework/server diagnostic logging is separate from this event stream.
+Pre-Flask transport rejections only emit server events, preserving the rule that
+plaintext admission must not open Flask sessions or access the database. Requests
+rejected by Caddy or TLS handshakes never reach Flask and are not recorded by this
+application trail; their separate gateway/transport observability remains outside
+this change.
+
+Inspect the secured app's server output with:
+
+```bash
+docker compose -f compose.secure.yaml logs --since 1h app
+```
+
+For ordinary development Compose use `docker compose logs --since 1h web`.
+
+Run an operator scan without accepting, repairing or re-signing any ballot:
+
+```bash
+python -m flask --app evp verify-ballots
+python -m flask --app evp verify-ballots --election-id 1
+```
+
+Use the same loaded environment and original integrity keys as the application.
+For a running secured Docker deployment:
+
+```bash
+docker compose -f compose.secure.yaml exec -T app \
+  python -m flask --app evp verify-ballots
+```
+
+The command scans the specified election or all current elections, records detected
+failures and exits nonzero if any check fails or is unavailable. Successful scans
+report only election IDs/status; no ballot content is printed or rewritten.
+It is an operator-triggered scan, not a background database watcher. Verification
+also runs at the existing protected reads/submission/tally boundaries. It cannot
+detect every arbitrary database edit: information never authenticated by SEC08,
+or deletion of both a ballot and all its evidence without an independent inventory,
+requires additional trusted monitoring/backups. Scheduling scans, alerts and
+broader recovery belong to separately reviewed SEC14/20 work.
+
+To reproduce a tamper detection, use a disposable synthetic election with an
+accepted signed ballot. Alter one evidence tag or candidate snapshot inside its
+application container, then open its post-vote page or run `verify-ballots`. Expect
+409 on the page (503 if incident persistence is unavailable), a failed scan and a
+new timestamped incident visible to an MFA-authenticated administrator. Do not
+edit live ballots for a demonstration, re-sign changed data, or reset databases
+to conceal an incident; investigate against independently known-good evidence.

@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 
 from werkzeug.wrappers import Request, Response
 
+from .events import emit
+
 
 class TransportConfigurationError(RuntimeError):
     def __init__(self):
@@ -81,7 +83,9 @@ class _TransportMiddleware:
         self.policy = policy
 
     def __call__(self, environ, start_response):
-        def deny(message, status):
+        def deny(message, status, reason):
+            # Preserve admission before Flask/session/DB; stderr event only.
+            emit('transport.request_rejected', reason, status)
             return Response(message, status=status, content_type='text/plain; charset=utf-8',
                             headers={'Cache-Control': 'no-store'})(environ, start_response)
 
@@ -89,22 +93,22 @@ class _TransportMiddleware:
         # silently downgrade if a later setting disables the secured policy.
         if (self.app.debug or self.app.config.get('SESSION_COOKIE_SECURE') is not True
                 or self.app.config.get('SESSION_COOKIE_HTTPONLY') is not True):
-            return deny('Secured transport is temporarily unavailable.', 503)
+            return deny('Secured transport is temporarily unavailable.', 503, 'secured_configuration_changed')
         try:
             host, port = _authority(Request(environ).host)
         except (ValueError, TypeError):
-            return deny('Invalid request host.', 400)
+            return deny('Invalid request host.', 400, 'invalid_host')
         if host != self.policy.hostname:
-            return deny('Invalid request host.', 400)
+            return deny('Invalid request host.', 400, 'invalid_host')
         scheme = environ.get('wsgi.url_scheme')
         if scheme != 'https':
             if scheme == 'http' and environ.get('REQUEST_METHOD') in ('GET', 'HEAD'):
                 return Response('', status=302, headers={
                     'Location': self.policy.origin + '/', 'Cache-Control': 'no-store'
                 })(environ, start_response)
-            return deny('HTTPS is required.', 403)
+            return deny('HTTPS is required.', 403, 'plaintext_write' if scheme == 'http' else 'invalid_scheme')
         if (port or 443) != self.policy.port:
-            return deny('Invalid request host.', 400)
+            return deny('Invalid request host.', 400, 'invalid_host')
 
         def secured_response(status, headers, exc_info=None):
             # Also protects HTTPS redirects/errors, including session save output.

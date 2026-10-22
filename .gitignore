@@ -222,6 +222,7 @@ SSSA3/
 
 # Ignore documentation markdown files and other system files
 /docs/*.md
+!/docs/security/*.md
 /.vscode/
 .DS_Store
 
