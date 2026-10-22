@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import secrets
 from unicodedata import normalize
 
 from sqlalchemy import DDL, event
@@ -20,7 +21,6 @@ class User(db.Model):
     __table_args__ = (db.CheckConstraint("role IN ('voter', 'admin')"),)
 
     elections = db.relationship("Election", foreign_keys="Election.created_by", back_populates="creator")
-    votes = db.relationship("Vote", back_populates="user")
     # SEC-01 — A stored account link identifies which synthetic elector to query;
     # it is not an eligibility decision or proof of real-world identity.
     registry_link = db.relationship("VoterRegistryLink", back_populates="user", uselist=False)
@@ -128,26 +128,31 @@ class Candidate(db.Model):
                 "description": self.description, "display_order": self.display_order}
 
 
-class Vote(db.Model):
-    # SEC-02 — The accepted row is permanent participation state in this
-    # identifiable baseline. BallotReview.consumed is the atomic single-use
-    # claim; the database also rejects a second accepted row for this pair.
-    __table_args__ = (
-        db.Index("uq_vote_user_election", "user_id", "election_id", unique=True),
-        db.Index("uq_vote_receipt_id", "receipt_id", unique=True),
-    )
+class VoterParticipation(db.Model):
+    """SEC07 participation state without a reference to any accepted ballot.
 
-    id = db.Column(db.Integer, primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    A participation record has no identifier shared with an accepted ballot.
+    This boundary alone does not provide secrecy against server observation.
+    """
+    __tablename__ = "voter_participation"
+    __table_args__ = {'sqlite_with_rowid': False}
+
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), primary_key=True)
+
+
+class Vote(db.Model):
+    # SEC07 — An independently random identifier has no voter/review relationship.
+    # VoterParticipation is the separate permanent duplicate-vote guard.
+    __table_args__ = (db.Index('uq_vote_receipt_id', 'receipt_id', unique=True),
+                      {'sqlite_with_rowid': False})
+    id = db.Column(db.String(64), primary_key=True, default=lambda: secrets.token_hex(32))
     election_id = db.Column(db.Integer, db.ForeignKey("election.id"), nullable=False)
     candidate_id = db.Column(db.Integer, db.ForeignKey("candidate.id"), nullable=False)
-    created_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
-
-    # SEC-18 — Opaque lookup token; historical ballots retain NULL receipts.
-    # This does not anonymize the underlying identifiable Vote record.
+    # SEC07 + SEC18 — Necessary opaque receipt lookup, never linked to a voter.
+    # Historical ballots keep NULL; do not reconstruct receipts through identity.
     receipt_id = db.Column(db.String(64), nullable=True)
 
-    user = db.relationship("User", back_populates="votes")
     election = db.relationship("Election", back_populates="votes")
     candidate = db.relationship("Candidate", back_populates="votes")
     # candidate_id retains the first choice for compatibility with existing SQLite
@@ -169,17 +174,14 @@ class BallotReview(db.Model):
 
 class BallotIntegrity(db.Model):
     """SEC08 evidence written atomically with each accepted ballot."""
-    vote_id = db.Column(db.Integer, db.ForeignKey("vote.id"), primary_key=True)
-    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    __table_args__ = {'sqlite_with_rowid': False}
+    vote_id = db.Column(db.String(64), db.ForeignKey("vote.id"), primary_key=True)
     election_id = db.Column(db.Integer, db.ForeignKey("election.id"), nullable=False)
-    nonce_digest = db.Column(db.String(64), nullable=False, unique=True)
     candidate_set_digest = db.Column(db.String(64), nullable=False)
-    accepted_at = db.Column(db.BigInteger, nullable=False)
     version = db.Column(db.Integer, nullable=False)
     key_id = db.Column(db.String(32), nullable=False)
     payload = db.Column(db.Text, nullable=False)
     tag = db.Column(db.String(64), nullable=False)
-    __table_args__ = (db.UniqueConstraint("user_id", "election_id"),)
 
 
 class ElectionTieDraw(db.Model):
@@ -190,16 +192,16 @@ class ElectionTieDraw(db.Model):
 
 
 class VotePreference(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    vote_id = db.Column(db.Integer, db.ForeignKey("vote.id"), nullable=False)
+    vote_id = db.Column(db.String(64), db.ForeignKey("vote.id"), primary_key=True)
     candidate_id = db.Column(db.Integer, db.ForeignKey("candidate.id"), nullable=False)
-    rank = db.Column(db.Integer, nullable=False)
+    rank = db.Column(db.Integer, primary_key=True)
     vote = db.relationship("Vote", back_populates="preferences")
     candidate = db.relationship("Candidate")
     __table_args__ = (
         db.UniqueConstraint("vote_id", "candidate_id"),
         db.UniqueConstraint("vote_id", "rank"),
         db.CheckConstraint("rank > 0"),
+        {'sqlite_with_rowid': False},
     )
 
 

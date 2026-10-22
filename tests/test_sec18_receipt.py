@@ -1,5 +1,6 @@
 import re
 import sqlite3
+from urllib.parse import urlsplit
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
@@ -45,14 +46,19 @@ RANKS = {'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}
 
 def test_accepted_receipt_is_displayed_and_publicly_lookupable(app, client, login):
     login()
-    response = post_ballot(client, URL, data=RANKS, follow_redirects=True)
-    assert response.status_code == 200
-    assert b'Vote recorded' in response.data
+    response = post_ballot(client, URL, data=RANKS)
+    assert response.status_code == 302
     assert response.headers['Cache-Control'] == 'no-store'
     with app.app_context():
         receipt = db.session.scalar(db.select(Vote.receipt_id))
         assert re.fullmatch(r'[0-9a-f]{32}', receipt)
-        assert receipt.encode() in response.data
+        assert urlsplit(response.headers['Location']).fragment == 'receipt=' + receipt
+    confirmation = client.get(response.headers['Location'])
+    assert b'Vote recorded' in confirmation.data
+    assert b'js/receipt.js' in confirmation.data
+    assert receipt.encode() not in confirmation.data
+    with client.session_transaction() as browser:
+        assert receipt not in repr(dict(browser))
     public = app.test_client()
     verified = public.post('/voter/verify', data={'receipt_code': receipt})
     assert verified.status_code == 200 and b'Ballot Verified' in verified.data
@@ -81,7 +87,7 @@ def test_historical_ballot_without_receipt_keeps_confirmation(app, client, login
     response = client.get(URL + '/confirmation')
     assert response.status_code == 200
     assert b'Vote recorded' in response.data
-    assert b'No receipt is available for this historical ballot.' in response.data
+    assert b'No receipt is available on this page.' in response.data
 
 
 def test_receipt_failure_rolls_back_ballot_and_review(app, client, login, monkeypatch):
@@ -102,22 +108,22 @@ def test_receipt_collision_does_not_accept_partial_second_ballot(app, client, lo
     login()
     fields = review_fields(client.post(URL, data=RANKS))
     with monkeypatch.context() as receipt_patch:
-        receipt_patch.setattr('evp.services.ballot_submission.secrets.token_hex', lambda *_: 'ab' * 16)
+        receipt_patch.setattr('evp.services.ballot_submission.new_receipt_id', lambda: 'ab' * 16)
         assert client.post(URL + '/confirm', data=fields).status_code == 302
     grant_eligibility('demo-voter2')
     login('demo-voter2', 'TEST-ONLY-long-voter2-pass')
     fields = review_fields(client.post(URL, data=RANKS))
     with monkeypatch.context() as receipt_patch:
-        receipt_patch.setattr('evp.services.ballot_submission.secrets.token_hex', lambda *_: 'ab' * 16)
+        receipt_patch.setattr('evp.services.ballot_submission.new_receipt_id', lambda: 'ab' * 16)
         assert client.post(URL + '/confirm', data=fields).status_code == 503
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
-        assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(VotePreference.vote_id))) == 3
         assert db.session.scalar(db.select(db.func.count()).select_from(BallotIntegrity)) == 1
-        assert sorted(db.session.scalars(db.select(BallotReview.consumed)).all()) == [False, True]
+        assert list(db.session.scalars(db.select(BallotReview.consumed))) == [False]
 
 
-def test_receipt_upgrade_preserves_historical_rows_and_is_repeatable(tmp_path):
+def test_receipt_upgrade_does_not_bypass_sec07_legacy_migration(tmp_path):
     path = tmp_path / 'legacy.sqlite'
     with sqlite3.connect(path) as connection:
         connection.execute('CREATE TABLE vote (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, '
@@ -129,15 +135,14 @@ def test_receipt_upgrade_preserves_historical_rows_and_is_repeatable(tmp_path):
                       'SQLALCHEMY_BINDS': {'registry': f'sqlite:///{tmp_path / "registry.sqlite"}'}})
     try:
         runner = app.test_cli_runner()
+        with sqlite3.connect(path) as connection:
+            before = connection.execute('SELECT * FROM vote ORDER BY id').fetchall()
         for _ in range(2):
             result = runner.invoke(args=['init-db'])
-            assert result.exit_code == 0, result.output
+            assert result.exit_code != 0 and 'SEC07' in result.output
         with sqlite3.connect(path) as connection:
-            assert connection.execute('SELECT id, user_id, created_at, receipt_id FROM vote ORDER BY id').fetchall() == [
-                (1, 1, '2026-01-01', None), (2, 2, '2026-01-02', None)]
-            connection.execute("UPDATE vote SET receipt_id='one-code' WHERE id=1")
-            with pytest.raises(sqlite3.IntegrityError):
-                connection.execute("UPDATE vote SET receipt_id='one-code' WHERE id=2")
+            assert connection.execute('SELECT * FROM vote ORDER BY id').fetchall() == before
+            assert 'receipt_id' not in {row[1] for row in connection.execute('PRAGMA table_info(vote)')}
     finally:
         with app.app_context():
             db.session.remove()
@@ -166,7 +171,7 @@ def test_receipt_upgrade_conflict_preserves_existing_database(tmp_path, conflict
                       'SQLALCHEMY_BINDS': {'registry': f'sqlite:///{tmp_path / "registry.sqlite"}'}})
     try:
         result = app.test_cli_runner().invoke(args=['init-db'])
-        assert result.exit_code != 0 and 'SEC-18' in result.output
+        assert result.exit_code != 0 and 'SEC07' in result.output
         with sqlite3.connect(path) as connection:
             assert connection.execute('SELECT * FROM vote ORDER BY id').fetchall() == before
             assert connection.execute('PRAGMA table_info(vote)').fetchall() == columns
@@ -175,3 +180,21 @@ def test_receipt_upgrade_conflict_preserves_existing_database(tmp_path, conflict
             db.session.remove()
             for engine in db.engines.values():
                 engine.dispose()
+
+
+@pytest.mark.parametrize('damage', ['tag', 'candidate'])
+def test_public_receipt_cannot_verify_tampered_ballots(app, client, login, damage):
+    login()
+    assert post_ballot(client, URL, data=RANKS).status_code == 302
+    with app.app_context():
+        receipt = db.session.scalar(db.select(Vote.receipt_id))
+        if damage == 'tag':
+            db.session.execute(db.text("UPDATE ballot_integrity SET tag='bad'"))
+        else:
+            db.session.execute(db.text("UPDATE candidate SET name='PRIVATE-TAMPER' WHERE id=1"))
+        db.session.commit()
+    response = app.test_client().post('/voter/verify', data={'receipt_code': receipt})
+    assert response.status_code == 409
+    for private in (receipt.encode(), b'PRIVATE-TAMPER', b'demo-voter1', b'Ballot Verified'):
+        assert private not in response.data
+    assert response.headers['Cache-Control'] == 'no-store'

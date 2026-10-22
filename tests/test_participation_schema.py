@@ -1,4 +1,4 @@
-"""SEC-02 checkpoint 1: database enforcement and non-destructive upgrades."""
+"""SEC07 participation enforcement and non-destructive legacy compatibility gate."""
 import sqlite3
 
 import pytest
@@ -6,20 +6,20 @@ from sqlalchemy.exc import IntegrityError
 
 from evp import create_app
 from evp.extensions import db
-from evp.models import Candidate, Election, User, Vote
+from evp.models import Candidate, Election, User, Vote, VoterParticipation
 
 
 def test_database_rejects_second_vote_for_same_pair(app):
     with app.app_context():
         voter_id = db.session.scalar(db.select(User.id).where(User.username == "demo-voter1"))
-        db.session.add(Vote(user_id=voter_id, election_id=1, candidate_id=1))
+        db.session.add(VoterParticipation(user_id=voter_id, election_id=1))
         db.session.commit()
-        db.session.add(Vote(user_id=voter_id, election_id=1, candidate_id=2))
+        db.session.add(VoterParticipation(user_id=voter_id, election_id=1))
         with pytest.raises(IntegrityError):
             db.session.commit()
         db.session.rollback()
-        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
-        assert db.session.scalar(db.select(Vote.candidate_id)) == 1
+        assert db.session.scalar(db.select(db.func.count(VoterParticipation.user_id))) == 1
+        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
 
 def test_uniqueness_is_per_voter_and_election(app):
@@ -31,12 +31,12 @@ def test_uniqueness_is_per_voter_and_election(app):
         db.session.add_all([other, candidate])
         db.session.flush()
         db.session.add_all([
-            Vote(user_id=voters[0].id, election_id=1, candidate_id=1),
-            Vote(user_id=voters[1].id, election_id=1, candidate_id=2),
-            Vote(user_id=voters[0].id, election_id=other.id, candidate_id=candidate.id),
+            VoterParticipation(user_id=voters[0].id, election_id=1),
+            VoterParticipation(user_id=voters[1].id, election_id=1),
+            VoterParticipation(user_id=voters[0].id, election_id=other.id),
         ])
         db.session.commit()
-        assert db.session.scalar(db.select(db.func.count(Vote.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(VoterParticipation.user_id))) == 3
 
 
 @pytest.fixture
@@ -60,19 +60,17 @@ def historical_app(tmp_path):
             engine.dispose()
 
 
-def test_upgrade_preserves_historical_vote_and_is_repeatable(historical_app):
+def test_legacy_upgrade_is_blocked_without_rewriting_rows(historical_app):
     app, path = historical_app
     with sqlite3.connect(path) as connection:
-        before = connection.execute("SELECT id, user_id, election_id, candidate_id, created_at FROM vote").fetchall()
+        before = connection.execute("SELECT * FROM vote").fetchall()
     for _ in range(2):
         result = app.test_cli_runner().invoke(args=["init-db"])
-        assert result.exit_code == 0, result.output
+        assert result.exit_code != 0
+        assert "explicit verified storage upgrade" in result.output
     with sqlite3.connect(path) as connection:
-        assert connection.execute("SELECT id, user_id, election_id, candidate_id, created_at FROM vote").fetchall() == before
-        # SEC-18 adds a nullable receipt without changing historical vote fields.
-        assert connection.execute("SELECT receipt_id FROM vote").fetchall() == [(None,)]
-        with pytest.raises(sqlite3.IntegrityError):
-            connection.execute("INSERT INTO vote (id, user_id, election_id, candidate_id, created_at) VALUES (8, 2, 3, 5, '2026-02-01 00:00:00')")
+        assert connection.execute("SELECT * FROM vote").fetchall() == before
+        assert connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("vote",)]
 
 
 @pytest.mark.parametrize("command", ["init-db", "seed-demo"])
@@ -83,8 +81,7 @@ def test_historical_duplicates_stop_upgrade_without_deletion(historical_app, com
         before = connection.execute("SELECT * FROM vote ORDER BY id").fetchall()
     result = app.test_cli_runner().invoke(args=[command])
     assert result.exit_code != 0
-    assert "historical duplicate votes" in result.output
-    assert "voter_id=2, election_id=3, rows=2" in result.output
+    assert "legacy or incompatible ballot schema" in result.output
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT * FROM vote ORDER BY id").fetchall() == before
         assert connection.execute("PRAGMA index_list(vote)").fetchall() == []
@@ -103,6 +100,29 @@ def test_incompatible_named_index_blocks_upgrade(historical_app, definition):
         before = connection.execute("SELECT * FROM vote").fetchall()
     result = app.test_cli_runner().invoke(args=["init-db"])
     assert result.exit_code != 0
-    assert "unexpected definition" in result.output
+    assert "legacy or incompatible ballot schema" in result.output
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT * FROM vote").fetchall() == before
+
+
+def test_receipt_upgrade_preserves_current_anonymous_ballot_and_evidence(app):
+    from evp.models import BallotIntegrity
+    from tests.ballot_helpers import cast_vote
+    with app.app_context():
+        voter = db.session.scalar(db.select(User).where(User.username == 'demo-voter1'))
+        election = db.session.get(Election, 1)
+        vote_id = cast_vote(voter, election, [candidate.id for candidate in election.candidates]).id
+        payload = db.session.get(BallotIntegrity, vote_id).payload
+        db.session.remove()
+        with db.engine.begin() as connection:
+            # Simulate the SEC07 schema before foundation added SEC18 receipts.
+            connection.exec_driver_sql('DROP INDEX uq_vote_receipt_id')
+            connection.exec_driver_sql('ALTER TABLE vote DROP COLUMN receipt_id')
+    for _ in range(2):
+        result = app.test_cli_runner().invoke(args=['init-db'])
+        assert result.exit_code == 0, result.output
+    with app.app_context():
+        assert db.session.get(Vote, vote_id).receipt_id is None
+        assert db.session.get(BallotIntegrity, vote_id).payload == payload
+        assert not hasattr(Vote, 'user_id')
+        assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation)) == 1

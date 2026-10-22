@@ -38,10 +38,12 @@ def test_verified_registration_approval_ranked_vote_and_controlled_publication(
     response = post_ballot(client, "/voter/elections/1", data=RANKING, follow_redirects=True)
     assert response.request.path == "/voter/elections/1/confirmation"
     with app.app_context():
-        ballot = db.session.scalar(db.select(Vote).where(Vote.user_id == user_id))
+        ballot = db.session.scalar(db.select(Vote))
+        from evp.models import VoterParticipation
+        assert db.session.get(VoterParticipation, (user_id, 1)) is not None
         assert ballot.candidate_id == 2
         assert [p.candidate_id for p in ballot.preferences] == [2, 3, 1]
-        assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 3
+        assert db.session.scalar(db.select(db.func.count(VotePreference.vote_id))) == 3
 
     # Closing requires SEC13; closure alone must not publish SEC17 results.
     change_status(1, "closed")
@@ -92,4 +94,4 @@ def test_revocation_after_ranked_ballot_display_blocks_submission(
     assert response.status_code == 403 and b'name="rank_1"' not in response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
-        assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(VotePreference.vote_id))) == 0
