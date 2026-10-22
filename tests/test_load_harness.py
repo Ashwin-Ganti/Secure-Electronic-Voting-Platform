@@ -127,3 +127,23 @@ def test_snapshot_allows_only_activity_refresh_and_detects_protected_state_chang
         db.session.get(Election, 1).title = "Changed protected test election"
         db.session.commit()
     assert protected_snapshot(app) != before
+
+
+def test_load_verification_uses_sec07_participation_and_review_cleanup(app, client, login):
+    from evp.models import VoterParticipation
+    from evp.services.ballot_verification import StoredBallotIntegrityError
+    from tests.ballot_helpers import post_ballot
+    from tools.load_fixtures import LoadFixture
+    login()
+    assert post_ballot(client, "/voter/elections/1", data={
+        "rank_1": "1", "rank_2": "2", "rank_3": "3"}).status_code == 302
+    verifier = object.__new__(LoadFixture)
+    verifier.app = app
+    result = verifier.verify_ballots()
+    assert result["votes"] == result["participations"] == result["integrity_evidence"] == 1
+    assert result["consumed_reviews"] == 0
+    with app.app_context():
+        db.session.execute(db.delete(VoterParticipation))
+        db.session.commit()
+    with pytest.raises(StoredBallotIntegrityError):
+        verifier.verify_ballots()

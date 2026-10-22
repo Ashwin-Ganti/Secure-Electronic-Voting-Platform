@@ -86,7 +86,9 @@ approvals, audit state or session identities. It then checks:
 - Both stores pass SQLite structural and foreign-key checks.
 - The existing audit-chain verifier passes.
 - Existing SEC08 verification accepts stored ballots and tallies.
-- Vote, preference, integrity-evidence and consumed-review counts match.
+- Vote, preference and integrity-evidence counts match participation and verified
+  tallies. Completed reviews have been deleted under SEC07; retained consumed
+  reviews must be zero. No voter-to-ballot association is reconstructed.
 - The post-load voter adds exactly one valid vote.
 
 Counts accumulate while a disposable volume is retained. Each profile adds one

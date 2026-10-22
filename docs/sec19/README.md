@@ -1,5 +1,9 @@
 # SEC-19 — Recorded prototype measurements
 
+> Original SEC-19 checkpoint evidence predates the foundations integration.
+> Current SEC07 storage uses separate participation and deletes completed reviews.
+> See [integration findings and fresh validation](INTEGRATION.md) for the combined code.
+
 Measured on 22 October 2026, using a disposable Docker project on the maintainer's
 macOS machine. The application container reported Linux/aarch64, 10 visible CPUs,
 Python 3.14.8, Gunicorn 26.2.0 and SQLite 3.46.1. Visible CPUs are not a guarantee of

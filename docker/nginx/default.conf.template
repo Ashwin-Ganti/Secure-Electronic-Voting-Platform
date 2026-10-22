@@ -60,7 +60,7 @@ server {
     location = /health/live { proxy_pass http://evp_app; }
     location = /health/ready { proxy_pass http://evp_app; }
 
-    location ~ ^/(login|register|password|mfa(/setup)?)$ {
+    location ~ ^/(login|register|forgot-password|password|mfa(/setup)?)$ {
         limit_req zone=general burst=${EVP_GENERAL_BURST} nodelay;
         limit_req zone=authentication burst=${EVP_AUTH_BURST} nodelay;
         proxy_pass http://evp_app;

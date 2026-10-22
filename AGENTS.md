@@ -44,7 +44,8 @@ Git operations are controlled manually by the project maintainer.
 - Preserve normal framework defaults, including Jinja escaping.
 - Do not describe the functional baseline as a secure or production voting system.
 - Demo credentials are public and development-only; never reuse for real accounts.
-- Vote retains its first-choice candidate and full VotePreference rankings; ballot secrecy is deferred.
+- SEC07 stores anonymous ballot IDs and separate voter participation; preserve review cleanup.
+- Vote retains first-choice candidate and full VotePreference rankings without voter identity fields.
 - Preserve foundations preferential counting, voter/admin MFA, SEC13 status-change approvals and SEC17 publishing alongside SEC-01 gates.
 - Eligibility approval and dual approval of election status are separate workflows.
 - The duplicate submission check is simple business logic, not a security control.
@@ -162,3 +163,11 @@ and repository-settings restrictions still apply.
 - Preserve SEC13 two-admin status changes and voter/admin MFA/password policy.
 - Integrity keys are independent local configuration; never print or commit them.
 - Isolate both SQLite binds in tests and provision eligibility only per scenario.
+
+## SEC-19 integration maintenance
+
+- Keep health.live and health.ready explicitly public in SEC-04 policy and route inventory.
+- Preserve SEC07 participation uniqueness, anonymous ballots and completed-review deletion.
+- Load verification compares votes, participation, evidence and tally counts; consumed reviews must be zero.
+- Proxy header trust is for HTTP development only; SEC10 secured mode rejects it.
+- Keep compose.secure.yaml, its secured image target and the TLS CI job intact.

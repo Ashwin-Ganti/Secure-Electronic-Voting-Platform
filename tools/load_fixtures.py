@@ -22,7 +22,7 @@ from evp import create_app
 from evp.extensions import db
 from evp.models import (
     BallotIntegrity, BallotReview, Candidate, Election, ElectorVerificationCredential,
-    MfaCredential, SyntheticCitizenProfile, SyntheticElector, User, Vote, VotePreference,
+    MfaCredential, SyntheticCitizenProfile, SyntheticElector, User, Vote, VotePreference, VoterParticipation,
 )
 from evp.services import audit
 from evp.services.database_resilience import check_database_integrity
@@ -156,14 +156,18 @@ class LoadFixture:
             votes = db.session.scalar(db.select(db.func.count()).select_from(Vote).where(Vote.election_id == 1))
             evidence = db.session.scalar(db.select(db.func.count()).select_from(BallotIntegrity).where(BallotIntegrity.election_id == 1))
             preferences = db.session.scalar(db.select(db.func.count()).select_from(VotePreference).join(Vote).where(Vote.election_id == 1))
+            participation = db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation).where(
+                VoterParticipation.election_id == 1))
+            # SEC07 deletes completed reviews atomically; retained consumed rows
+            # are a regression, not evidence of successful acceptance.
             consumed = db.session.scalar(db.select(db.func.count()).select_from(BallotReview).where(
                 BallotReview.election_id == 1, BallotReview.consumed.is_(True)))
-            if not (all(integrity.values()) and chain and votes == evidence == consumed == result["total"]
+            if not (all(integrity.values()) and chain and votes == evidence == participation == result["total"] and consumed == 0
                     and preferences == votes * len(election.candidates)):
                 raise RuntimeError("Post-load data verification failed")
             db.session.rollback()  # Release verification's existing write lock.
             return {"votes": votes, "preferences": preferences, "integrity_evidence": evidence,
-                    "consumed_reviews": consumed, "sqlite_integrity": integrity,
+                    "participations": participation, "consumed_reviews": consumed, "sqlite_integrity": integrity,
                     "audit_chain_valid": chain, "stored_ballots_verified": True}
 
     def runtime(self):

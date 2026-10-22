@@ -99,6 +99,8 @@ Permission names are the exact declarations in the policy module.
 
 | Endpoint | URL | Methods | Policy / expected role |
 | --- | --- | --- | --- |
+| `health.live` | `/health/live` | GET | Public process liveness; no user lookup or session refresh |
+| `health.ready` | `/health/ready` | GET | Public dependency readiness; no user lookup or session refresh |
 | `index` | `/` | GET | Public routing entry; existing handler redirects to login/dashboard |
 | `static` | `/static/<path:filename>` | GET | Public assets |
 | `auth.login` | `/login` | GET, POST | Public authentication flow |

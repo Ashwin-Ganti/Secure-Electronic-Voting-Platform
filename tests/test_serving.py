@@ -38,7 +38,15 @@ def test_invalid_worker_configuration_fails_startup(monkeypatch, name, value):
 
 
 @pytest.fixture
-def proxy_app(app):
+def proxy_app(app, monkeypatch):
+    from evp.security import permissions
+    from evp.security.permissions import Access, RoutePolicy
+    public = RoutePolicy(access=Access.PUBLIC)
+    monkeypatch.setattr(permissions, "ROUTE_POLICIES", {
+        **permissions.ROUTE_POLICIES,
+        "origin": {"GET": public, "HEAD": public,
+                   "OPTIONS": RoutePolicy(access=Access.AUTOMATIC_OPTIONS)},
+    })
     instances = []
     def make(trusted):
         configured = create_app({**app.config, "TRUST_PROXY_HEADERS": trusted})
@@ -81,3 +89,10 @@ def test_existing_audit_receives_proxy_supplied_client_address(proxy_app):
             AuditLog.action == "auth.login", AuditLog.outcome == "failure"
         ).order_by(AuditLog.sequence.desc()))
         assert entry.source_ip == "203.0.113.8"
+
+
+def test_secured_transport_cannot_trust_forwarded_scheme(app):
+    with pytest.raises(ValueError, match="TRUST_PROXY_HEADERS"):
+        create_app({**app.config, "TRUST_PROXY_HEADERS": True,
+                    "SEC10_TRANSPORT_MODE": "secured",
+                    "SEC10_HTTPS_ORIGIN": "https://evp.test:5443"})

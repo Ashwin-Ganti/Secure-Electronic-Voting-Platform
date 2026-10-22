@@ -1,5 +1,9 @@
 # SEC-19 — Election-Service Availability and Load Resilience
 
+> Original SEC-19 checkpoint evidence predates the foundations integration.
+> Current SEC07 storage uses separate participation and deletes completed reviews.
+> See [integration findings and fresh validation](INTEGRATION.md) for the combined code.
+
 ## Requirement and boundary
 
 "The voting platform shall remain responsive under the agreed prototype workload

@@ -21,6 +21,9 @@ def create_app(test_config=None):
     from .services.database_resilience import install_database_resilience
     install_database_resilience(app)
     if app.config["TRUST_PROXY_HEADERS"]:
+        # SEC10 requires the genuine TLS socket scheme, never proxy claims.
+        if app.config["SEC10_TRANSPORT_MODE"] != "development":
+            raise ValueError("TRUST_PROXY_HEADERS is only supported in development mode")
         # SEC-19 — Compose keeps Gunicorn internal; Nginx overwrites these two
         # headers. Preserve real-client audit/SEC14 attribution through one hop.
         from werkzeug.middleware.proxy_fix import ProxyFix

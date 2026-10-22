@@ -19,7 +19,7 @@ from evp import create_app
 from evp.extensions import db
 from evp.models import (
     AuditLog, AuthenticatedSession, BallotIntegrity, BallotReview, User, Vote,
-    VotePreference,
+    VotePreference, VoterParticipation,
 )
 from evp.services import audit
 from evp.services.database_resilience import check_database_integrity
@@ -51,7 +51,7 @@ def test_real_proxy_throttled_confirmation_cannot_mutate_ballot_or_session():
             return {
                 "counts": {model.__tablename__: db.session.scalar(
                     db.select(db.func.count()).select_from(model)
-                ) for model in (Vote, VotePreference, BallotIntegrity, BallotReview, AuditLog)},
+                ) for model in (Vote, VotePreference, VoterParticipation, BallotIntegrity, BallotReview, VoterParticipation, AuditLog)},
                 "activity": list(db.session.scalars(db.select(AuthenticatedSession.last_activity_at))),
                 "consumed": db.session.scalar(db.select(BallotReview.consumed)),
             }
