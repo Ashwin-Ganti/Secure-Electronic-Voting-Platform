@@ -191,3 +191,35 @@ def verify_chain(key=None):
 
     return VerificationResult(ok=not problems, checked=len(entries),
                               head_sequence=head.sequence if head else 0, problems=problems)
+
+
+def security_failure(action, reason, *, election_id=None, status=409, persist=True):
+    """Persist a sanitized detection after rollback; never commit a failed action.
+
+    Emit independently first, so an unavailable audit store does not hide the
+    incident. False means callers must preserve their unavailable/fail-closed path.
+    Identity/IP suppression is mandatory for all events through this interface.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+    from ..security.events import emit
+    emit(action, reason, status, election_id)
+    if not persist:
+        try:
+            db.session.rollback()
+        except SQLAlchemyError:
+            pass
+        return False
+    try:
+        db.session.rollback()
+        record(action, 'failure', actor=None,
+               target_type='election' if election_id is not None else None,
+               target_id=election_id, details={'reason': reason},
+               include_source_ip=False, commit=True)
+        return True
+    except (AuditLogError, SQLAlchemyError):
+        try:
+            db.session.rollback()
+        except SQLAlchemyError:
+            pass
+        emit('audit.persistence_failed', 'audit_write_failed', 503, election_id)
+        return False
