@@ -6,7 +6,12 @@ from ..auth.routes import role_required
 from ..extensions import db
 from ..models import AuditLog, Candidate, Election, Vote
 from ..services import audit
-from ..services.voting import LEGACY_MESSAGE, election_result, has_legacy_votes
+from ..services.voting import (
+    LEGACY_MESSAGE,
+    election_result,
+    has_legacy_votes,
+    release_election_results,
+)
 
 bp = Blueprint("admin", __name__, url_prefix="/admin")
 

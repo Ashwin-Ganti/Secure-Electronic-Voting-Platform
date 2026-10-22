@@ -3,7 +3,14 @@ from flask import Blueprint, abort, flash, g, redirect, render_template, request
 from ..auth.routes import role_required
 from ..extensions import db
 from ..models import Election, Vote
-from ..services.voting import LEGACY_MESSAGE, cast_vote, existing_vote, has_legacy_votes
+from ..services.voting import (
+    LEGACY_MESSAGE,
+    are_results_public,
+    cast_vote,
+    existing_vote,
+    get_election_tally,
+    has_legacy_votes,
+)
 
 bp = Blueprint("voter", __name__, url_prefix="/voter")
 

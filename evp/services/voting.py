@@ -3,7 +3,8 @@ from random import SystemRandom
 from sqlalchemy.dialects.sqlite import insert
 
 from ..extensions import db
-from ..models import Candidate, ElectionTieDraw, Vote, VotePreference
+from ..models import Candidate, ElectionTieDraw, Vote, VotePreference, utc_now
+
 
 LEGACY_MESSAGE = (
     "This election contains legacy single-choice votes. Create a new election "
@@ -180,3 +181,39 @@ def election_result(election):
         ).on_conflict_do_nothing(index_elements=["election_id"]))
         draw = db.session.get(ElectionTieDraw, election.id)
     return count_preferences(candidates, ballots, draw_order=draw.candidate_order)
+# SEC17 — Closing an election alone must not expose its results.
+def are_results_public(election):
+    return election.status == "closed" and bool(election.results_released)
+
+
+# SEC17 — Only an administrator can explicitly publish closed results.
+# The route commits this change together with its audit record.
+def release_election_results(user, election):
+    if user is None or user.role != "admin":
+        raise PermissionError(
+            "Only authorised administrators can release election results."
+        )
+    if election.status != "closed":
+        raise ValueError(
+            "Election must be closed before results can be released."
+        )
+    if election.results_released:
+        raise ValueError("Election results have already been released.")
+
+    election.results_released = True
+    election.results_released_at = utc_now()
+    election.results_released_by = user.id
+    return election
+
+
+# SEC17 — First-choice totals used by the existing public results page.
+# Preferential counting remains in election_result().
+def get_election_tally(election):
+    rows = db.session.execute(
+        db.select(Candidate, db.func.count(Vote.id))
+        .outerjoin(Vote, Vote.candidate_id == Candidate.id)
+        .where(Candidate.election_id == election.id)
+        .group_by(Candidate.id)
+        .order_by(Candidate.display_order, Candidate.id)
+    ).all()
+    return rows, sum(count for _, count in rows)
