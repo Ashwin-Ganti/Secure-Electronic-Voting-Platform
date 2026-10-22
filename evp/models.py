@@ -144,10 +144,14 @@ class VoterParticipation(db.Model):
 class Vote(db.Model):
     # SEC07 — An independently random identifier has no voter/review relationship.
     # VoterParticipation is the separate permanent duplicate-vote guard.
-    __table_args__ = {'sqlite_with_rowid': False}
+    __table_args__ = (db.Index('uq_vote_receipt_id', 'receipt_id', unique=True),
+                      {'sqlite_with_rowid': False})
     id = db.Column(db.String(64), primary_key=True, default=lambda: secrets.token_hex(32))
     election_id = db.Column(db.Integer, db.ForeignKey("election.id"), nullable=False)
     candidate_id = db.Column(db.Integer, db.ForeignKey("candidate.id"), nullable=False)
+    # SEC07 + SEC18 — Necessary opaque receipt lookup, never linked to a voter.
+    # Historical ballots keep NULL; do not reconstruct receipts through identity.
+    receipt_id = db.Column(db.String(64), nullable=True)
 
     election = db.relationship("Election", back_populates="votes")
     candidate = db.relationship("Candidate", back_populates="votes")

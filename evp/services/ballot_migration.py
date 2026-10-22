@@ -111,6 +111,10 @@ def _check_dependencies(connection, schema):
                         or index['column_names'] != ['user_id', 'election_id']
                         or index.get('dialect_options')):
                     raise BallotMigrationError('Unsupported ballot index; nothing was migrated.')
+                if index['name'] == 'uq_vote_receipt_id' and (
+                        table != 'vote' or not index['unique']
+                        or index['column_names'] != ['receipt_id'] or index.get('dialect_options')):
+                    raise BallotMigrationError('Unsupported receipt index; nothing was migrated.')
             if any(tuple(item['column_names']) not in allowed_unique[table]
                    for item in schema.get_unique_constraints(table)):
                 raise BallotMigrationError('Unsupported ballot constraint; nothing was migrated.')
@@ -131,14 +135,15 @@ def _check_dependencies(connection, schema):
             if any(re.search(r'\b' + table + r'\b', row['sql'], re.I) for table in REBUILT):
                 raise BallotMigrationError('Unsupported dependent view; nothing was migrated.')
         if row['tbl_name'] in REBUILT and row['sql'] is not None:
-            if row['type'] == 'trigger' or row['name'] != 'uq_vote_user_election':
+            if row['type'] == 'trigger' or row['name'] not in {'uq_vote_user_election', 'uq_vote_receipt_id'}:
                 raise BallotMigrationError('Unsupported ballot trigger/index; nothing was migrated.')
 
 
 def _source(connection, schema):
     for table, columns in LEGACY_COLUMNS.items():
+        allowed = (columns, columns | {'receipt_id'}) if table == 'vote' else (columns,)
         if not schema.has_table(table) or {
-                column['name'] for column in schema.get_columns(table)} != columns:
+                column['name'] for column in schema.get_columns(table)} not in allowed:
             raise BallotMigrationError('Unsupported legacy schema; signed SEC08 v2 storage is required.')
     for table in ('user', 'election', 'candidate', 'audit_log', 'audit_chain_head'):
         if not schema.has_table(table):
@@ -165,7 +170,7 @@ def _source(connection, schema):
             'id', 'election_id', 'name', 'description', 'display_order')})
     users = set(connection.execute(text('SELECT id FROM user')).scalars())
     elections = set(connection.execute(text('SELECT id FROM election')).scalars())
-    records, pairs, nonces = [], set(), set()
+    records, pairs, nonces, receipts = [], set(), set(), set()
     for vote in votes:
         pair = vote['user_id'], vote['election_id']
         if pair in pairs or pair[0] not in users or pair[1] not in elections:
@@ -184,8 +189,13 @@ def _source(connection, schema):
         if entry['nonce_digest'] in nonces:
             _fail()
         nonces.add(entry['nonce_digest'])
+        receipt = vote.get('receipt_id')
+        if receipt is not None:
+            if not isinstance(receipt, str) or re.fullmatch(r'[0-9a-f]{32}', receipt) is None or receipt in receipts:
+                _fail()
+            receipts.add(receipt)
         records.append(dict(election_id=vote['election_id'], candidate_id=vote['candidate_id'],
-                            ranking=ranking, candidate_set_digest=digest))
+                            ranking=ranking, candidate_set_digest=digest, receipt_id=receipt))
     if schema.has_table('voter_participation'):
         if {column['name'] for column in schema.get_columns('voter_participation')} != {
                 'user_id', 'election_id'}:
@@ -222,7 +232,8 @@ def _rewrite(connection, records, pairs, candidates):
     for record in records:
         vote_id = integrity.new_nonce()
         connection.execute(Vote.__table__.insert().values(id=vote_id,
-            election_id=record['election_id'], candidate_id=record['candidate_id']))
+            election_id=record['election_id'], candidate_id=record['candidate_id'],
+            receipt_id=record['receipt_id']))
         connection.execute(VotePreference.__table__.insert(), [
             dict(vote_id=vote_id, candidate_id=candidate, rank=rank)
             for rank, candidate in enumerate(record['ranking'], 1)])
@@ -249,8 +260,8 @@ def _rewrite(connection, records, pairs, candidates):
     for row in _rows(connection, 'vote'):
         vote = SimpleNamespace(**row, preferences=sorted(preferences[row['id']], key=lambda p: p.rank))
         ranking = verify_stored_ballot(vote, evidence[row['id']], candidates[row['election_id']])
-        actual[row['election_id'], tuple(ranking)] += 1
-    expected = Counter((record['election_id'], tuple(record['ranking'])) for record in records)
+        actual[row['election_id'], tuple(ranking), row['receipt_id']] += 1
+    expected = Counter((record['election_id'], tuple(record['ranking']), record['receipt_id']) for record in records)
     if actual != expected or len(evidence) != len(records):
         _fail()
     if {(row['user_id'], row['election_id']) for row in _rows(connection, 'voter_participation')} != pairs:

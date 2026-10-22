@@ -26,7 +26,7 @@ def accepted():
 
 def test_physical_ballot_schema_contains_only_processing_fields_without_rowids(app):
     expected = {
-        'vote': {'id', 'election_id', 'candidate_id'},
+        'vote': {'id', 'election_id', 'candidate_id', 'receipt_id'},
         'vote_preference': {'vote_id', 'rank', 'candidate_id'},
         'ballot_integrity': {'vote_id', 'election_id', 'candidate_set_digest',
                              'version', 'key_id', 'payload', 'tag'},

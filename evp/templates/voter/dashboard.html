@@ -1,7 +1,12 @@
 {% extends 'base.html' %}
 {% block content %}
 <h1>Voter dashboard</h1>
-<p><a class="btn btn-outline-primary" href="{{ url_for('voter.card') }}">My voter card and eligibility</a></p>
+<div class="mb-4">
+    <a class="btn btn-outline-primary" href="{{ url_for('voter.card') }}">My voter card and eligibility</a>
+    <a href="{{ url_for('voter.verify_receipt') }}" class="btn btn-outline-info ms-2">
+        <i class="bi bi-shield-check"></i> Verify a Ballot Receipt
+    </a>
+</div>
 <h2 class="h4 mb-3">Open elections</h2>
 <div class="row g-3">
 {% for election in elections %}

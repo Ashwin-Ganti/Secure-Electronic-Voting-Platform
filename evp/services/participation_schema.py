@@ -30,8 +30,11 @@ def ensure_ballot_schema():
                         'ballot_integrity': {'vote_id'},
                         'voter_participation': {'user_id', 'election_id'}}
         for table, fields in expected.items():
-            if schema.has_table(table) and {
-                    column['name'] for column in schema.get_columns(table)} != fields:
+            actual = {column['name'] for column in schema.get_columns(table)} if schema.has_table(table) else None
+            # SEC18 can add a nullable receipt to the current anonymous schema.
+            # Identity-bearing schemas must still stop before any additive DDL.
+            allowed = (fields, fields | {'receipt_id'}) if table == 'vote' else (fields,)
+            if actual is not None and actual not in allowed:
                 raise ParticipationUpgradeConflict(
                     'SEC07 legacy or incompatible ballot schema detected. Stop writers and '
                     'back up both databases. An explicit verified storage upgrade is required; '

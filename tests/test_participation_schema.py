@@ -103,3 +103,26 @@ def test_incompatible_named_index_blocks_upgrade(historical_app, definition):
     assert "legacy or incompatible ballot schema" in result.output
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT * FROM vote").fetchall() == before
+
+
+def test_receipt_upgrade_preserves_current_anonymous_ballot_and_evidence(app):
+    from evp.models import BallotIntegrity
+    from tests.ballot_helpers import cast_vote
+    with app.app_context():
+        voter = db.session.scalar(db.select(User).where(User.username == 'demo-voter1'))
+        election = db.session.get(Election, 1)
+        vote_id = cast_vote(voter, election, [candidate.id for candidate in election.candidates]).id
+        payload = db.session.get(BallotIntegrity, vote_id).payload
+        db.session.remove()
+        with db.engine.begin() as connection:
+            # Simulate the SEC07 schema before foundation added SEC18 receipts.
+            connection.exec_driver_sql('DROP INDEX uq_vote_receipt_id')
+            connection.exec_driver_sql('ALTER TABLE vote DROP COLUMN receipt_id')
+    for _ in range(2):
+        result = app.test_cli_runner().invoke(args=['init-db'])
+        assert result.exit_code == 0, result.output
+    with app.app_context():
+        assert db.session.get(Vote, vote_id).receipt_id is None
+        assert db.session.get(BallotIntegrity, vote_id).payload == payload
+        assert not hasattr(Vote, 'user_id')
+        assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation)) == 1

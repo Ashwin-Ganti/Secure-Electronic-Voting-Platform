@@ -38,6 +38,14 @@ def cast_vote(user, election, candidate_ids=None, *, payload=None, tag=None, ses
     return accept_ballot(user.id, election.id, payload, tag, session_binding)
 
 
+def receipt_election_id(receipt_code):
+    """SEC18 returns election membership only; never expose voter or choices."""
+    import re
+    if not isinstance(receipt_code, str) or re.fullmatch(r'[0-9a-f]{32}', receipt_code) is None:
+        return None
+    return db.session.scalar(db.select(Vote.election_id).where(Vote.receipt_id == receipt_code))
+
+
 def count_preferences(candidate_ids, ballots, draw_order=None):
     """Pure single-winner instant-runoff count for complete rankings.
     @param candidate_ids: A list of unique candidate IDs.

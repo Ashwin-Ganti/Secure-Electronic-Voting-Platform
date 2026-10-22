@@ -13,6 +13,7 @@ from .models import (
 )
 from .services import audit
 from .services.participation_schema import ParticipationUpgradeConflict, ensure_ballot_schema
+from .services.receipt_schema import ReceiptUpgradeConflict, ensure_receipt_schema
 
 
 def _prepare_database():
@@ -27,6 +28,14 @@ def _prepare_database():
             "SEC07 schema validation failed. Stop application writers, back up both "
             "databases and retry init-db; no votes were deleted."
         ) from error
+    # SEC18 — Add only to a compatible anonymous schema; never bypass SEC07's
+    # explicit legacy upgrade or fabricate receipts for historical ballots.
+    try:
+        ensure_receipt_schema()
+    except ReceiptUpgradeConflict as error:
+        raise click.ClickException(str(error)) from error
+    except SQLAlchemyError:
+        raise click.ClickException('SEC18 receipt schema upgrade failed; no votes were deleted.') from None
     db.create_all()
 
 

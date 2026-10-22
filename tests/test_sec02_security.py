@@ -138,7 +138,8 @@ def test_sec02_independent_http_requests_race_accepts_exactly_once(app, client, 
     assert [status for status, _, _ in results].count(409) == workers - 1
     for status, location, body in results:
         if status == 302:
-            assert location == URL + '/confirmation'
+            from urllib.parse import urlsplit
+            assert urlsplit(location).path == URL + '/confirmation'
         else:
             assert b'already voted' in body
             assert envelope['payload'].encode() not in body

@@ -312,3 +312,17 @@ def test_unsupported_pre_sec08_source_is_not_silently_certified(legacy, flag):
     result = command(legacy, *(['--apply'] if flag else []))
     assert result.exit_code != 0 and 'signed SEC08 v2 storage is required' in result.output
     assert snapshot(legacy['app']) == before
+
+
+def test_foundation_v2_receipts_survive_explicit_anonymous_upgrade(legacy):
+    with legacy['app'].app_context(), db.engine.begin() as connection:
+        connection.exec_driver_sql('ALTER TABLE vote ADD COLUMN receipt_id VARCHAR(64)')
+        connection.exec_driver_sql('CREATE UNIQUE INDEX uq_vote_receipt_id ON vote(receipt_id)')
+        for identifier, code in ((1, 'ab' * 16), (2, 'cd' * 16)):
+            connection.execute(text('UPDATE vote SET receipt_id=:code WHERE id=:id'), dict(code=code, id=identifier))
+    result = command(legacy, '--apply')
+    assert result.exit_code == 0, result.output
+    with legacy['app'].app_context():
+        assert set(db.session.scalars(db.select(Vote.receipt_id))) == {'ab' * 16, 'cd' * 16}
+        assert not hasattr(Vote, 'user_id')
+        assert sorted(load_verified_election_ballots(1)[1]) == sorted(RANKINGS)

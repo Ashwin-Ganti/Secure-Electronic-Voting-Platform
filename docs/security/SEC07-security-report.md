@@ -29,7 +29,7 @@ legacy databases, backups, logs, a compromised server or live traffic observatio
 
 | Store | Persisted fields and justification |
 | --- | --- |
-| Vote | Random 256-bit hexadecimal `id` identifies the ballot independently; `election_id` scopes processing; `candidate_id` retains the first choice. |
+| Vote | Random 256-bit hexadecimal `id`, election and first choice; optional independent SEC18 `receipt_id` supports the foundation receipt feature without a voter reference. |
 | VotePreference | `vote_id`, `candidate_id`, `rank`; composite ballot/rank primary key, unique candidate per ballot and positive rank. No sequential preference ID. |
 | BallotIntegrity | `vote_id`, `election_id`, `candidate_set_digest`, `version`, `key_id`, `payload`, `tag`; enough context to authenticate actual stored choices and candidate meaning. |
 | VoterParticipation | `user_id`, `election_id`, composite primary key; identity-side duplicate participation state without a ballot key or time. |
@@ -125,6 +125,40 @@ prevented by the aggregate count check. No broader SEC02/SEC06/SEC09 control is
 claimed beyond the integration necessary for SEC07.
 
 ## Browser-state handling
+
+### Foundation integration — 23 October 2026
+
+Reconciled against foundation commit `3a7afdada9d4a0e6cb4218c70eb7e37937a0cb82`.
+Foundation password-reset/MFA/session behavior is preserved. Its SEC18 receipt
+feature is adapted to avoid reintroducing `Vote.user_id`, ballot timestamps or
+a voter-to-receipt lookup. A nullable unique receipt is necessary lookup data;
+historical records retain NULL. Ordinary initialization adds this field only
+after SEC07 schema checks; identity-bearing source stores still need explicit
+verified migration. Migration accepts the known v2 schema with an optional
+receipt and preserves receipt/ranking associations without an identity map.
+
+Receipt delivery occurs once in the confirmation redirect fragment. Browser
+code validates a 32-character lowercase hexadecimal code, uses `textContent`,
+removes the fragment with `history.replaceState` and never writes web storage
+or cookies. Generic confirmation GETs cannot recover receipts from identity.
+This requires JavaScript. User devices, redirect inspection or saved receipts
+remain outside any physical-erasure claim; no browser-wide erasure is promised.
+
+Public verification accepts a receipt by POST, verifies its election's current
+stored ballots and rechecks receipt membership under the verification lock.
+It renders no identity, preferences or acceptance timestamp. Stored verification
+failure blocks the lookup and emits the existing privacy-safe SEC08 event.
+Receipt codes are not authenticated by v3's semantic ballot MAC; this lookup
+does not independently prove receipt mapping authenticity or tally inclusion.
+The receipt field must therefore not be described as a cryptographic vote proof.
+
+Combined foundation integration verification: **1,086 passed, 21 skipped**, one
+existing SQLAlchemy warning, in 254.12 seconds. Browser tests passed **11 cases**
+across voting and receipt scripts. Focused checks additionally passed 104 cases
+and a final 55 receipt/schema/migration cases. The resolved working files preserve
+foundation password-reset and SEC18 behavior with the SEC07 privacy boundary.
+No live database or Git history was changed during this reconciliation; recording
+the Git merge remains subject to the maintainer's AGENTS.md restriction.
 
 A committed vote removes its completed review and transient `ballot_binding`,
 while keeping login/MFA active. Failure restores pending state. Other election

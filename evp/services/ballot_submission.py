@@ -3,10 +3,12 @@ import hashlib
 import hmac
 import json
 import sqlite3
+import secrets
 import time
 from dataclasses import dataclass
 
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
+from sqlalchemy.orm.attributes import set_committed_value
 
 from ..extensions import db
 from ..models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference, VoterParticipation
@@ -67,6 +69,11 @@ class ElectionIntegrityConflict(BallotConflict):
 
 def _digest(value):
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+
+def new_receipt_id():
+    """SEC18 random lookup code, independent of voter, review and ballot ID."""
+    return secrets.token_hex(16)
 
 
 def _lock_and_check(user_id, election_id):
@@ -194,7 +201,9 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
         # SEC07 — Claim participation in the SAME transaction as acceptance.
         # No vote ID, review nonce, time or payload digest belongs in this row.
         db.session.add(VoterParticipation(user_id=user_id, election_id=election_id))
-        vote = Vote(election_id=election_id, candidate_id=verified.ranking[0])
+        receipt_id = new_receipt_id()
+        vote = Vote(election_id=election_id, candidate_id=verified.ranking[0],
+                    receipt_id=receipt_id)
         vote.preferences = [VotePreference(candidate_id=candidate, rank=rank)
                             for rank, candidate in enumerate(verified.ranking, 1)]
         db.session.add(vote)
@@ -212,6 +221,8 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
         # Participation and database uniqueness continue to prevent replay.
         db.session.delete(review)
         db.session.commit()
+        # Return the committed one-time handoff without a post-commit DB query.
+        set_committed_value(vote, 'receipt_id', receipt_id)
         return vote
     except IntegrityError as error:
         db.session.rollback()

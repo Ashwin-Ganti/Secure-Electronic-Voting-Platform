@@ -160,6 +160,7 @@ No Bootstrap JavaScript is needed.
 │   ├── services/mfa.py        # SEC03 authenticator codes for voters and admins
 │   ├── services/approvals.py  # SEC13 dual authorisation for status changes
 │   ├── services/monitoring.py # SEC14 monitoring rules and security alerts
+│   ├── services/password_reset.py # FEA-005 forgot password with authenticator code
 │   ├── templates/            # Base, errors, auth/, admin/, voter/
 │   └── static/css/style.css
 ├── docs/SEC05.md              # Session policy, traceability and verification
@@ -500,7 +501,8 @@ It does not claim full NIST authentication-system compliance.
   the previous stored password hash are rejected on their next request. Sessions
   created before this feature also require one fresh login for assessment.
 - Compliant users can voluntarily select **Update password** from navigation.
-  There is no password recovery flow or password-history database in this scope.
+  Forgotten passwords can be reset with an authenticator code (FEA-005, see
+  below). There is no password-history database in this scope.
 
 `PasswordPolicyAssessment` is a new application-database table with the user ID,
 policy version, compliance decision and a digest identifying the assessed stored
@@ -618,7 +620,7 @@ deleting, election deletion, or general account editing/deletion screens.
 | User | ID, unique username, password hash, voter/admin role, creation time; created elections |
 | Election | ID, title, description, draft/open/closed status, creator, creation time; candidates and votes |
 | Candidate | ID, election, name, description, display order; recorded votes |
-| Vote | Random ballot ID, election, first-choice candidate; ordered preferences; no voter identity or timestamp |
+| Vote | Random ballot ID, election, first-choice candidate, optional opaque SEC18 receipt; ordered preferences; no voter identity or timestamp |
 | VotePreference | Ballot, candidate, rank; primary key is ballot/rank; unique candidate per ballot |
 | BallotReview | SEC08: one current review per voter/election; nonce and payload digests, binding, expiry, consumption |
 | BallotIntegrity | SEC08/SEC07: ballot ID, election, candidate digest, minimal v3 payload/tag and key/version |
@@ -709,6 +711,7 @@ manual verification](SEC02_DESIGN.md). Dedicated tests are in
 | GET, POST | `/login` | Provisional login |
 | GET, POST | `/register` | Create a voter account with a verified synthetic card link |
 | GET, POST | `/password` | Required or voluntary authenticated password update |
+| GET, POST | `/forgot-password` | FEA-005 reset a forgotten password with an authenticator code |
 | GET, POST | `/mfa` | SEC03 admin verification code after the password |
 | GET, POST | `/mfa/setup` | SEC03 first-time authenticator setup (QR code) |
 | POST | `/logout` | Logout |
@@ -778,6 +781,9 @@ fixture requests a change as `demo-admin` and approves it as `demo-admin2`.
 
 SEC14 tests are in `tests/test_monitoring.py` (rules, including normal activity
 that must not raise alerts) and `tests/test_alerts_page.py` (alerts page).
+
+FEA-005 tests are in `tests/test_password_reset_service.py` (reset rules) and
+`tests/test_forgot_password_pages.py` (Forgot password page).
 
 ## Continuous integration with GitHub Actions
 
@@ -1277,6 +1283,52 @@ reported rather than suppressed and did not fail the verification suite.
 - Ballots still link users to choices. Password hashing and normal framework
   defaults remain enabled. This is a local coursework prototype.
 
+## FEA-005 Forgot Password
+
+Issue #46. A user who has forgotten their password can reset it from the login
+page with **Forgot password?**. There is no email in this prototype, so the user
+proves who they are with the current 6-digit code from the authenticator app
+they set up for SEC03.
+
+### How it works
+
+1. The user enters their username, the current authenticator code, a new
+   password and the confirmation.
+2. The new password is checked first (must match and pass the password policy),
+   so a typo does not use up the code.
+3. The username and code are checked. The code must be valid and not already
+   used (SEC03 replay protection).
+4. On success the password is changed, every existing session of the account is
+   logged out (SEC-05), `auth.password_reset` is written to the audit log
+   (SEC12), and the user logs in again with the new password and MFA.
+
+Security details:
+- Every identity failure (unknown username, no authenticator set up, wrong,
+  expired or used code) shows the same message, so the page does not reveal
+  which usernames exist. The real reason is only stored in the audit log.
+- After 5 failed attempts for a username within 10 minutes, resets for that
+  username are refused for the rest of the window, so codes cannot be guessed.
+  SEC14 raises a `password_reset_failures` alert.
+- The form uses the existing CSRF token protection. Logged-in users are sent to
+  the normal **Update password** page instead.
+
+### Demo
+
+1. Log in once as `demo-voter1` so the authenticator app is set up, then log out.
+2. Click **Forgot password?**, enter `demo-voter1`, the current code and a new
+   password that meets the policy.
+3. Log in with the new password and the next authenticator code.
+
+### Known limitations
+
+- The reset relies only on the authenticator app. Someone with the user's
+  unlocked phone and username could reset the password.
+- Accounts that never set up MFA, or users who lost their phone, cannot reset
+  themselves. An admin can use `mfa-reset`; an admin-issued reset code could be
+  added later.
+- Repeated failures block resets for that username for 10 minutes, which an
+  attacker could use to delay a genuine reset (login itself is not affected).
+
 ## SEC14 Security Monitoring and Anomaly Alerting
 
 Issue #21. Every new SEC12 audit log entry is checked against a few simple
@@ -1294,6 +1346,7 @@ All rules look at the last 10 minutes of the audit log.
 | `mfa_failures` | 3 wrong MFA codes for one account (the password was correct) | high |
 | `access_denied` | 5 blocked requests by one account to pages outside its role | medium |
 | `self_approval` | An admin tries to approve their own SEC13 request | high |
+| `password_reset_failures` | 5 failed FEA-005 password resets for the same username | high |
 
 The same rule does not raise another alert for the same username or IP address
 within the 10 minutes, so one attack does not flood the page. A single wrong
@@ -1535,7 +1588,7 @@ This modifies demo data permanently. Reset the demo database afterwards
 - SEC07 initialization rejects legacy ballot schemas; an explicit preservation
   migration supports signed v2 ballots only. There is no general-purpose migration framework.
 
-Intentionally deferred controls include password recovery,
+Intentionally deferred controls include
 lockout, rate limiting, session controls beyond the SEC-05 inactivity lifecycle
 (such as an absolute session lifetime and session-management UI), RBAC redesign,
 application-wide CSRF protection,
@@ -2258,3 +2311,33 @@ application container, then open its post-vote page or run `verify-ballots`. Exp
 new timestamped incident visible to an MFA-authenticated administrator. Do not
 edit live ballots for a demonstration, re-sign changed data, or reset databases
 to conceal an incident; investigate against independently known-good evidence.
+
+
+## SEC-18: Voter Receipts
+
+New accepted ballots receive an independent opaque 32-character hexadecimal
+receipt inside the atomic SEC08 acceptance transaction. Receipt delivery is a
+one-time redirect fragment: the confirmation script displays it and removes the
+fragment from browser history. The fragment is not sent in subsequent HTTP
+requests. No receipt is stored in the login cookie, participation record,
+localStorage or sessionStorage. JavaScript is required for this display.
+
+Save the receipt on initial confirmation. A later confirmation GET is generic:
+the server cannot recover a receipt from voter identity without recreating the
+link SEC07 removes. Use **Verify a Ballot Receipt** or public `/voter/verify` to
+check the saved code. Verification displays no identity, rankings, election
+labels or timestamps, and blocks a matching election with failed stored-ballot
+verification. Voter responses remain no-store/no-referrer. A receipt-holder may
+choose to disclose their code; this does not establish complete ballot secrecy.
+
+With writers stopped and both stores backed up, normal `init-db` adds a nullable
+receipt field and unique index to the compatible anonymous SEC07 schema. Older
+identity-bearing schemas still require explicit `migrate-sec07`; ordinary startup
+must not bypass verification to add receipts. Supported v2 migrations preserve
+existing opaque receipts, while records without one retain NULL. Initialization
+never fabricates or recovers historical receipts. No reset is required.
+
+The optional receipt is required SEC18 lookup data rather than a voter identifier.
+It is not part of SEC08's v3 semantic ballot MAC. Successful lookup confirms a
+matching record and verified stored election ballots, not independent receipt
+mapping authenticity, voter intent, published tally inclusion or encryption.
