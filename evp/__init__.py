@@ -14,13 +14,14 @@ def create_app(test_config=None):
     if not app.config.get("SECRET_KEY"):
         raise RuntimeError("Set SECRET_KEY in your environment or .env; see README.md.")
     # SEC11 — Reject invalid storage configuration before creating engines/files.
-    from .security.storage import validate_storage_startup
-    validate_storage_startup(app.config)
+    from .security.storage import configure_storage, verify_storage_engines
+    storage_policy = configure_storage(app)
     # SEC10: intercept plaintext before Flask session/authentication/DB handlers.
     from .security.transport import init_app as init_transport
     init_transport(app)
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     db.init_app(app)
+    verify_storage_engines(app, db, storage_policy)
 
     from .models import User
     from .auth.routes import bp as auth_bp

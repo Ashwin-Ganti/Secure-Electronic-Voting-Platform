@@ -6,6 +6,8 @@ class Config:
     STORAGE_ENCRYPTION_MODE = os.environ.get("STORAGE_ENCRYPTION_MODE", "plaintext")
     STORAGE_APPLICATION_KEY_FILE = os.environ.get("STORAGE_APPLICATION_KEY_FILE") or None
     STORAGE_REGISTRY_KEY_FILE = os.environ.get("STORAGE_REGISTRY_KEY_FILE") or None
+    # Creation is an explicit first-launch operation, not automatic recovery.
+    STORAGE_ALLOW_CREATE = os.environ.get("STORAGE_ALLOW_CREATE", "false")
     # SEC10: development remains explicit HTTP; secured policy is opt-in until
     # the TLS listener/gateway increments supply encrypted network connections.
     SEC10_TRANSPORT_MODE = os.environ.get("SEC10_TRANSPORT_MODE", "development")

@@ -2,11 +2,12 @@
 
 ## Status
 
-Initial configuration and key-validation implementation completed on the current
-branch; encryption has not been implemented or verified. Startup validates mode
-before database initialisation. Explicit plaintext development remains available;
-selecting SQLCipher refuses startup, even with valid keys, until real encrypted
-engine integration is available. No database migration, reset or encryption ran.
+Configuration, key validation and real SQLCipher connections are implemented for
+both application and registry stores. Explicit plaintext development remains
+available. Encrypted mode validates both stores at startup and refuses wrong keys,
+plaintext files, unavailable encryption or missing stores without explicit
+creation permission. Only isolated synthetic test stores were encrypted; existing
+local databases were not migrated, reset or re-signed.
 
 See the [implementation plan](../SEC11-implementation-plan.md) for the five manual
 commits, proposed SQLCipher architecture, attack tree and STRIDE assessment.
@@ -27,38 +28,92 @@ Database encryption does not itself provide ballot secrecy or rollback detection
 
 | AC | Status | Required evidence |
 | --- | --- | --- |
-| AC1 | Pending | Both databases and relevant journal/WAL content are encrypted; ordinary SQLite cannot read them. |
-| AC2 | Pending | Authorised flows and restarts retrieve exact original values with correct keys. |
-| AC3 | Pending | Wrong/missing/swapped keys cannot recover protected data or trigger plaintext fallback. |
-| AC4 | Pending | Conversion preserves schema/data/relationships, ballot integrity, audit chain and tally results. |
+| AC1 | Component evidence passed | Both test databases reject ordinary SQLite; raw sensitive markers are absent from database, WAL and rollback-journal page content. Deployment/export/backup coverage remains pending. |
+| AC2 | Component evidence passed | Both binds retrieve original Unicode/NULL/large values after restart; login GET works. Full authorised workflows remain pending. |
+| AC3 | Component evidence passed | Wrong/swapped keys, missing driver, non-cipher driver and corrupted headers fail; existing files remain unchanged. Configuration tests cover missing/malformed keys. |
+| AC4 | Partial | ORM persistence, rollback, foreign keys and restart tests pass. Offline conversion and ballot/tally/audit equivalence still require evidence. |
 
 ## Implementation and verification record
 
 | Increment | Status |
 | --- | --- |
 | Configuration and key handling | Implemented; selected tests pass |
-| Driver/platform compatibility | Pending; neither Python SQLCipher driver installed in test environment |
-| Encrypted connections for both binds | Pending |
+| Driver/platform compatibility | macOS ARM64 and Linux ARM64 Docker exercised; Linux x86_64 wheel availability verified only |
+| Encrypted connections for both binds | Implemented; real encrypted-file tests pass |
 | Verified offline conversion | Pending |
 | Application, Docker/CI and operational integration | Pending |
 | Full regression/manual acceptance evidence | Pending |
 
-Validation on Python 3.14.7:
+Initial configuration increment validation on Python 3.14.7:
 
 ```bash
 python -m pytest -q tests/test_storage_configuration.py tests/test_models.py tests/test_transport.py
 ```
 
-Result: **120 passed**, no skips/failures; the existing SQLAlchemy reserved
-`metadata` warning remains. The whole suite and live Docker integration were not
-run for this increment. Tests use temporary synthetic key files and isolated
-databases. This is configuration/regression evidence, not AC1–AC4 completion.
+Result: **120 passed**, no skips/failures. This historical result covers the first
+increment, not complete encryption acceptance.
 
 The new configuration tests cover both key files, malformed/non-ASCII/oversized
 input, invalid/unreadable paths, duplicate keys, reuse of configured active secrets,
 unknown modes, safe exception messages and rejection before engine setup with and
-without TESTING. Neither `sqlcipher3` nor `pysqlcipher3` is installed in this test
-environment; native-driver compatibility is not yet demonstrated.
+without TESTING.
+
+### Encrypted connection increment
+
+Runtime: `sqlcipher3==0.6.4`, SQLCipher **4.19.0 community**, SQLite **3.53.4**.
+The driver is pinned and binary-only in requirements. Both connections use the
+SQLAlchemy SQLite dialect with the SQLCipher DBAPI module and a `do_connect` hook
+that keys the raw connection before dialect initialisation and ORM queries.
+Key-setting SQL is never sent through SQLAlchemy statement logging.
+
+Startup requires separate file-backed SQLite URLs without URI query options,
+credentials or custom connection overrides. Both binds must use the same secured
+policy. Eager schema reads validate the key and encryption status; this is not a
+claim that every page has been scanned or that SEC08 verification can be skipped.
+Existing stores are probed before creating any missing companion store.
+
+Each connection enables foreign keys and in-memory temporary storage. New-store
+creation requires `STORAGE_ALLOW_CREATE=true`; files are created exclusively with
+owner-only permissions and an encrypted header. The initial connection consumes
+creation permission for that engine; later reconnections open existing files
+only. Existing empty files are rejected. If first-launch I/O fails, partial new
+stores may remain; initial creation of two files is not an atomic transaction.
+
+Selected regression command:
+
+```bash
+python -m pytest -q tests/test_storage_configuration.py tests/test_storage_encryption.py tests/test_models.py tests/test_transport.py
+```
+
+Result before adding two journal-specific cases: **160 passed**. The final
+`tests/test_storage_encryption.py` run, including rollback-journal tests, passed
+**35 tests**. The existing SQLAlchemy reserved-`metadata` warning remains.
+Full regression run (`python -m pytest -q tests/`): **1,498 passed, 21 skipped**,
+no failures/errors, with the same existing warning. It ran with localhost socket
+permission so the real TLS listener tests could execute. The two journal-specific
+cases were added after full-suite collection and passed in the separate 35-test
+encrypted-storage run above. Opt-in Docker gateway/workflow tests were not enabled.
+
+New tests cover both stores, plaintext-file rejection without conversion, wrong
+and swapped keys, restart, two pooled connections, schema-read validation,
+foreign-key enforcement, transactions, WAL and rollback journals, long Unicode
+and NULL data, corrupted headers, empty existing files, SQL echo/connection
+overrides, missing driver and a driver that silently ignores encryption PRAGMAs.
+
+Compatibility checks completed:
+
+- Local macOS ARM64, Python **3.14.7**: native encrypted-storage tests passed.
+- `docker build --target runtime -t sec11-storage-check .`: succeeded with the
+  updated requirements and no source builds or host key/data mounts.
+- Disposable Linux ARM64 container, Python **3.14.9**: both encrypted ORM stores
+  persisted records across app restart and rejected ordinary SQLite reads.
+- Linux x86_64 Python 3.14 wheel downloaded successfully; execution on x86_64 CI
+  is not implied by this download. No Windows compatibility claim is made.
+
+Docker checks used temporary synthetic keys and databases inside an ephemeral
+container. No existing service, volume or host database was changed. Secure
+Compose key mounts, complete encrypted workflows, offline conversion and backup
+restore/rotation remain subsequent increments.
 
 ### Implemented key handling
 
@@ -94,5 +149,6 @@ Never commit keys, database files or sensitive test data as evidence.
 
 ## Release decision
 
-SEC11 is not ready to be marked complete. Complete AC1–AC4 evidence and resolve
-driver/platform compatibility before describing a configuration as encrypted.
+SEC11 is not ready to be marked complete. New isolated stores are verified as
+encrypted on the platforms recorded above. Complete offline-conversion,
+authorised-workflow and recovery evidence before claiming full AC1–AC4 coverage.

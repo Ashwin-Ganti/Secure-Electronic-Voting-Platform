@@ -75,14 +75,23 @@ def test_explicit_plaintext_mode_requires_no_keys():
     validate_storage_startup({"STORAGE_ENCRYPTION_MODE": "plaintext"})
 
 
+@pytest.mark.parametrize("creation", [None, 1, 0, "yes", "TRUE", "", []])
+def test_creation_flag_requires_explicit_boolean(creation):
+    with pytest.raises(StorageConfigurationError):
+        validate_storage_startup({"STORAGE_ENCRYPTION_MODE": "plaintext",
+                                  "STORAGE_ALLOW_CREATE": creation})
+
+
 @pytest.mark.parametrize("testing", [False, True])
-def test_encrypted_mode_refused_before_engine_setup(storage_config, monkeypatch, testing):
+def test_missing_stores_refused_before_engine_setup(storage_config, monkeypatch, testing, tmp_path):
     from evp.extensions import db
     def unexpected_init(*args, **kwargs):
         pytest.fail("Database setup must not run after SEC11 rejection")
     monkeypatch.setattr(db, "init_app", unexpected_init)
-    with pytest.raises(StorageConfigurationError, match="integration is not available"):
-        create_app({**storage_config, "TESTING": testing})
+    with pytest.raises(StorageConfigurationError, match="database missing"):
+        create_app({**storage_config, "TESTING": testing,
+                    "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'missing.sqlite'}",
+                    "SQLALCHEMY_BINDS": {"registry": f"sqlite:///{tmp_path / 'missing-registry.sqlite'}"}})
 
 
 def test_errors_do_not_expose_file_paths_or_contents(storage_config):

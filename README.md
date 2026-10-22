@@ -10,10 +10,12 @@ can create elections, add options, change status, and view full preferential vot
 
 ## BASELINE STATUS
 
-SEC11's initial storage configuration validates independent key files; actual
-database encryption is still pending. `STORAGE_ENCRYPTION_MODE=plaintext` keeps
-existing development behaviour. Selecting `sqlcipher` refuses startup until
-verified encrypted-engine integration is available, with no plaintext fallback.
+SEC11 supports SQLCipher encryption for both SQLite stores when
+`STORAGE_ENCRYPTION_MODE=sqlcipher`. The default `plaintext` mode retains existing
+development behaviour and does not satisfy encrypted-storage requirements.
+Encrypted mode has no plaintext fallback; wrong keys, unavailable encryption or
+ordinary SQLite files reject startup. Existing plaintext databases need explicit
+offline conversion, which is the next increment and is not available yet.
 `STORAGE_APPLICATION_KEY_FILE` and `STORAGE_REGISTRY_KEY_FILE` specify absolute
 paths to separate operator-managed files. Each contains an independently generated
 32-byte key encoded as 64 lowercase hex characters, optionally one newline.
@@ -22,6 +24,36 @@ operator, and store recovery keys separately from database backups. Never reuse
 Flask, audit or ballot-integrity keys. Existing databases are unchanged; no
 conversion runs automatically. See the
 [SEC11 security report](docs/security/SEC11-security-report.md) for scope and pending checks.
+
+### SEC11 encrypted connections: new isolated stores only
+
+Install the updated requirements (`sqlcipher3==0.6.4`; a compatible binary wheel
+is required). Set the two key-file paths and point `DATABASE_URL` and
+`CITIZEN_REGISTRY_DATABASE_URL` at **new, separate files** in an existing dedicated
+directory. Keep key files outside that directory and out of the repository.
+For deliberate initial creation, use `STORAGE_ALLOW_CREATE=true` with
+`STORAGE_ENCRYPTION_MODE=sqlcipher`, then run the existing `init-db` and, if wanted,
+`seed-demo` commands. Set `STORAGE_ALLOW_CREATE=false` after initialisation.
+No new encryption keys have been generated for your existing local data.
+
+By default, missing stores are rejected. The creation flag never overwrites or
+converts existing files; empty existing files are also rejected. Each engine can
+create a missing file only on its initial startup connection. A later missing
+file fails rather than being silently recreated. If an initial creation fails,
+inspect any partial new stores before retrying; two separate files are not an
+atomic creation unit.
+
+Every new connection applies its bind-specific key, verifies SQLCipher 4 and
+encryption status, reads the schema to validate the key, enables foreign keys and
+uses in-memory temporary tables. Protected WAL/rollback-journal page content is
+encrypted; filesystem metadata remains visible. SQL echo and custom connection
+overrides are rejected in encrypted mode. Keep SQL tracing/debuggers disabled
+when handling sensitive data. Storage keys are absent from connection URLs.
+
+Ordinary SQLite viewers cannot read these encrypted files. Do not enable
+encrypted mode against existing plaintext stores or reset them to bypass an
+error. Offline conversion and full encrypted workflow/recovery validation remain
+later steps. Normal HTTP/TLS launch configuration is independent of storage mode.
 
 This repository currently contains the initial functional prototype of the
 Electronic Voting Platform. It is intentionally not the final secure
