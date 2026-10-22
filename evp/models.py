@@ -60,6 +60,9 @@ class Vote(db.Model):
     candidate_id = db.Column(db.Integer, db.ForeignKey("candidate.id"), nullable=False)
     created_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
 
+    #SEC18: Cryptographic receipt for voter verification (nullable=True so older test data doesn't crash)
+    receipt_id = db.Column(db.String(64), unique=True, nullable=True)
+
     user = db.relationship("User", back_populates="votes")
     election = db.relationship("Election", back_populates="votes")
     candidate = db.relationship("Candidate", back_populates="votes")
