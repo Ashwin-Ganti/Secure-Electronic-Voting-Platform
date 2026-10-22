@@ -345,6 +345,11 @@ candidates, votes, MFA and audit data) and all managed synthetic registry tables
 Both stores are reset together so stale registry election IDs are not reused.
 `create_all()` does not migrate an existing schema. Future model changes will
 need a deliberate migration approach or a reset of disposable demo data.
+SEC-02 adds a targeted, non-reset index upgrade to `init-db` and `seed-demo`:
+stop application writers, back up both stores and run `init-db` before serving
+the updated code. Historical duplicate voter/election pairs block the upgrade
+for maintainer review; no votes are silently removed. See [SEC-02 design and
+upgrade guidance](SEC02_DESIGN.md).
 
 ## DEMO-ONLY credentials
 
@@ -581,10 +586,32 @@ be inferred. No reset is required.
 
 Vote records directly link voter identities to their selections. This is
 intentional for the baseline and must be revisited if ballot secrecy is selected
-as a future requirement. The legacy `vote` table itself has no voter/election unique constraint. New SEC08
-acceptance requires a matching evidence row whose voter/election pair and nonce
-digest are unique, and serializes eligibility checks with acceptance. Raw unsigned
-service calls are rejected.
+as a future requirement. SEC-02 now enforces a unique voter/election pair on the
+`vote` table through `uq_vote_user_election`. SEC08 acceptance also requires a
+matching evidence row whose voter/election pair and nonce digest are unique,
+and serializes eligibility checks with acceptance. Raw unsigned service calls
+are rejected. Existing databases need the non-reset index upgrade described above.
+
+## SEC-02 duplicate-vote prevention
+
+Atomic single-use server-side review consumption and a database unique index
+allow at most one accepted ballot per voter/election, including concurrent
+requests. Acceptance commits the consumed review, Vote, full preferences and
+integrity evidence together; failure rolls them back together. A duplicate POST
+returns 409 with "You have already voted in this election." Temporary SQLite
+lock contention returns 503 and can be retried. Ordinary post-vote GET pages
+and the existing confirmation remain available through SEC08 verification.
+
+SEC-01 eligibility, voter/admin MFA, password-policy session checks, SEC08,
+SEC12, SEC13 and SEC17 remain in place. SEC-05 timeouts are absent on this
+branch. The implementation retains identifiable ballots pending SEC-06 and
+adds no broader SEC-09 token architecture. SQLite remains a local prototype
+with one writer at a time.
+
+See [SEC-02 design, AC1–AC12 traceability, concurrency evidence, migration and
+manual verification](SEC02_DESIGN.md). Dedicated tests are in
+`tests/test_participation_schema.py`, `tests/test_sec02_acceptance.py`,
+`tests/test_sec02_routes.py` and `tests/test_sec02_security.py`.
 
 ## Routes
 
@@ -923,8 +950,9 @@ this does not make it a real electoral roll.
 
 Decision statuses are `ELIGIBLE`, `NOT_ELIGIBLE`, `NO_REGISTRY_RECORD`,
 `INACTIVE_OR_INVALID`, `NOT_AUTHENTICATED`, and `REGISTRY_UNAVAILABLE`.
-Only `ELIGIBLE` allows ballot access. Existing election-open, candidate-membership
-and basic duplicate-submission checks remain separate business rules.
+Only `ELIGIBLE` allows ballot access. Election-open and candidate-membership
+checks remain separate. SEC-02 adds database-enforced duplicate-vote prevention
+and atomic single-use acceptance; neither login nor a client field grants eligibility.
 
 ### Card verification and administrator approval
 
@@ -1361,11 +1389,13 @@ This modifies demo data permanently. Reset the demo database afterwards
   tallying; it does not detect deletion of a complete ballot/evidence pair or a
   rollback of the whole database.
 
-- The duplicate submission check does not prevent concurrent submissions.
+- SEC-02 prevents duplicate accepted ballots using SQLite writer serialization
+  and database uniqueness; SQLite still permits only one writer at a time.
 - CSRF protection covers SEC-01 registration, card-linking, review and password
   forms; other baseline state-changing forms still need broader CSRF coverage.
 - Election status and candidate management are deliberately permissive.
-- There are no schema migrations yet.
+- Schema upgrades are targeted procedures, including SEC-02's non-reset unique
+  index upgrade; there is no general-purpose migration framework.
 
 Intentionally deferred controls include password recovery,
 lockout, rate limiting, session controls beyond the SEC-05 inactivity lifecycle
@@ -1373,7 +1403,7 @@ lockout, rate limiting, session controls beyond the SEC-05 inactivity lifecycle
 application-wide CSRF protection,
 security headers, security monitoring, ballot secrecy/anonymity,
 encrypted ballots or storage, vote signatures, cryptographic integrity,
-ballot anti-replay mechanisms, secure token architecture, and
+broader SEC-09 anti-replay mechanisms and secure token architecture, and
 other SEC-XX requirements. Normal Flask/Jinja defaults remain in place,
 including template escaping; they have not been deliberately disabled.
 

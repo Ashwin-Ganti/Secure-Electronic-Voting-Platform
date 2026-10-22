@@ -1,6 +1,7 @@
 from functools import lru_cache
 
 import click
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.security import generate_password_hash
 
 from .demo_citizens import DEMO_CITIZEN_DETAILS
@@ -11,6 +12,23 @@ from .models import (
     User, VoterElectionApproval, VoterRegistryLink,
 )
 from .services import audit
+from .services.participation_schema import ParticipationUpgradeConflict, ensure_vote_uniqueness
+
+
+def _prepare_database():
+    # SEC-02 — Upgrade before seeding or creating other missing tables. A
+    # conflict leaves historical rows intact and stops Docker's startup chain.
+    try:
+        ensure_vote_uniqueness()
+    except ParticipationUpgradeConflict as error:
+        raise click.ClickException(str(error)) from error
+    except SQLAlchemyError as error:
+        raise click.ClickException(
+            "SEC-02 schema upgrade failed. Stop application writers, back up both "
+            "databases and retry init-db; no votes were deleted."
+        ) from error
+    db.create_all()
+
 
 # Clearly fake local demonstration credentials; never use for real accounts.
 DEMO_ACCOUNTS = (
@@ -141,13 +159,13 @@ def register_commands(app):
             # SEC-01 — Reset both database binds together so old election IDs
             # cannot remain associated with unrelated newly created elections.
             db.drop_all()
-        db.create_all()
+        _prepare_database()
         click.echo("Database initialized.")
 
     @app.cli.command("seed-demo")
     def seed_demo():
         """Add demo records without resetting existing accounts/elections/votes."""
-        db.create_all()
+        _prepare_database()
         seed_demo_data()
         click.echo("Demo data ready. DEMO-ONLY credentials:")
         for username, password, _ in DEMO_ACCOUNTS:
