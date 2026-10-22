@@ -1902,3 +1902,66 @@ transport. Complete workflow acceptance testing and operational threat-model
 documentation remain the next increments.
 
 Gateway implementation reference: [Caddy verified upstream TLS and Host handling](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy).
+
+### SEC10 increment 4: workflow acceptance and smoke verification
+
+Run the read-only gateway smoke check against an already running secured Compose
+instance from the project root:
+
+```bash
+python scripts/check_tls_deployment.py
+```
+
+It verifies the gateway certificate chain and `evp.test` hostname using the local
+public CA, reports the negotiated TLS version, checks HTTPS/HSTS, and checks the
+fixed HTTP redirect and plaintext POST rejection. It submits no credentials or
+ballots and never bypasses certificate verification. Failure exits nonzero with a
+sanitized message. `--ca`, `--connect-address`, `--https-port` and `--http-port` can
+select another trust file or connection address/port; the expected local identity
+and authority remain `evp.test:5443` / `evp.test:5080`. This smoke check verifies the
+frontend connection and responses; upstream verification is covered separately
+by the live Docker tests and their wrong-CA/hostname cases.
+
+Acceptance evidence is split deliberately between policy tests and real sockets:
+
+| SEC10 criterion | Automated evidence |
+| --- | --- |
+| AC1: protected endpoints require encrypted transport in secured configuration | `test_transport.py` rejects plaintext before Flask sessions/auth/database work; `test_secure_compose.py` checks exposed ports; `test_transport_live_workflows.py` exercises actual protected requests through both TLS hops |
+| AC2: plaintext is rejected or redirected as designed | `test_gateway_tls.py` checks HTTP methods, fixed redirects, forwarding spoofing and hostile hosts; the live workflow deliberately supplies an authenticated cookie over HTTP and verifies no vote is accepted |
+| AC3: configuration/tests demonstrate encryption | `test_tls_server.py` and `test_gateway_tls.py` perform certificate-verified TLS 1.2/1.3 handshakes, reject obsolete TLS/wrong trust/name, and verify upstream trust failures; the smoke command provides repeatable frontend evidence |
+
+`tests/test_transport_workflows.py` uses the real application in secured mode with
+synthetic WSGI HTTPS requests. It checks voter/admin MFA, registry/application and
+age eligibility, CSRF/password replacement, the weak-password gate, authenticated
+SEC08 review/acceptance and replay rejection, SEC13 separate approval, SEC17 release
+and verification of public tallies. These logical tests are not handshake evidence.
+
+`tests/test_transport_live_workflows.py` repeats the protected voting/publication
+flow using real browser-session cookies through Caddy and Gunicorn, with valid
+TOTP codes and actual rendered CSRF tokens. It accepts one signed ballot, rejects
+modified/replayed submissions, denies ineligible/unmapped voters, rejects own
+status approval, and blocks admin/public tallies and a fresh publication attempt
+after controlled corruption of disposable evidence. No authenticated session or
+MFA result is injected. The application container runs its normal configuration;
+there is no TESTING transport bypass. It also checks that fixture passwords and
+signed envelopes do not appear in container logs.
+
+All acceptance fixtures isolate both SQLite binds and provision only the existing
+explicit synthetic eligibility scenarios. Controlled SQLite mutation while the
+Docker app is active is performed inside the disposable container so host/VM
+filesystem synchronization cannot distort the test. Tests never use live instance
+data or `.env` and clean up their unique Compose projects afterward.
+
+Run all tests, including the opt-in real deployment checks:
+
+```bash
+SEC10_DOCKER_TESTS=1 python -m pytest -q
+```
+
+The existing GitHub Actions `Pytest` job keeps its name and normal regression
+coverage. A separate `SEC10 TLS integration` job enables the live Docker checks on
+the existing workflow triggers. Its configuration is included for review; local
+execution does not claim that the hosted Actions job has already run. Docker-only
+skips in an ordinary local run are not proof of AC3. Threat modelling, deployment
+review and final certificate-operation documentation remain increment 5; these
+checks do not certify this demonstration prototype for production use.

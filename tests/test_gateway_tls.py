@@ -12,6 +12,7 @@ import ssl
 import subprocess
 import time
 import uuid
+from urllib.parse import urlencode
 
 import pytest
 
@@ -39,7 +40,7 @@ class Deployment:
         self.https_port = int(self.compose('port', 'gateway', '5443').strip().rsplit(':', 1)[1])
         self.http_port = int(self.compose('port', 'gateway', '5080').strip().rsplit(':', 1)[1])
 
-    def request(self, path='/login', method='GET', encrypted=True, host=None, extra='', version=None):
+    def request(self, path='/login', method='GET', encrypted=True, host=None, extra='', version=None, data=None):
         port = self.https_port if encrypted else self.http_port
         raw = socket.create_connection(('127.0.0.1', port), timeout=5)
         if encrypted:
@@ -49,8 +50,10 @@ class Deployment:
             raw = context.wrap_socket(raw, server_hostname='evp.test')
         with raw:
             host = host or ('evp.test:5443' if encrypted else 'evp.test:5080')
+            body = urlencode(data).encode() if data is not None else b''
             raw.sendall((f'{method} {path} HTTP/1.1\r\nHost: {host}\r\n'
-                         f'{extra}Connection: close\r\nContent-Length: 0\r\n\r\n').encode())
+                         f'{extra}Connection: close\r\nContent-Type: application/x-www-form-urlencoded\r\n'
+                         f'Content-Length: {len(body)}\r\n\r\n').encode() + body)
             response = http.client.HTTPResponse(raw)
             response.begin()
             return response.status, dict(response.getheaders()), response.read()
@@ -71,6 +74,10 @@ class Deployment:
 
 @pytest.fixture(scope='module')
 def deployment(tmp_path_factory):
+    yield from isolated_deployment(tmp_path_factory)
+
+
+def isolated_deployment(tmp_path_factory, hashes=None):
     folder = tmp_path_factory.mktemp('gateway-tls')
     certs = folder / 'certificates'
     generate(certs)
@@ -83,6 +90,10 @@ def deployment(tmp_path_factory):
         with sqlite3.connect(path) as connection:
             connection.execute('CREATE TABLE preserved (value TEXT)')
             connection.execute("INSERT INTO preserved VALUES ('synthetic existing record')")
+    if hashes is not None:
+        from tests.transport_helpers import seeded_secured_app, dispose
+        seeded = seeded_secured_app(instance, hashes, secret='gateway-test-only-secret')
+        dispose(seeded)
     before = [path.read_bytes() for path in dbfiles]
     config = folder / 'Caddyfile'
     config.write_text((ROOT / 'deploy/Caddyfile').read_text())
@@ -97,11 +108,13 @@ def deployment(tmp_path_factory):
                         '        target: /run/tls/wrong-ca.crt\n        read_only: true\n')
     env = dict(os.environ, SECRET_KEY='gateway-test-only-secret',
                SEC10_CERT_DIR=str(certs), SEC10_INSTANCE_DIR=str(instance),
-               AUDIT_HMAC_KEY='', BALLOT_INTEGRITY_KEY='',
+               AUDIT_HMAC_KEY='', BALLOT_INTEGRITY_KEY='33' * 32 if hashes is not None else '',
+               BALLOT_INTEGRITY_KEY_ID='v1',
                BALLOT_INTEGRITY_VERIFICATION_KEYS='')
     command = ['docker', 'compose', '--env-file', os.devnull, '-p', 'sec10-test-' + uuid.uuid4().hex[:12],
                '-f', str(ROOT / 'compose.secure.yaml'), '-f', str(override)]
     deployed = Deployment(command, env, certs, config)
+    deployed.instance = instance
     try:
         deployed.compose('up', '--build', '-d')
         deployed.https_port = int(deployed.compose('port', 'gateway', '5443').strip().rsplit(':', 1)[1])
@@ -110,7 +123,12 @@ def deployment(tmp_path_factory):
         yield deployed
     finally:
         deployed.compose('down', '--volumes', '--remove-orphans')
-        assert [path.read_bytes() for path in dbfiles] == before
+        if hashes is None:
+            assert [path.read_bytes() for path in dbfiles] == before
+        else:
+            for path in dbfiles:
+                with sqlite3.connect(path) as connection:
+                    assert connection.execute('SELECT value FROM preserved').fetchall() == [('synthetic existing record',)]
 
 
 @pytest.mark.parametrize('version', [ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3])
@@ -189,3 +207,16 @@ def test_gateway_rejects_obsolete_tls(deployment, version):
     with socket.create_connection(('127.0.0.1', deployment.https_port), timeout=5) as raw:
         with pytest.raises(ssl.SSLError):
             context.wrap_socket(raw, server_hostname='evp.test')
+
+
+def test_read_only_smoke_command(deployment):
+    import sys
+    command = [sys.executable, str(ROOT / 'scripts/check_tls_deployment.py'),
+               '--ca', str(deployment.certs / 'ca/ca.crt'),
+               '--https-port', str(deployment.https_port), '--http-port', str(deployment.http_port)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0 and 'PASS:' in result.stdout
+    # No CA file means failure, never an implicit insecure retry.
+    result = subprocess.run([*command, '--ca', str(deployment.certs / 'missing.crt')],
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode != 0 and 'No trust bypass' in result.stderr
