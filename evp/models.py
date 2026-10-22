@@ -191,6 +191,20 @@ class ElectionTieDraw(db.Model):
     created_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
 
 
+class ElectionResultCertificate(db.Model):
+    """SEC16: Digitally verifiable official election result package with integrity signature."""
+    __tablename__ = "election_result_certificate"
+
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), primary_key=True)
+    payload = db.Column(db.Text, nullable=False)
+    signature = db.Column(db.String(64), nullable=False)
+    algorithm = db.Column(db.String(32), nullable=False, default="HMAC-SHA256")
+    key_id = db.Column(db.String(32), nullable=False, default="v1")
+    created_at = db.Column(db.DateTime(timezone=True), default=utc_now, nullable=False)
+
+    election = db.relationship("Election", backref=db.backref("certificate", uselist=False))
+
+
 class VotePreference(db.Model):
     vote_id = db.Column(db.String(64), db.ForeignKey("vote.id"), primary_key=True)
     candidate_id = db.Column(db.Integer, db.ForeignKey("candidate.id"), nullable=False)

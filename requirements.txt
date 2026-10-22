@@ -7,4 +7,5 @@ python-dotenv==1.2.4
 sqlcipher3==0.6.4
 pyotp==2.10.0
 qrcode==8.2
-gunicorn==26.2.0
+# Docker runs Linux; native Windows retains the local Flask workflow.
+gunicorn==26.2.0; sys_platform != "win32"

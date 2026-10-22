@@ -21,12 +21,24 @@ def create_app(test_config=None):
     init_transport(app)
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     db.init_app(app)
+    from .services.database_resilience import install_database_resilience
+    install_database_resilience(app)
     verify_storage_engines(app, db, storage_policy)
+    if app.config["TRUST_PROXY_HEADERS"]:
+        # SEC10 requires the genuine TLS socket scheme, never proxy claims.
+        if app.config["SEC10_TRANSPORT_MODE"] != "development":
+            raise ValueError("TRUST_PROXY_HEADERS is only supported in development mode")
+        # SEC-19 — Compose keeps Gunicorn internal; Nginx overwrites these two
+        # headers. Preserve real-client audit/SEC14 attribution through one hop.
+        from werkzeug.middleware.proxy_fix import ProxyFix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=0,
+                                x_port=0, x_prefix=0)
 
     from .models import User
     from .auth.routes import bp as auth_bp
     from .admin.routes import bp as admin_bp
     from .voter.routes import bp as voter_bp
+    from .health import bp as health_bp
     from .cli import register_commands
     from .services.forms import csrf_token
     from .services import mfa, passwords
@@ -36,6 +48,7 @@ def create_app(test_config=None):
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(voter_bp)
+    app.register_blueprint(health_bp)
     register_commands(app)
     app.jinja_env.globals["registry_csrf_token"] = csrf_token
     app.jinja_env.globals.update(password_min_length=passwords.MIN_LENGTH,
@@ -45,6 +58,11 @@ def create_app(test_config=None):
     @app.before_request
     def load_user():
         g.session_activity = None  # SEC-05 — Activity markers belong to one request.
+        # SEC-19 — Monitoring must work without authentication/database sessions
+        # and must never refresh SEC-05 inactivity or produce auth audit writes.
+        if request.endpoint in {"health.live", "health.ready"}:
+            g.user = None
+            return
         user_id = session.get("user_id")
         g.user = db.session.get(User, user_id) if user_id is not None else None
         if g.user is None or request.endpoint == "static":

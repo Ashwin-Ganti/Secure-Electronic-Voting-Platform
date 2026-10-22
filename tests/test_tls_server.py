@@ -63,7 +63,7 @@ def listener(certificates, tmp_path_factory):
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     env = dict(os.environ, SECRET_KEY='TLS-test-only-secret', FLASK_DEBUG='0',
-               SEC10_TRANSPORT_MODE='secured', SEC10_HTTPS_ORIGIN=f'https://app:{port}',
+               TRUST_PROXY_HEADERS='0', SEC10_TRANSPORT_MODE='secured', SEC10_HTTPS_ORIGIN=f'https://app:{port}',
                DATABASE_URL=f'sqlite:///{paths[0]}',
                CITIZEN_REGISTRY_DATABASE_URL=f'sqlite:///{paths[1]}',
                GUNICORN_CMD_ARGS='--bind=127.0.0.1:1 --reload')

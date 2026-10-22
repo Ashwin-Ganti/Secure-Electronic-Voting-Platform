@@ -1,0 +1,101 @@
+{
+  "base_url": "http://proxy:5056",
+  "metrics": {
+    "concurrency": 50,
+    "controlled_503": 0,
+    "elapsed_seconds": 0.19,
+    "latency_ms": {
+      "average": 7.088,
+      "maximum": 133.28,
+      "p50": 4.598,
+      "p95": 12.344
+    },
+    "peak_in_flight": 50,
+    "rejected_latency_ms": {
+      "average": 4.852,
+      "maximum": 20.384,
+      "p50": 4.408,
+      "p95": 9.799
+    },
+    "requests_per_second": 5254.804,
+    "status_counts": {
+      "200": 42,
+      "429": 958
+    },
+    "successful": 42,
+    "successful_latency_ms": {
+      "average": 58.085,
+      "maximum": 133.28,
+      "p50": 57.374,
+      "p95": 106.466
+    },
+    "successful_requests_per_second": 220.702,
+    "throttled_429": 958,
+    "total_requests": 1000,
+    "unexpected": 0
+  },
+  "passed": true,
+  "profile": "overload",
+  "request_timeout_seconds": 10,
+  "runtime": {
+    "busy_timeout_ms": 1000,
+    "cpu_count": 10,
+    "gunicorn": "26.2.0",
+    "journal_modes": {
+      "application": "delete",
+      "registry": "delete"
+    },
+    "machine": "aarch64",
+    "platform": "Linux",
+    "proxy_limits": {
+      "auth_burst": "10",
+      "auth_rate": "5r/s",
+      "ballot_burst": "10",
+      "ballot_rate": "5r/s",
+      "general_burst": "40",
+      "general_rate": "20r/s"
+    },
+    "python": "3.14.8",
+    "sqlite": "3.46.1",
+    "workers": 2
+  },
+  "scenario": "mixed",
+  "think_time_seconds": 0.0,
+  "timestamp_utc": "2026-10-22T10:48:57.369062+00:00",
+  "validation": {
+    "after_post_load_vote": {
+      "audit_chain_valid": true,
+      "consumed_reviews": 6,
+      "integrity_evidence": 6,
+      "preferences": 18,
+      "sqlite_integrity": {
+        "application": true,
+        "registry": true
+      },
+      "stored_ballots_verified": true,
+      "votes": 6
+    },
+    "before_post_load_vote": {
+      "audit_chain_valid": true,
+      "consumed_reviews": 5,
+      "integrity_evidence": 5,
+      "preferences": 15,
+      "sqlite_integrity": {
+        "application": true,
+        "registry": true
+      },
+      "stored_ballots_verified": true,
+      "votes": 5
+    },
+    "fresh_distinct_voter_can_vote_after_load": true,
+    "post_health": {
+      "live": true,
+      "ready": true
+    },
+    "pre_health": {
+      "live": true,
+      "ready": true
+    },
+    "protected_state_preserved_during_load": true
+  }
+}
