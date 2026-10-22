@@ -1,7 +1,15 @@
-import click
+from functools import lru_cache
 
+import click
+from werkzeug.security import generate_password_hash
+
+from .demo_citizens import DEMO_CITIZEN_DETAILS
 from .extensions import db
-from .models import Candidate, Election, MfaCredential, User
+from .models import (
+    Candidate, Election, ElectionEligibility, ElectorVerificationCredential,
+    MfaCredential, SyntheticCitizenProfile, SyntheticElector,
+    User, VoterElectionApproval, VoterRegistryLink,
+)
 from .services import audit
 
 # Clearly fake local demonstration credentials; never use for real accounts.
@@ -9,8 +17,75 @@ DEMO_ACCOUNTS = (
     ("demo-admin", "DEMO-ONLY-admin", "admin"),
     ("demo-voter1", "DEMO-ONLY-voter1", "voter"),
     ("demo-voter2", "DEMO-ONLY-voter2", "voter"),
+    # SEC-01 — This valid account deliberately has no authoritative registry link.
+    ("demo-voter3", "DEMO-ONLY-voter3", "voter"),
 )
 DEMO_ELECTION_TITLE = "Demo: Student Representative"
+
+# SEC-01 — Fake registry scenarios, not account credentials or real citizen data.
+# Mappings are provisioned below; the voter workflow independently checks them.
+DEMO_ELECTORS = (
+    ("DEMO-ELECTOR-001", True, True, True, "Synthetic sample-election eligibility"),
+    ("DEMO-ELECTOR-002", True, True, False, "Not eligible for the synthetic sample election"),
+    ("DEMO-ELECTOR-003", False, True, True, "Inactive synthetic elector; activity must be checked separately"),
+    ("DEMO-ELECTOR-004", True, True, False, "Unclaimed synthetic card; requires administrator approval"),
+    ("DEMO-ELECTOR-005", True, True, False, "Unclaimed synthetic card; requires administrator approval"),
+) + tuple(
+    (reference, reference != "DEMO-ELECTOR-021", reference != "DEMO-ELECTOR-020", False,
+     "Synthetic record; age/citizenship checks and election approval required")
+    for reference in DEMO_CITIZEN_DETAILS if int(reference[-3:]) > 5
+)
+
+# SEC-01 — Public DEMO-ONLY codes for the coursework, never real credentials.
+# Only salted hashes are written to the registry. Missing codes are provisioned
+# once; reseeding must not replace an existing verification credential.
+DEMO_CARD_CODES = {
+    reference: f"DEMO-ONLY-card-{reference[-3:]}" for reference, *_ in DEMO_ELECTORS
+}
+
+
+# SEC-01 — Explicit simulated account links, never inferred from a login cookie,
+# client eligibility flag, or a coincidentally matching account/elector ID.
+DEMO_VOTER_LINKS = {
+    "demo-voter1": "DEMO-ELECTOR-001",
+    "demo-voter2": "DEMO-ELECTOR-002",
+}
+
+
+@lru_cache(maxsize=len(DEMO_CITIZEN_DETAILS))
+def _demo_card_hash(reference):
+    # SEC-01 — Cache only fixed public DEMO codes across isolated demo databases
+    # in one process. Real/user-supplied credentials never use this cache. Each
+    # reference receives its own randomly salted hash; reseeding preserves it.
+    return generate_password_hash(DEMO_CARD_CODES[reference])
+
+
+def seed_demo_registry(election_id):
+    """SEC-01 — Seed separate authoritative demo data without resetting decisions."""
+    for reference, active, enrolled, eligible, reason in DEMO_ELECTORS:
+        elector = db.session.get(SyntheticElector, reference)
+        if elector is None:
+            db.session.add(SyntheticElector(reference=reference, active=active, enrolled=enrolled))
+        if db.session.get(SyntheticCitizenProfile, reference) is None:
+            name, birth_date, citizen = DEMO_CITIZEN_DETAILS[reference]
+            db.session.add(SyntheticCitizenProfile(
+                elector_reference=reference, full_name=name,
+                date_of_birth=birth_date, is_citizen=citizen,
+            ))
+        if db.session.get(ElectorVerificationCredential, reference) is None:
+            credential = ElectorVerificationCredential(elector_reference=reference)
+            credential.verification_code_hash = _demo_card_hash(reference)
+            db.session.add(credential)
+        decision = db.session.scalar(db.select(ElectionEligibility).where(
+            ElectionEligibility.elector_reference == reference,
+            ElectionEligibility.election_id == election_id,
+        ))
+        if decision is None:
+            db.session.add(ElectionEligibility(
+                elector_reference=reference, election_id=election_id,
+                eligible=eligible, reason=reason,
+            ))
+    db.session.commit()
 
 
 def seed_demo_data():
@@ -33,16 +108,38 @@ def seed_demo_data():
         for order, name in enumerate(("Alex Example", "Blair Example", "Casey Example"), 1):
             db.session.add(Candidate(election=election, name=name,
                                     description="Fictional demonstration candidate.", display_order=order))
+    # SEC-01 — Seed only missing demo mappings; repeated startup must not undo
+    # a server-side reassignment. Self-registration verifies a card separately
+    # and never grants election approval.
+    for username, reference in DEMO_VOTER_LINKS.items():
+        voter = db.session.scalar(db.select(User).where(User.username == username))
+        if voter.role == "voter" and db.session.get(VoterRegistryLink, voter.id) is None:
+            db.session.add(VoterRegistryLink(user=voter, elector_reference=reference))
     db.session.commit()
+    # SEC-01 — Use the persisted sample election's actual ID, never assume ID 1.
+    seed_demo_registry(election.id)
+    # SEC-01 — Bootstrap only the documented eligible demonstration voter.
+    # Keep an existing review (including revocation) untouched on every restart.
+    voter = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
+    link = db.session.get(VoterRegistryLink, voter.id)
+    if (link is not None and link.elector_reference == DEMO_VOTER_LINKS["demo-voter1"]
+            and db.session.get(VoterElectionApproval, (voter.id, election.id)) is None):
+        db.session.add(VoterElectionApproval(
+            user_id=voter.id, election_id=election.id,
+            elector_reference=link.elector_reference, approved=True, reviewed_by=admin.id,
+        ))
+        db.session.commit()
 
 
 def register_commands(app):
     @app.cli.command("init-db")
-    @click.option("--reset", is_flag=True, help="Delete all existing data and recreate tables.")
+    @click.option("--reset", is_flag=True, help="Delete application and synthetic registry data; recreate tables.")
     def init_db(reset):
         """Create missing database tables; preserve existing data by default."""
         if reset:
-            click.confirm("Delete all local election, account and vote data?", abort=True)
+            click.confirm("Delete all local application and synthetic registry data?", abort=True)
+            # SEC-01 — Reset both database binds together so old election IDs
+            # cannot remain associated with unrelated newly created elections.
             db.drop_all()
         db.create_all()
         click.echo("Database initialized.")
@@ -55,6 +152,8 @@ def register_commands(app):
         click.echo("Demo data ready. DEMO-ONLY credentials:")
         for username, password, _ in DEMO_ACCOUNTS:
             click.echo(f"  {username} / {password}")
+        click.echo("Synthetic SEC-01 registry ready: voter1 eligible, voter2 ineligible, voter3 unmapped.")
+        click.echo(f"{len(DEMO_CITIZEN_DETAILS)} fictional citizen profiles ready; inspect citizen_registry_overview.")
         click.echo("Existing demo records are preserved; see README.md.")
 
     @app.cli.command("audit-verify")
@@ -89,3 +188,27 @@ def register_commands(app):
                      details={"username": username, "source": "cli"})
         db.session.commit()
         click.echo(f"MFA removed for {username}. A new QR code will be shown at their next login.")
+
+    @app.cli.command("create-admin")
+    @click.argument("username")
+    @click.password_option(help="Password for the new administrator.")
+    def create_admin(username, password):
+        """SEC13: add another administrator (needed to approve status changes)."""
+        if not username or len(username) > 80:
+            click.echo("Username must be 1 to 80 characters.")
+            raise SystemExit(1)
+        from .services.passwords import password_errors
+        if errors := password_errors(password, username):
+            click.echo(" ".join(errors))
+            raise SystemExit(1)
+        if db.session.scalar(db.select(User).where(User.username == username)) is not None:
+            click.echo(f"A user called {username} already exists.")
+            raise SystemExit(1)
+        user = User(username=username, role="admin")
+        user.set_password(password)
+        db.session.add(user)
+        db.session.flush()
+        audit.record("user.create_admin", actor=None, target_type="user", target_id=user.id,
+                     details={"username": username, "source": "cli"})
+        db.session.commit()
+        click.echo(f"Administrator {username} created. They will set up MFA at their first login.")

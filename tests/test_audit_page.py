@@ -2,7 +2,7 @@
 from evp.extensions import db
 from evp.models import AuditLog
 
-ADMIN = ("demo-admin", "DEMO-ONLY-admin")
+ADMIN = ("demo-admin", "TEST-ONLY-long-admin-pass")
 
 
 def _tamper(app, statement):
@@ -14,15 +14,14 @@ def _tamper(app, statement):
         db.session.commit()
 
 
-def test_admin_sees_verified_audit_log(client, login):
+def test_admin_sees_verified_audit_log(client, login, change_status):
     login("demo-voter1", "wrong")
-    login(*ADMIN)
-    client.post("/admin/elections/1/status", data={"status": "closed"})
+    change_status(1, "closed")
     response = client.get("/admin/audit")
     assert response.status_code == 200
     assert b"Chain verified." in response.data
     assert b"election.status_change" in response.data
-    assert b"from=open, to=closed" in response.data
+    assert b"approved_by=demo-admin2, from=open" in response.data
     assert b"username=demo-voter1" in response.data
     assert b"Integrity check failed" not in response.data
 
@@ -51,10 +50,9 @@ def test_logged_out_user_is_sent_to_login(client):
     assert response.headers["Location"] == "/login"
 
 
-def test_page_shows_tampering(app, client, login):
+def test_page_shows_tampering(app, client, change_status):
     """AC4: a modified entry is reported on the admin page."""
-    login(*ADMIN)
-    client.post("/admin/elections/1/status", data={"status": "closed"})
+    change_status(1, "closed")
     _tamper(app, "UPDATE audit_log SET details = '{\"from\":\"open\",\"to\":\"draft\"}' "
                  "WHERE action = 'election.status_change'")
     response = client.get("/admin/audit")
@@ -62,10 +60,9 @@ def test_page_shows_tampering(app, client, login):
     assert b"data does not match its hash" in response.data
 
 
-def test_page_shows_deleted_entries(app, client, login):
+def test_page_shows_deleted_entries(app, client, change_status):
     """AC4: removing entries is reported on the admin page."""
-    login(*ADMIN)
-    client.post("/admin/elections/1/status", data={"status": "closed"})
+    change_status(1, "closed")
     _tamper(app, "DELETE FROM audit_log WHERE action = 'election.status_change'")
     response = client.get("/admin/audit")
     assert b"Integrity check failed." in response.data

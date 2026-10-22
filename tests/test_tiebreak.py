@@ -5,7 +5,8 @@ import pytest
 
 from evp.extensions import db
 from evp.models import Election, ElectionTieDraw, User
-from evp.services.voting import cast_vote, count_preferences, election_result
+from evp.services.voting import count_preferences, election_result
+from tests.ballot_helpers import cast_vote
 
 
 SCREENSHOT_BALLOTS = [
@@ -56,24 +57,25 @@ def test_invalid_saved_draw_rejected(order):
         count_preferences([1, 2, 3], [[1, 2, 3]], draw_order=order)
 
 
-def seed_symmetric_ballots(app):
+def seed_symmetric_ballots(app, grant_eligibility):
     with app.app_context():
         election = db.session.get(Election, 1)
         for index, ranking in enumerate([[1, 2, 3], [2, 3, 1], [3, 1, 2]]):
             voter = User(username=f"tie-voter-{index}", role="voter", password_hash="unused")
             db.session.add(voter)
             db.session.flush()
+            grant_eligibility(voter.username, election.id)
             cast_vote(voter, election, ranking)
 
 
-def test_closed_results_save_draw_and_reuse_after_session_reload(app, client, login, monkeypatch):
-    seed_symmetric_ballots(app)
-    login("demo-admin", "DEMO-ONLY-admin")
+def test_closed_results_save_draw_and_reuse_after_session_reload(app, client, login, monkeypatch, change_status, grant_eligibility):
+    seed_symmetric_ballots(app, grant_eligibility)
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     provisional = client.get("/admin/elections/1/results")
     assert b"Second-preference totals are also tied" in provisional.data
     with app.app_context():
         assert db.session.get(ElectionTieDraw, 1) is None
-    client.post("/admin/elections/1/status", data={"status": "closed"})
+    change_status(1, "closed")  # SEC13: requested by one admin, approved by another
     response = client.get("/admin/elections/1/results")
     assert response.status_code == 200
     assert b"Round 2" in response.data
@@ -97,17 +99,18 @@ def test_closed_results_save_draw_and_reuse_after_session_reload(app, client, lo
         assert election_result(db.session.get(Election, 1))["winner"] is not None
 
 
-def test_second_preferences_render_without_creating_draw(app, client, login):
+def test_second_preferences_render_without_creating_draw(app, client, login, grant_eligibility):
     with app.app_context():
         election = db.session.get(Election, 1)
         for index, ranking in enumerate([[1, 2, 3]] * 2 + [[2, 3, 1], [3, 2, 1]]):
             voter = User(username=f"second-voter-{index}", role="voter", password_hash="unused")
             db.session.add(voter)
             db.session.flush()
+            grant_eligibility(voter.username, election.id)
             cast_vote(voter, election, ranking)
         election.status = "closed"
         db.session.commit()
-    login("demo-admin", "DEMO-ONLY-admin")
+    login("demo-admin", "TEST-ONLY-long-admin-pass")
     response = client.get("/admin/elections/1/results")
     assert b"fewest second preferences is eliminated" in response.data
     assert b"Round 2" in response.data
@@ -116,8 +119,8 @@ def test_second_preferences_render_without_creating_draw(app, client, login):
         assert db.session.get(ElectionTieDraw, 1) is None
 
 
-def test_additive_initialization_creates_draw_table_without_reset(app):
-    seed_symmetric_ballots(app)
+def test_additive_initialization_creates_draw_table_without_reset(app, grant_eligibility):
+    seed_symmetric_ballots(app, grant_eligibility)
     with app.app_context():
         ElectionTieDraw.__table__.drop(db.engine)
     assert app.test_cli_runner().invoke(args=["init-db"]).exit_code == 0

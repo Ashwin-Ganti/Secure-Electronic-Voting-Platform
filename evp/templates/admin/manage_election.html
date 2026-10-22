@@ -3,13 +3,18 @@
 <h1>{{ election.title }}</h1>
 <p>{{ election.description }}</p>
 <p>Current status: <strong>{{ election.status }}</strong></p>
-<form method="post" action="{{ url_for('admin.change_status', election_id=election.id) }}"
-    class="d-flex gap-2 align-items-center mb-4">
-    <label for="status">Status</label>
-    <select name="status" id="status" class="form-select w-auto">
-        {% for status in ['draft', 'open', 'closed'] %}<option value="{{ status }}" {% if election.status==status
-            %}selected{% endif %}>{{ status }}</option>{% endfor %}
-    </select><button class="btn btn-primary">Update status</button>
+{% if pending %}
+<div class="alert alert-warning">
+  Pending request by {{ pending.requester.username }}: change status from <strong>{{ pending.from_status }}</strong>
+  to <strong>{{ pending.to_status }}</strong>. <a href="{{ url_for('admin.approval_list') }}">Go to approvals</a>
+</div>
+{% endif %}
+<p class="text-secondary small mb-1">Status changes need approval from a second administrator.</p>
+<form method="post" action="{{ url_for('admin.change_status', election_id=election.id) }}" class="d-flex gap-2 align-items-center mb-4">
+<label for="status">Status</label>
+<select name="status" id="status" class="form-select w-auto">
+{% for status in ['draft', 'open', 'closed'] %}<option value="{{ status }}" {% if election.status == status %}selected{% endif %}>{{ status }}</option>{% endfor %}
+</select><button class="btn btn-primary">Request status change</button>
 </form>
 
 <h2 class="h4">Candidates / options</h2>

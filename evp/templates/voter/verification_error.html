@@ -1,0 +1,6 @@
+{% extends 'base.html' %}
+{% block content %}
+<h1>Ballot not accepted</h1>
+<p class="alert alert-danger" role="alert">{{ message }}</p>
+<a href="{{ url_for('voter.dashboard') }}">Return to voter dashboard</a>
+{% endblock %}

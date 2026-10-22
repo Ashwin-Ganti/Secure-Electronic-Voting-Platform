@@ -14,6 +14,7 @@
     {% if g.user %}
     <div class="d-flex align-items-center gap-3 text-white">
       <a class="text-white" href="{{ url_for(g.user.role ~ '.dashboard') }}">Dashboard</a>
+      <a class="text-white" href="{{ url_for('auth.change_password') }}">Update password</a>
       <span>{{ g.user.username }} ({{ g.user.role }})</span>
       <form method="post" action="{{ url_for('auth.logout') }}">
         <button class="btn btn-outline-light btn-sm">Log out</button>

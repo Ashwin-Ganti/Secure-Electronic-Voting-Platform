@@ -1,6 +1,8 @@
 {% extends 'base.html' %}
 {% block content %}
-<h1>Voter dashboard</h1><h2 class="h4 mb-3">Open elections</h2>
+<h1>Voter dashboard</h1>
+<p><a class="btn btn-outline-primary" href="{{ url_for('voter.card') }}">My voter card and eligibility</a></p>
+<h2 class="h4 mb-3">Open elections</h2>
 <div class="row g-3">
 {% for election in elections %}
 <div class="col-md-6"><div class="card h-100"><div class="card-body">

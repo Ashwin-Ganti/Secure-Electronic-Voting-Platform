@@ -4,6 +4,7 @@ from sqlalchemy.dialects.sqlite import insert
 
 from ..extensions import db
 from ..models import Candidate, ElectionTieDraw, Vote, VotePreference, utc_now
+from .eligibility import EligibilityDenied, check_eligibility
 
 
 LEGACY_MESSAGE = (
@@ -34,46 +35,13 @@ def has_legacy_votes(election_id):
     )
 
 
-def cast_vote(user, election, candidate_ids):
-    """Save a complete ranking, highest preference first, in one transaction.
-
-    The sequential duplicate check remains baseline business logic, not
-    concurrency protection. Ballot choices must never be passed to audit logging.
-    """
-    if user.role != "voter":
-        raise ValueError("Only voters can cast a vote.")
-    if election.status != "open":
-        raise ValueError("This election is not open.")
-    if existing_vote(user.id, election.id) is not None:
-        raise ValueError("You have already voted in this election.")
-    if has_legacy_votes(election.id):
-        raise ValueError(LEGACY_MESSAGE)
-    candidates = db.session.scalars(
-        db.select(Candidate).where(Candidate.election_id == election.id)
-    ).all()
-    expected = {candidate.id for candidate in candidates}
-    if (
-        not expected
-        or not isinstance(candidate_ids, (list, tuple))
-        or any(type(value) is not int for value in candidate_ids)
-        or len(candidate_ids) != len(expected)
-        or set(candidate_ids) != expected
-    ):
-        raise ValueError(
-            "Rank every candidate exactly once, using candidates from this election."
-        )
-    vote = Vote(user=user, election=election, candidate_id=candidate_ids[0])
-    vote.preferences = [
-        VotePreference(candidate_id=candidate_id, rank=rank)
-        for rank, candidate_id in enumerate(candidate_ids, 1)
-    ]
-    db.session.add(vote)
-    try:
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
-    return vote
+def cast_vote(user, election, candidate_ids=None, *, payload=None, tag=None, session_binding=None):
+    """SEC08 acceptance gate: unsigned calls cannot bypass review verification."""
+    from .ballot_submission import accept_ballot
+    from .ballot_integrity import BallotIntegrityError
+    if candidate_ids is not None or payload is None or tag is None:
+        raise BallotIntegrityError()
+    return accept_ballot(user.id, election.id, payload, tag, session_binding)
 
 
 def count_preferences(candidate_ids, ballots, draw_order=None):
@@ -150,24 +118,18 @@ def count_preferences(candidate_ids, ballots, draw_order=None):
 
 
 def election_result(election):
-    """Validate persisted rankings before counting; never infer legacy preferences."""
-    candidates = [candidate.id for candidate in election.candidates]
-    ballots = []
-    for vote in election.votes:
-        preferences = vote.preferences
-        if (
-            [preference.rank for preference in preferences]
-            != list(range(1, len(candidates) + 1))
-            or not preferences
-            or preferences[0].candidate_id != vote.candidate_id
-        ):
-            raise ValueError(
-                "Stored ballots are incomplete or invalid. Preferential counting is unavailable."
-            )
-        ballots.append([preference.candidate_id for preference in preferences])
+    """SEC08: every result is computed exclusively from verified current rows."""
+    from .ballot_verification import load_verified_election_ballots
+    candidate_rows, ballots = load_verified_election_ballots(election.id)
+    db.session.refresh(election)
+    candidates = [candidate.id for candidate in candidate_rows]
     # Validate/count first: no draw is created for invalid ballots, an outright
     # majority, or a tie resolved by second-preference totals.
     result = count_preferences(candidates, ballots)
+    first_choices = {candidate: 0 for candidate in candidates}
+    for ballot in ballots:
+        first_choices[ballot[0]] += 1
+    result["first_choices"] = first_choices
     if not result["tied"] or election.status != "closed":
         return result
     draw = db.session.get(ElectionTieDraw, election.id)
@@ -180,7 +142,11 @@ def election_result(election):
             election_id=election.id, candidate_order=order
         ).on_conflict_do_nothing(index_elements=["election_id"]))
         draw = db.session.get(ElectionTieDraw, election.id)
-    return count_preferences(candidates, ballots, draw_order=draw.candidate_order)
+    resolved = count_preferences(candidates, ballots, draw_order=draw.candidate_order)
+    resolved["first_choices"] = first_choices
+    return resolved
+
+
 # SEC17 — Closing an election alone must not expose its results.
 def are_results_public(election):
     return election.status == "closed" and bool(election.results_released)
@@ -200,6 +166,12 @@ def release_election_results(user, election):
     if election.results_released:
         raise ValueError("Election results have already been released.")
 
+    # SEC08 + SEC17 — Never publish results from unsigned or modified stored ballots.
+    from .ballot_verification import load_verified_election_ballots
+    load_verified_election_ballots(election.id)
+    db.session.refresh(election)
+    if election.status != "closed" or election.results_released:
+        raise ValueError("Election state changed; reload before publishing results.")
     election.results_released = True
     election.results_released_at = utc_now()
     election.results_released_by = user.id
@@ -209,11 +181,10 @@ def release_election_results(user, election):
 # SEC17 — First-choice totals used by the existing public results page.
 # Preferential counting remains in election_result().
 def get_election_tally(election):
-    rows = db.session.execute(
-        db.select(Candidate, db.func.count(Vote.id))
-        .outerjoin(Vote, Vote.candidate_id == Candidate.id)
-        .where(Candidate.election_id == election.id)
-        .group_by(Candidate.id)
-        .order_by(Candidate.display_order, Candidate.id)
-    ).all()
-    return rows, sum(count for _, count in rows)
+    # SEC08 — Reconstruct the public first-choice tally only from verified rows.
+    from .ballot_verification import load_verified_election_ballots
+    candidates, ballots = load_verified_election_ballots(election.id)
+    counts = {candidate.id: 0 for candidate in candidates}
+    for ballot in ballots:
+        counts[ballot[0]] += 1
+    return [(candidate, counts[candidate.id]) for candidate in candidates], len(ballots)
