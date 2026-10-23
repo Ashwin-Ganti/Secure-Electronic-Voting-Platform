@@ -12,9 +12,9 @@ URL = '/voter/elections/1'
 RANKS = {'rank_1': '2', 'rank_2': '1', 'rank_3': '3'}
 
 
-@pytest.fixture
-def app(tmp_path, test_account_hashes):
-    app = seeded_secured_app(tmp_path, test_account_hashes)
+@pytest.fixture(params=['plaintext', 'sqlcipher'])
+def app(tmp_path, test_account_hashes, request):
+    app = seeded_secured_app(tmp_path, test_account_hashes, encrypted=request.param == 'sqlcipher')
     yield app
     dispose(app)
 

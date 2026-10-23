@@ -3,6 +3,8 @@ Flask-SQLAlchemy==3.1.1
 SQLAlchemy==2.1.3
 Werkzeug==3.1.9
 python-dotenv==1.2.4
+--only-binary=sqlcipher3
+sqlcipher3==0.6.4
 pyotp==2.10.0
 qrcode==8.2
 # Docker runs Linux; native Windows retains the local Flask workflow.

@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 import click
 from sqlalchemy.exc import SQLAlchemyError
@@ -161,6 +162,25 @@ def seed_demo_data():
 def register_commands(app):
     from .recovery_cli import backup
     app.cli.add_command(backup)
+    @app.cli.command("encrypt-storage")
+    @click.option("--destination", required=True, type=click.Path(path_type=Path, file_okay=False),
+                  help="New directory for the separate encrypted pair. Never overwrite source files.")
+    @click.option("--apply", is_flag=True, help="Create encrypted copies after verification; default checks only.")
+    @click.option("--writers-stopped", is_flag=True, help="Confirm all writers are stopped through manual cutover.")
+    def encrypt_storage(destination, apply, writers_stopped):
+        """SEC11: verify plaintext sources and optionally export encrypted copies offline."""
+        from .services.storage_migration import StorageMigrationError, migrate_encrypted_storage
+        try:
+            result = migrate_encrypted_storage(destination, apply=apply, writers_stopped=writers_stopped)
+        except StorageMigrationError as error:
+            raise click.ClickException(str(error)) from None
+        if result.state == "checked":
+            click.echo("SEC11: both source stores and existing integrity evidence verified. No copies created. "
+                       "Back up both stores and stop writers before --apply --writers-stopped.")
+        else:
+            click.echo("SEC11: both encrypted copies verified; VERIFIED.json marks the completed pair. "
+                       "Sources retained. Keep writers stopped and configure BOTH database URLs for manual cutover. "
+                       "Do not enable automatic creation or discard source backups.")
 
     @app.cli.command("check-db-integrity")
     def check_db_integrity():
