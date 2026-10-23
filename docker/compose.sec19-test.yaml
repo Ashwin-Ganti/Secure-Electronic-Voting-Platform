@@ -17,5 +17,10 @@ services:
       EVP_AUTH_BURST: "1000"
       EVP_BALLOT_RATE: 1r/m
       EVP_BALLOT_BURST: "1"
+  # SEC-20 — Disposable tests must never back up the developer's live bind.
+  backup:
+    volumes: !override
+      - sec19_test_data:/app/instance:ro
+      - backup_data:/app/backups
 volumes:
   sec19_test_data:

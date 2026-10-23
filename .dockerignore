@@ -11,6 +11,8 @@ env/
 **/*.py[cod]
 **/.pytest_cache/
 instance/
+backups/
+recovery-artifacts/
 *.sqlite
 *.sqlite-*
 *.db

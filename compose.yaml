@@ -20,8 +20,12 @@ services:
       WEB_CONCURRENCY: "${WEB_CONCURRENCY:-2}"
       GUNICORN_TIMEOUT_SECONDS: "${GUNICORN_TIMEOUT_SECONDS:-30}"
       SQLITE_BUSY_TIMEOUT_MS: "${SQLITE_BUSY_TIMEOUT_MS:-1000}"
+      BACKUP_DIRECTORY: /app/backups
+      BACKUP_INTERVAL_SECONDS: "${BACKUP_INTERVAL_SECONDS:-300}"
+      BACKUP_RETENTION_COUNT: "${BACKUP_RETENTION_COUNT:-10}"
     volumes:
       - ./instance/docker:/app/instance
+      - backup_data:/app/backups
     # SEC-19 — Readiness checks both stores without touching browser sessions.
     healthcheck:
       test:
@@ -41,6 +45,30 @@ services:
         python -m flask --app evp init-db &&
         python -m flask --app evp seed-demo &&
         exec python -m gunicorn --config gunicorn.conf.py 'evp:create_app()'
+
+  # SEC-20 — One scheduler, independent of Gunicorn worker count. It snapshots
+  # both stores through SQLite's API and never initializes/seeds live data.
+  backup:
+    build:
+      context: .
+      target: runtime
+    environment:
+      SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in a local .env file; see README.md}"
+      DATABASE_URL: sqlite:///evp.sqlite
+      CITIZEN_REGISTRY_DATABASE_URL: sqlite:///citizen_registry.sqlite
+      BACKUP_DIRECTORY: /app/backups
+      BACKUP_INTERVAL_SECONDS: "${BACKUP_INTERVAL_SECONDS:-300}"
+      BACKUP_RETENTION_COUNT: "${BACKUP_RETENTION_COUNT:-10}"
+    volumes:
+      - ./instance/docker:/app/instance:ro
+      - backup_data:/app/backups
+    depends_on:
+      web:
+        condition: service_healthy
+    command: ["python", "-m", "flask", "--app", "evp", "backup", "watch"]
+    restart: unless-stopped
+    # An active backup has a 30-second deadline; waiting exits on SIGTERM.
+    stop_grace_period: 35s
 
   proxy:
     image: nginx:1.30-alpine
@@ -68,3 +96,8 @@ services:
       timeout: 5s
       start_period: 15s
       retries: 3
+
+# SEC-20 — Separate from the live ./instance/docker bind mount. Normal down
+# preserves this volume; down -v intentionally removes recovery sets in it.
+volumes:
+  backup_data:

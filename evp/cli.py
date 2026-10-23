@@ -160,6 +160,8 @@ def seed_demo_data():
 
 
 def register_commands(app):
+    from .recovery_cli import backup
+    app.cli.add_command(backup)
     @app.cli.command("encrypt-storage")
     @click.option("--destination", required=True, type=click.Path(path_type=Path, file_okay=False),
                   help="New directory for the separate encrypted pair. Never overwrite source files.")

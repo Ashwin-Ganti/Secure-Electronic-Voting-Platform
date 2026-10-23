@@ -1,3 +1,184 @@
+# SSS-A3-G24-EVP
+
+Secure software systems_Secure Electronic Voting Platform - Assignment 3 Group 24
+
+**Electronic Voting Platform — Assignment 3 — Group 24**
+
+A small local Flask application providing the common functional foundation for
+future security work. Voters can participate in open elections; administrators
+can create elections, add options, change status, and view full preferential voting results.
+
+## BASELINE STATUS
+
+This repository currently contains the initial functional prototype of the
+Electronic Voting Platform. It is intentionally not the final secure
+implementation. Security requirements will be selected, prioritised, implemented
+and tested separately through future SEC-XX GitHub issues and feature branches.
+
+This branch combines SEC-01 election-specific eligibility controls with the
+foundations implementations of preferential voting, SEC03 MFA for voters and
+admins, SEC12 audit logging, SEC13 dual authorisation and SEC17 result publishing. The registry
+is synthetic, and this prototype must not be described as a production voting
+system or a real electoral-roll integration.
+
+SEC-05 adds server-managed inactivity timeouts: **3 minutes for administrators**
+and **10 minutes for voters**, followed by full re-authentication through the
+existing login/MFA flow. See [SEC-05 implementation and verification](docs/SEC05.md)
+for policy, architecture, acceptance-criteria evidence and demonstration steps.
+
+SEC-04 adds central permission-based, deny-by-default access control. Every
+route and HTTP method has an explicit public or permission policy; unknown
+roles, missing permissions and new unclassified endpoints receive no protected
+access. See [SEC-04 policy and verification](SEC04_POLICY.md) for the complete
+role/route matrices, AC1–AC12 evidence and manual checks. Existing MFA, password
+restrictions, eligibility and session controls remain separate requirements.
+
+SEC07 now stores accepted ballots without voter IDs, acceptance timestamps,
+review nonces or session/device/IP metadata. Ballot IDs are independent random
+256-bit values. VoterParticipation stores only the voter/election pair; it has no
+ballot reference. SEC08 submission envelopes remain voter/session-bound in
+transit, while storage uses a separate minimal v3 authenticated format.
+
+**Existing databases require an explicit SEC07 storage upgrade.** Normal
+`init-db` and `seed-demo` stop on legacy ballot schemas without modifying or
+re-signing votes. The explicit `migrate-sec07` command now checks and converts
+signed SEC08 v2 ballots; see the offline procedure below. A reset is appropriate
+only for explicitly disposable demo data and deletes both managed stores. No
+reset or migration has been performed on your existing data.
+
+Successful acceptance deletes its completed review atomically and clears only
+the browser ballot binding, preserving login/MFA. Voter responses use
+`Cache-Control: no-store`. Other election tabs need a fresh review after a vote.
+Failures restore pending state. Application code does not store ballots in
+local/session storage or log them to the browser console; there is no remember-me
+flow. These controls do not erase old cookies, backups, history or transaction
+observations. This is metadata minimisation, not complete ballot secrecy.
+See the [SEC07 plan](docs/SEC07-implementation-plan.md) and
+[security report](docs/security/SEC07-security-report.md).
+
+## SEC07 offline ballot storage upgrade
+
+The command supports the known SEC08 v2 schema with complete signed preferential
+ballots. It rejects unsigned/single-choice records, v1 evidence, changed candidate
+metadata, missing/invalid tags, unknown keys, inconsistent participation and
+unsupported custom ballot dependencies. It never invents rankings or certifies
+unverified legacy data. New/current schemas are a no-op, not an implicit data check.
+
+1. Stop all application processes and other writers. Back up **both** managed
+   SQLite stores consistently. Keep existing SEC08 verification keys and audit
+   key configuration available; do not print or commit them. Disable SQL echo
+   and SQL statement logging. The command holds an application DB write lock,
+   but operators must keep the application offline through verification/restart.
+2. Check compatibility and verify source evidence without changing rows:
+
+   ```bash
+   python -m flask --app evp migrate-sec07
+   ```
+
+3. Explicitly apply the upgrade after a successful check:
+
+   ```bash
+   python -m flask --app evp migrate-sec07 --apply
+   ```
+
+4. Validate the new store before restarting the application:
+
+   ```bash
+   python -m flask --app evp init-db
+   python -m flask --app evp verify-ballots
+   python -m flask --app evp audit-verify
+   ```
+
+Apply re-verifies every source ballot under the lock, reconstructs participation
+only from verified voter/election pairs, rebuilds four minimal WITHOUT ROWID
+tables, generates independent ballot IDs and signs v3 evidence with the active
+key. Retired verification keys may validate the old evidence. The command verifies
+the new stored rows and compares complete per-election ranking multisets before
+committing. Preferences, election release/status, saved tie draws, existing audit
+entries and registry data are preserved. A generic migration audit event is
+committed atomically, without identity, ballot IDs, payloads or an ID mapping.
+
+All pending and historical consumed review rows are cleared on successful apply;
+unsubmitted voters must prepare a fresh review. Already accepted participation
+still blocks repeat voting. Verification-only checks retain review state. Any
+verification, write, audit or commit failure rolls back schema and data together.
+Running apply again on a current schema makes no changes; use `verify-ballots`
+to check current data. A failed migration must be investigated rather than
+bypassed or repaired by re-signing unverified data.
+
+For the development Docker service, rebuild the image while the app is stopped
+and run the check using `docker compose run --rm web python -m flask --app evp
+migrate-sec07`; add `--apply` only when ready. Run the validation subcommands in
+the same container configuration before normal startup. No migration runs
+automatically in Docker or ordinary initialization.
+
+Backups, old copies, transaction journals and distinctive rankings can retain
+identity correlations. Logical conversion is not physical erasure or complete
+ballot secrecy. No existing database has been migrated or reset by the agent;
+the maintainer chooses when to run the offline command.
+
+## Technology stack
+
+Python, Flask, Flask-SQLAlchemy / SQLAlchemy, SQLite, Jinja templates, Bootstrap
+via CDN, and pytest. There is no Node.js build step or separate API service.
+Passwords use Werkzeug's password hashing helpers; application secrets come from
+local environment configuration. Forms use ordinary Flask request handling.
+
+SEC-04 final verification passed all **1,190 tests** locally with Python 3.13.5
+and all **1,190 tests** in Docker with Python 3.14.8. Neither run had failures or
+skips; both retained the existing SQLAlchemy reserved-`metadata` warning. Use
+Python 3.11 or newer; other versions were not part of this SEC-04 verification.
+Runtime dependencies are pinned in
+`requirements.txt`; `requirements-dev.txt` includes those dependencies and pytest.
+Bootstrap 5.3.3 CSS is loaded from jsDelivr, so styling requires internet access.
+No Bootstrap JavaScript is needed.
+
+## Directory structure
+
+```text
+.
+├── AGENTS.md                  # Instructions for future Codex work
+├── README.md
+├── .gitignore
+├── .env.example               # Configuration example; no secret included
+├── Dockerfile                 # Python runtime and development test target
+├── compose.yaml               # Web, Nginx, backup worker and persistent data
+├── .dockerignore
+├── requirements.txt
+├── requirements-dev.txt
+├── evp/
+│   ├── __init__.py            # Flask create_app factory
+│   ├── config.py
+│   ├── extensions.py          # Shared SQLAlchemy instance
+│   ├── security/              # SEC-04 permission policy and central request guard
+│   ├── models.py              # Application, MFA, audit and SEC-01 registry models
+│   ├── cli.py                 # init-db, seed-demo and audit-verify
+│   ├── auth/                 # Voter registration, login, logout, basic role navigation
+│   ├── admin/                # Election management and results
+│   ├── voter/                # Dashboard, selection, confirmation
+│   ├── services/voting.py     # Verified submission entry point and preferential tally
+│   ├── services/ballot_integrity.py # SEC08 MACs and authenticated metadata
+│   ├── services/ballot_submission.py # SEC08 review/acceptance with SEC-01 checks
+│   ├── services/ballot_verification.py # SEC08 stored-ballot verification
+│   ├── services/eligibility.py # SEC-01 server-side eligibility decisions
+│   ├── services/registry.py   # SEC-01 verified card links and admin approvals
+│   ├── services/forms.py      # CSRF tokens for the new SEC-01 forms
+│   ├── services/passwords.py  # Password policy and credential assessments
+│   ├── services/sessions.py   # SEC-05 authoritative role-aware session records
+│   ├── services/session_guard.py # SEC-05 request enforcement and activity refresh
+│   ├── data/                  # Licensed offline common-password list
+│   ├── services/audit.py      # SEC12 tamper-evident audit log
+│   ├── services/mfa.py        # SEC03 authenticator codes for voters and admins
+│   ├── services/approvals.py  # SEC13 dual authorisation for status changes
+│   ├── services/monitoring.py # SEC14 monitoring rules and security alerts
+│   ├── services/password_reset.py # FEA-005 forgot password with authenticator code
+│   ├── templates/            # Base, errors, auth/, admin/, voter/
+│   └── static/css/style.css
+├── docs/SEC05.md              # Session policy, traceability and verification
+├── SEC04_POLICY.md            # RBAC policy, route inventory and verification
+├── tests/                    # Isolated SQLite functional tests
+└── instance/                 # Generated local SQLite data; Git-ignored
+```
 # Electronic Voting Platform
 
 **Secure Software Systems — Assignment 3 — Group 24**
@@ -95,6 +276,87 @@ The default stack is HTTP with plaintext storage. It does not enable SEC10 TLS
 or SEC11 encryption just because those settings exist in a host `.env`; use the
 explicit deployment configurations described later.
 
+| Role | Username | Password |
+| --- | --- | --- |
+| Administrator | `demo-admin` | `DEMO-ONLY-admin` |
+| Voter | `demo-voter1` | `DEMO-ONLY-voter1` |
+| Voter | `demo-voter2` | `DEMO-ONLY-voter2` |
+| Voter | `demo-voter3` | `DEMO-ONLY-voter3` |
+
+These public starter passwords require replacement after authentication. Voters
+and admins complete MFA first. Choose your own compliant password, then log in again;
+future logins use that new password. See **Password policy and required updates**.
+
+The example election has Alex Example, Blair Example, and Casey Example.
+For this election, `demo-voter1` is eligible, `demo-voter2` is ineligible, and
+`demo-voter3` has no registry mapping. See the SEC-01 demo below.
+
+### How the Docker option works
+
+Three services run locally: Nginx publishes port 5056 and forwards requests to
+internal Gunicorn workers in `web`; the SEC-20 `backup` service periodically
+creates verified recovery sets in a separate named volume. Its default interval
+is 300 seconds, retaining the newest 10 verified sets after a successful backup.
+See [SEC-20 recovery](docs/sec20/README.md) for commands and limitations.
+The application uses `python:3.14-slim`,
+matching the tested Python minor version. Runtime dependencies come from
+`requirements.txt`; the development target also installs test dependencies and
+OpenSSL for the existing TLS tests. The separate SEC10 secured target remains
+available through `compose.secure.yaml`.
+
+Startup runs the existing `init-db` and `seed-demo` commands, followed by two
+Gunicorn workers bound internally to `0.0.0.0:5056`, with debug mode off. Repeated startup preserves existing
+demo records and votes. Compose reads `SECRET_KEY` from the local `.env` (or shell
+environment); the file itself is not copied into the image. A blank or missing
+secret produces a clear Compose configuration error.
+
+Compose sets `DATABASE_URL=sqlite:///evp.sqlite` to keep SQLite at
+`/app/instance/evp.sqlite`, using Flask's existing path behavior. The host folder
+`./instance/docker` is bind-mounted at `/app/instance`, so the same database is
+visible in VS Code at **`instance/docker/evp.sqlite`**. Docker creates the host
+folder on first startup if it does not exist. The folder remains Git-ignored and
+excluded from image builds.
+
+SEC-01 also creates `/app/instance/citizen_registry.sqlite` in the same mount,
+visible in VS Code as `instance/docker/citizen_registry.sqlite`. No additional
+Docker service or package is needed. Both files survive normal container restarts.
+
+Local Python uses `instance/evp.sqlite` and `instance/citizen_registry.sqlite`;
+Docker uses the corresponding files under `instance/docker/`. Docker and local
+Python data are independent.
+
+### View the Docker database in VS Code
+
+1. Run `docker compose up --build` and open <http://localhost:5056>.
+2. In VS Code Explorer, open `instance/docker/evp.sqlite` with your SQLite viewer.
+3. Select the `user` table to see registered voters. Elections, candidates and
+   ballots are stored in the `election`, `candidate`, `vote`, and
+   `vote_preference` tables.
+4. Refresh/reopen the viewer after registration or another form submission;
+   viewers may cache results instead of automatically updating.
+
+The correct filename is `evp.sqlite`. The older `instance/evp.sqlite` is the
+local Python database and will not show Docker registrations. The app and viewer
+now access the same host file; no manual database export is required.
+
+Existing installations previously used the named volume `evp_instance_data`.
+Switching mounts does not automatically copy that volume's data. Back up and
+copy the old database into `instance/docker/evp.sqlite` before switching if you
+need to retain it. The current maintainer's Docker data was migrated when this
+configuration was introduced; the original volume was retained as a fallback.
+
+Source code is copied during build, with **no source bind mounts**. Changes made
+in VS Code require `docker compose up --build` (stop the foreground server first,
+or run the command from another terminal). Dependency changes use the same
+command. This avoids Windows/macOS path and virtual-environment differences.
+The build context excludes `.env`, host environments, local databases, caches,
+and editor files. Docker uses port 5056 to avoid the macOS AirPlay Receiver
+conflict on port 5000. Port 5056 must be free. Local Python retains Flask's
+default port 5000; no operating-system setting changes are needed for Docker.
+
+### Stop the application
+
+From another terminal in the repository directory (or after Ctrl+C):
 Nginx forwards to Gunicorn in `web`. Startup creates compatible missing tables
 and adds missing demo records. Existing passwords, MFA, elections, votes and
 registry decisions are preserved. An incompatible legacy schema stops startup
@@ -102,6 +364,11 @@ for an explicit upgrade rather than being reset automatically.
 
 ### Development data and routine commands
 
+Containers are removed; both host SQLite files under `instance/docker/` are preserved.
+SEC-20 recovery sets in the separate `backup_data` named volume are also preserved.
+**`docker compose down -v` removes that backup volume**, while still preserving
+the host live databases. See [SEC-20 recovery](docs/sec20/README.md) for automatic
+backups, retention, manual verification and the current checkpoint limitations.
 | Store | Host file | Container file |
 | --- | --- | --- |
 | Application | `instance/docker/evp.sqlite` | `/app/instance/evp.sqlite` |
@@ -891,6 +1158,157 @@ The existing SQLAlchemy reserved-`metadata` warning is recorded in those reports
 
 | Guide | Content |
 | --- | --- |
+| `integrity.stored_ballot_failed` | Stored vote, preferences, evidence or candidate snapshot fails verification on a post-vote/confirmation page or operator scan |
+| `integrity.tally_blocked` | Admin/public tally or fresh result publication fails stored verification |
+| `integrity.submission_rejected` | Invalid reviewed envelope, election integrity failure or oversized submission |
+| `integrity.submission_conflict` | Conflicting/repeated confirmation; this may be an ordinary retry, not malicious activity |
+| `integrity.verification_unavailable` | Verification configuration/storage prevents a check; not proof of tampering |
+| `security.csrf_rejected` | A protected form token is absent or invalid |
+| `application.error` | Unhandled application error returning 500 |
+| `transport.request_rejected` | Direct WSGI admission rejects host, plaintext write, unknown scheme or downgraded secured configuration; server event only |
+| `audit.chain_verification_failed` | Admin page or `audit-verify` detects an invalid audit chain; independent server event, with existing audit-page verification record preserved |
+| `audit.persistence_failed` | An incident could not be written to the audit store; independent server event only |
+
+Each new incident has a UTC **detection** timestamp, fixed event/reason code and,
+for SEC08 events, an election ID. Ballot-related incidents deliberately omit voter
+identity, source IP, vote IDs, preferences, payloads, tags and keys. Operational
+error text, SQL statements, request URLs/query strings and form contents are not
+copied into these records. An integrity failure can result from corruption,
+legacy/missing evidence or wrong configuration as well as an attacker; it does not
+identify the person who made a direct SQL edit or the exact original edit time.
+
+Failure handlers roll back failed/pending changes before appending their audit
+entry, so recording an incident cannot commit a rejected ballot. Invalid data
+remains blocked; an incident-write failure on an integrity rejection yields an
+unavailable response rather than a success. When storage has already failed, no
+additional database query is attempted to record the incident. Healthy read-only
+post-vote pages do not create incident entries.
+
+The dedicated Python logger `evp.security.events` also emits sanitized JSON with
+`detected_at`, `action`, `reason`, `status` and optional `election_id` to the normal
+server logging pipeline. This provides evidence when the database audit write
+fails. These independent log records are **not HMAC-protected** and need operator
+retention/access control; no external log collector or alerting service is set up.
+Existing framework/server diagnostic logging is separate from this event stream.
+Pre-Flask transport rejections only emit server events, preserving the rule that
+plaintext admission must not open Flask sessions or access the database. Requests
+rejected by Caddy or TLS handshakes never reach Flask and are not recorded by this
+application trail; their separate gateway/transport observability remains outside
+this change.
+
+Inspect the secured app's server output with:
+
+```bash
+docker compose -f compose.secure.yaml logs --since 1h app
+```
+
+For ordinary development Compose use `docker compose logs --since 1h web`.
+
+Run an operator scan without accepting, repairing or re-signing any ballot:
+
+```bash
+python -m flask --app evp verify-ballots
+python -m flask --app evp verify-ballots --election-id 1
+```
+
+Use the same loaded environment and original integrity keys as the application.
+For a running secured Docker deployment:
+
+```bash
+docker compose -f compose.secure.yaml exec -T app \
+  python -m flask --app evp verify-ballots
+```
+
+The command scans the specified election or all current elections, records detected
+failures and exits nonzero if any check fails or is unavailable. Successful scans
+report only election IDs/status; no ballot content is printed or rewritten.
+It is an operator-triggered scan, not a background database watcher. Verification
+also runs at the existing protected reads/submission/tally boundaries. It cannot
+detect every arbitrary database edit: information never authenticated by SEC08,
+or deletion of both a ballot and all its evidence without an independent inventory,
+requires additional trusted monitoring/backups. Scheduling scans, alerts and
+broader recovery belong to separately reviewed SEC14/20 work.
+
+To reproduce a tamper detection, use a disposable synthetic election with an
+accepted signed ballot. Alter one evidence tag or candidate snapshot inside its
+application container, then open its post-vote page or run `verify-ballots`. Expect
+409 on the page (503 if incident persistence is unavailable), a failed scan and a
+new timestamped incident visible to an MFA-authenticated administrator. Do not
+edit live ballots for a demonstration, re-sign changed data, or reset databases
+to conceal an incident; investigate against independently known-good evidence.
+
+
+## SEC-18: Voter Receipts
+
+New accepted ballots receive an independent opaque 32-character hexadecimal
+receipt inside the atomic SEC08 acceptance transaction. Receipt delivery is a
+one-time redirect fragment: the confirmation script displays it and removes the
+fragment from browser history. The fragment is not sent in subsequent HTTP
+requests. No receipt is stored in the login cookie, participation record,
+localStorage or sessionStorage. JavaScript is required for this display.
+
+Save the receipt on initial confirmation. A later confirmation GET is generic:
+the server cannot recover a receipt from voter identity without recreating the
+link SEC07 removes. Use **Verify a Ballot Receipt** or public `/voter/verify` to
+check the saved code. Verification displays no identity, rankings, election
+labels or timestamps, and blocks a matching election with failed stored-ballot
+verification. Voter responses remain no-store/no-referrer. A receipt-holder may
+choose to disclose their code; this does not establish complete ballot secrecy.
+
+With writers stopped and both stores backed up, normal `init-db` adds a nullable
+receipt field and unique index to the compatible anonymous SEC07 schema. Older
+identity-bearing schemas still require explicit `migrate-sec07`; ordinary startup
+must not bypass verification to add receipts. Supported v2 migrations preserve
+existing opaque receipts, while records without one retain NULL. Initialization
+never fabricates or recovers historical receipts. No reset is required.
+
+The optional receipt is required SEC18 lookup data rather than a voter identifier.
+It is not part of SEC08's v3 semantic ballot MAC. Successful lookup confirms a
+matching record and verified stored election ballots, not independent receipt
+mapping authenticity, voter intent, published tally inclusion or encryption.
+
+
+## SEC-20 critical-service and election-data recovery
+
+SEC-20 recovery is documented in [the recovery guide](docs/sec20/README.md),
+including [AC1–AC15 traceability](docs/sec20/README.md#acceptance-criteria-and-traceability),
+exact backup/restore commands, RPO/RTO observations and the
+[isolated manual demonstration](docs/sec20/DEMONSTRATION.md).
+Default Compose now includes a single backup worker and independent backup volume.
+Normal `down` preserves recovery sets; `down -v` deletes that named backup volume.
+Restore always targets a fresh directory; switching both live mounts is an offline
+operator step. No backup encryption or production disaster recovery is claimed.
+
+## SEC-19 availability and load resilience
+
+The default development Compose stack publishes Nginx at `http://localhost:5056`
+and runs two configurable Gunicorn workers internally. Run `docker compose up
+--build` after source changes. Existing host-visible `instance/docker` databases,
+SEC07 schema compatibility checks and explicit offline migration remain in use.
+The standalone SEC10 `compose.secure.yaml` TLS deployment is preserved separately.
+
+Public `/health/live` and `/health/ready` endpoints do not refresh browser sessions;
+readiness checks both required databases. SEC-04 explicitly classifies these routes.
+Nginx limits general, authentication and ballot request bursts before forwarding.
+SQLite lock waits are bounded, with controlled busy responses and no automatic
+ballot replay. Existing participation uniqueness and acceptance transactions remain
+unchanged. Local Python still supports the documented Flask development command.
+
+See [SEC-19 architecture and traceability](docs/sec19/IMPLEMENTATION.md),
+[proxy configuration](docker/nginx/README.md), and
+[isolated load-test commands](tools/README.md). The load verifier uses current
+SEC07 participation and review-cleanup invariants, not identity-bearing Vote rows
+or retained consumed reviews. Checked-in original measurements describe the
+pre-integration SEC-19 branch; fresh integration evidence is recorded separately.
+
+**THIS PROTOTYPE DOES NOT DEMONSTRATE NATIONAL-SCALE DDoS CAPACITY.**
+
+
+### SEC15 - Independent Tally Validation
+Before any election result is officially published by an administrator, the system independently recalculates the tally directly from the verified ballot subset.
+- **Validation:** Compares the primary counting engine's output against the raw recalculation.
+- **Enforcement:** If a mismatch is detected, a `ValueError` is raised, permanently blocking publication.
+- **Auditing:** Every validation attempt (success or failure) generates a tamper-evident audit log under the `integrity.tally_validation` event type.
 | [SEC02 design](SEC02_DESIGN.md) | Duplicate prevention, concurrency and traceability; current SEC07 participation schema supersedes historic Vote-index guidance |
 | [SEC04 policy](SEC04_POLICY.md) | Permission matrix, complete route inventory and checks |
 | [SEC05 guide](docs/SEC05.md) | Inactivity/session lifecycle and verification |
