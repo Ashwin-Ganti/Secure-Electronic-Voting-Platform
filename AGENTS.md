@@ -117,6 +117,11 @@ Keep Docker changes scoped to local development, not production or SEC-XX work.
   Never hot-replace live SQLite files. Offline cutover must select both restored
   stores and preserve existing audit/ballot verification keys. Recovery CLI audit
   events are best-effort writes to the current store, not the restored history.
+- Isolated drill: `python -m tools.recovery_drill --scenario all`. It creates and
+  destroys only its own temporary stores/keys; do not add a live source-path
+  argument. Reports must contain aggregate checks/counts/timing, never row data,
+  ballot choices or secrets. Keep real waits and hardware timing assertions out
+  of CI. See tests/test_recovery_drill.py and docs/sec20/README.md.
 
 ## Continuous integration
 

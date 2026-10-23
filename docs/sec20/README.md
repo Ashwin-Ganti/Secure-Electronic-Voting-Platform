@@ -1,8 +1,9 @@
-# SEC-20 recovery — checkpoints 1–3
+# SEC-20 recovery — checkpoints 1–4
 
 These checkpoints provide paired recovery-set creation, verification, automatic
-scheduling, retention and verified restoration to a new directory. Recovery drills
-and final validation are subsequent checkpoints; SEC-20 is not yet complete.
+scheduling, retention, verified restoration to a new directory and isolated
+recovery drills. Final traceability/validation is checkpoint 5; SEC-20 is not yet
+declared complete.
 
 With the existing local environment activated and `.env` prepared:
 
@@ -281,3 +282,108 @@ the recovery operation without pretending an event was saved. Warnings do not
 invalidate a successful, verified alternate restore. Automatic worker activity
 remains in worker logs because it mounts live data read-only. This reuses SEC12;
 it is not an independent external/durable recovery-audit architecture.
+
+## Reproducible isolated recovery drill
+
+This command NEVER simulates failure against the development databases. It
+accepts no source-database or working-directory override: all source databases,
+backups, restores and signing keys are created inside a private temporary
+directory and cleaned up on exit, including handled failures. Host database and
+backup environment variables are explicitly overridden for the temporary app.
+Only an explicitly requested aggregate report is written outside that directory.
+
+Native Python (with the normal project environment activated):
+
+```bash
+python -m tools.recovery_drill --scenario all --output recovery-artifacts/sec20-drill-local.json
+python -m pytest -q tests/test_recovery_drill.py
+```
+
+Docker (no application startup/dependencies required):
+
+```bash
+docker compose build web
+docker compose run --rm --no-deps web python -m tools.recovery_drill --scenario all --output /app/instance/recovery-artifacts/sec20-drill-docker.json
+```
+
+The Docker report appears at
+`instance/docker/recovery-artifacts/sec20-drill-docker.json` on the host. A report
+path is optional; without `--output`, JSON is printed only. Existing output files
+are refused, so choose a new filename for another run. Individual scenarios are
+available with `--scenario loss`, `--scenario corruption` or `--scenario tamper`.
+No real passwords, OTPs, keys, card references, ballot choices or row digests are
+included in the reports.
+
+Each loss/corruption scenario:
+
+1. Initializes both temporary stores with synthetic demo data and fresh ephemeral
+   credentials/keys, using existing seeding and eligibility-review services.
+2. Logs in through the actual password/MFA forms and commits a preferential vote
+   through signed review, confirmation and the existing acceptance transaction.
+3. Records private row fingerprints for every managed table, creates/verifies a
+   recovery set, closes all source database connections, and removes both source
+   stores or corrupts the temporary application store.
+4. Confirms liveness still succeeds while readiness and integrity detect failure.
+5. Restores to a fresh directory, constructs the app against BOTH restored files,
+   checks both SQLite stores and `/health/live` plus `/health/ready`, and records
+   elapsed time from restore initiation through those checks.
+6. Compares every committed row before any new authentication writes. This covers
+   account/password/MFA state, citizen DOB/citizenship/status/card credentials,
+   mappings, election-specific eligibility/approvals, elections, candidates,
+   anonymous votes, participation, integrity evidence and audit state.
+7. Verifies the restored audit chain and the accepted ballot/tally; logs in anew
+   as admin/voter with real MFA without resetting replay protection; checks an
+   unlinked voter is denied and repeat voting remains refused.
+8. Accepts another eligible voter's vote, then simulates inactivity in disposable
+   server session rows and checks the existing admin 180/voter 600 second gates.
+   There are no real clock waits or timing-based pass thresholds.
+
+The tamper scenario first creates a healthy alternate restore, changes a backup
+file, then proves checksum verification and both restore attempts fail. The
+healthy target remains byte-for-byte unchanged and no new target is published.
+It does not report an RTO because restoration is deliberately refused.
+
+The measured duration is a local **in-process prototype RTO observation**: SQLite
+restore, integrity, Flask app construction and test-client readiness requests.
+It excludes human response, Docker image/container/proxy startup, network checks
+and the subsequent authentication/voting smoke steps. It is not a production RTO
+commitment. Whole-service startup validation remains part of final validation.
+
+Tracked checkpoint-4 evidence contains only aggregate checks, counts and measured
+times: `checkpoint4-native-drill.json` and `checkpoint4-docker-drill.json` beside
+this guide. Actual recovery databases, ephemeral secrets and row snapshots are
+never committed. Full-suite results and timing observations are recorded after
+the checkpoint validation below.
+
+### Checkpoint 4 observed validation
+
+| Validation | Result |
+| --- | --- |
+| Full native `python -m pytest -q` | 1,621 passed, 22 skipped; 386.37 seconds |
+| New dedicated drill tests | 7 passed |
+| Docker recovery/security regression selection | 345 passed, 3 skipped; 123.90 seconds |
+| Native loss / corruption / tamper drill | All checks passed |
+| Docker loss / corruption / tamper drill | All checks passed |
+
+The native skips are existing opt-in real Docker TLS gateway/workflow and proxy
+tests. Real local TLS listener tests ran in the ordinary full suite. Docker's
+three skipped recovery-Compose configuration checks require a Docker CLI inside
+the image; they passed natively. These skips are not presented as executed tests.
+Both environments reported the pre-existing SQLAlchemy reserved-`metadata` warning.
+
+| Local drill environment | Loss RTO (seconds) | Corruption RTO (seconds) |
+| --- | --- | --- |
+| Native Python 3.14.5 | 0.017144 | 0.015041 |
+| Docker Python 3.14.8 | 0.014788 | 0.012728 |
+
+These are single observations for four accounts, 25 synthetic electors, one
+election, three candidates and one committed preferential ballot. Recovery
+preserved one participation record, one integrity record, three preferences and
+zero consumed review records. Another ballot was accepted afterwards. Neither
+table claims production capacity or complete container/service restart RTO.
+The tamper case correctly refused recovery, so no success RTO is reported.
+
+Docker validation used only the `evp-sec20-checkpoint4` disposable project and
+named volumes; the project/volumes were removed afterwards. No development
+databases, secrets or existing containers were reset. Full Docker-suite and
+complete final recovery/startup validation remain checkpoint 5.
