@@ -31,6 +31,13 @@ and **10 minutes for voters**, followed by full re-authentication through the
 existing login/MFA flow. See [SEC-05 implementation and verification](docs/SEC05.md)
 for policy, architecture, acceptance-criteria evidence and demonstration steps.
 
+SEC-09 adds an unpredictable voting authorisation bound to the authenticated
+voter, session and election. Its default lifetime is **300 seconds**, independently
+of session inactivity timeouts. Successful confirmation consumes it atomically
+with participation and the anonymous ballot; reopening an unused ballot replaces
+the bearer without extending its active deadline. See [SEC-09 design and acceptance
+criteria](SEC09_DESIGN.md) and [operations and verification](docs/SEC09.md).
+
 SEC-04 adds central permission-based, deny-by-default access control. Every
 route and HTTP method has an explicit public or permission policy; unknown
 roles, missing permissions and new unclassified endpoints receive no protected
@@ -48,8 +55,7 @@ transit, while storage uses a separate minimal v3 authenticated format.
 `init-db` and `seed-demo` stop on legacy ballot schemas without modifying or
 re-signing votes. The explicit `migrate-sec07` command now checks and converts
 signed SEC08 v2 ballots; see the offline procedure below. A reset is appropriate
-only for explicitly disposable demo data and deletes both managed stores. No
-reset or migration has been performed on your existing data.
+only for explicitly disposable demo data and deletes both managed stores.
 
 Successful acceptance deletes its completed review atomically and clears only
 the browser ballot binding, preserving login/MFA. Voter responses use
@@ -594,11 +600,14 @@ registry consistency check, not real-world identity proofing.
 2. View the voter dashboard listing currently open elections. Listing an election
    does not imply permission to access its ballot.
 3. Select an election. The server resolves the stored account mapping and checks
-   the separate synthetic registry for that specific election.
+   the separate synthetic registry for that specific election. An authorised
+   ballot GET issues a session-bound SEC-09 authorisation in a hidden form field.
 4. If eligible, read candidate details, rank every candidate from 1 to N exactly
    once, and select **Review ballot**. Check the displayed ranking, then select
    **Confirm vote**. Review alone does not record a vote. Eligibility is checked
-   during review and rechecked at confirmation before saving.
+   during review and rechecked at confirmation before saving. Both POSTs require
+   separate CSRF and authorisation fields. Confirm before the displayed expiry;
+   reopening the ballot replaces its token and invalidates older forms.
 5. If ineligible, unmapped, inactive or unenrolled, receive a 403 denial page
    without candidate details or ballot controls. A registry read failure returns
    503 and grants no access.
@@ -606,8 +615,9 @@ registry consistency check, not real-world identity proofing.
 
 The dashboard marks elections already voted in. SEC08 acceptance uses a server-side
 current review, atomic nonce consumption and a unique voter/election participation
-primary key. SQLite write transactions serialize acceptance and admin writes; a
-failed transaction cannot leave an accepted ballot or consumed review behind.
+primary key. SEC-09 authorisation consumption joins this same transaction. SQLite
+write transactions serialize acceptance and admin writes; a failed transaction
+cannot leave an accepted ballot or permanently consumed permission/review behind.
 
 ## Administrator workflow
 
@@ -641,6 +651,7 @@ deleting, election deletion, or general account editing/deletion screens.
 | Vote | Random ballot ID, election, first-choice candidate, optional opaque SEC18 receipt; ordered preferences; no voter identity or timestamp |
 | VotePreference | Ballot, candidate, rank; primary key is ballot/rank; unique candidate per ballot |
 | BallotReview | SEC08: one current review per voter/election; nonce and payload digests, binding, expiry, consumption |
+| VotingAuthorisation | SEC-09: one current voter/election permission; bearer/session digests, server issue/expiry seconds and active/consumed/revoked state; no ballot link |
 | BallotIntegrity | SEC08/SEC07: ballot ID, election, candidate digest, minimal v3 payload/tag and key/version |
 | VoterParticipation | Voter/election composite primary key; no ballot reference or timestamp |
 | AuditLog | SEC12: sequence, time, actor, action, outcome, target, details, source IP, previous hash, entry hash |
@@ -751,7 +762,7 @@ manual verification](SEC02_DESIGN.md). Dedicated tests are in
 | GET | `/voter/` | Open elections dashboard |
 | GET, POST | `/voter/card` | Verify/link own card; view election eligibility |
 | GET, POST | `/voter/elections/<id>` | Candidate display and authenticated ballot review |
-| POST | `/voter/elections/<id>/confirm` | Verify review and atomically accept ballot |
+| POST | `/voter/elections/<id>/confirm` | Verify review, CSRF and SEC-09 authorisation; atomically accept ballot |
 | GET | `/voter/elections/<id>/confirmation` | Confirm recorded vote |
 
 Role-specific routes perform simple login/role checks. Missing resources return
@@ -1655,10 +1666,12 @@ SEC08 now covers preparation and final acceptance. The UI requires **Review ball
 then **Confirm vote**. Preparing a review creates no accepted Vote. Its authenticated
 payload is rendered in rank order, bound to the voter, session, election and current
 candidate IDs, names, descriptions, display orders and election membership. A new review replaces the older server-side review for that
-voter/election, even if an old signed cookie is replayed. Confirmation accepts only
-the payload and tag, revalidates them and checks current eligibility/candidate state.
+voter/election, even if an old signed cookie is replayed. Confirmation accepts exactly
+the payload, tag, separate CSRF token and SEC-09 authorisation token, revalidates
+them and checks current eligibility/candidate state.
 
-Confirmation atomically consumes the current nonce and writes Vote, ordered
+Confirmation atomically consumes the current nonce and SEC-09 authorisation,
+and writes Vote, ordered
 VotePreference rows, minimal v3 BallotIntegrity evidence and separate participation.
 Participation enforces voter/election uniqueness; completed reviews are deleted.
 Stored evidence contains no voter identity or submission nonce digest. An unsigned direct `cast_vote` call is rejected. Errors

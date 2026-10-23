@@ -226,6 +226,7 @@ SSSA3/
 !/docs/SEC05.md
 # Keep SEC-06 migration and verification operations available to the team.
 !/docs/SEC06-operations.md
+!/docs/SEC09.md
 /.vscode/
 .DS_Store
 

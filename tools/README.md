@@ -76,8 +76,14 @@ to drain, then verifies another distinct voter can vote through the proxy. These
 HTTP POSTs are outside the timed page workload; concurrent ballot throughput and
 same-voter duplicate races are **not** claims of this benchmark.
 
+Recorded SEC19 measurements predate SEC-09. Ballot GET now writes authorisation
+state; rerun the disposable profiles before making performance comparisons.
+
 Before/after the timed workload, the tool compares all stored row values across
-both databases, allowing only existing session `last_activity_at` values to change.
+both databases, allowing existing session `last_activity_at` changes and SEC-09
+unused-authorisation issuance/replacement during legitimate ballot GETs. The
+snapshot includes consumed authorisations and still compares all accepted ballot,
+participation, evidence and review state.
 Digests/underlying rows stay in memory and are not included in reports. This
 detects changes to accepted ballots, candidate/election data, registry decisions,
 approvals, audit state or session identities. It then checks:
