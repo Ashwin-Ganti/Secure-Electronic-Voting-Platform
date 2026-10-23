@@ -1,9 +1,51 @@
-# SEC-20 recovery — checkpoints 1–4
+# SEC-20 critical-service and election-data recovery
 
-These checkpoints provide paired recovery-set creation, verification, automatic
-scheduling, retention, verified restoration to a new directory and isolated
-recovery drills. Final traceability/validation is checkpoint 5; SEC-20 is not yet
-declared complete.
+Requirement: "The platform shall provide a tested mechanism for restoring
+committed election data and critical voting functionality following simulated
+application, database or service failure."
+
+Selected solution: automated versioned backups with integrity-verified restore
+and tested recovery procedures. This local SQLite prototype provides paired
+recovery sets, configurable scheduling/retention, staged alternate-directory
+restoration and isolated drills. It does not provide production disaster recovery.
+
+For acceptance evidence and current results see [Traceability](#acceptance-criteria-and-traceability)
+and [Final validation](#final-validation). For a safe video walkthrough see
+[the disposable manual demonstration](DEMONSTRATION.md). All Git mutations and
+the five checkpoint commits remain the maintainer's responsibility.
+
+## Architecture
+
+```text
+Browser -> Nginx -> Gunicorn / Flask
+                         |
+                +--------+--------+
+                |                 |
+           evp.sqlite    citizen_registry.sqlite
+                +--------+--------+
+                         |
+              single backup worker (read-only source mount)
+                         |
+              SQLite Connection.backup(), each store separately
+                         |
+              SQLite integrity + FK/schema checks + SHA-256
+                         |
+              complete manifest -> publish versioned recovery set
+                         |
+              separate backup_data Docker named volume
+
+Restore: stop backup worker -> verify selected pair -> stage both copies
+         -> verify hashes/integrity/audit -> publish NEW directory
+         -> stop services -> select BOTH restored paths/mounts
+         -> restart -> health/integrity/audit/authentication/voting checks
+```
+
+The worker schedules outside web processes; it introduces no public recovery API,
+new queue, cloud service or production deployment layer. Backups are individually
+consistent SQLite snapshots, not a distributed cross-store transaction. See the
+limitations below before interpreting RPO/RTO or integrity claims.
+
+## Manual backup and verification
 
 With the existing local environment activated and `.env` prepared:
 
@@ -37,6 +79,26 @@ The version-1 manifest records the UTC creation time, recovery ID, completion
 status, application label and each fixed filename, byte count, SHA-256, SQLite
 integrity status, schema fingerprint and SQLite user-version number. It contains
 no row dumps, credentials, encryption/signing keys or host database paths.
+
+The JSON structure is:
+
+```text
+format_version: 1
+recovery_id: backup-<UTC microsecond timestamp>-<UUID>
+created_at: <UTC ISO timestamp>
+application: group24-evp
+status: complete
+databases:
+  evp.sqlite:
+    filename, size_bytes, sha256, integrity="ok", schema_sha256, user_version
+  citizen_registry.sqlite:
+    filename, size_bytes, sha256, integrity="ok", schema_sha256, user_version
+```
+
+Verification requires the supported version, matching ID, UTC metadata, complete
+status, both fixed filenames and regular files, recorded sizes/digests and fresh
+SQLite/schema checks. Missing, extra, linked or malformed files are refused.
+Manifests are metadata, not a place to store signing keys or row exports.
 
 SQLite's online backup API snapshots committed state, including WAL commits.
 Both snapshots must pass full SQLite integrity checks, foreign-key checks and
@@ -220,7 +282,8 @@ of durability against host power loss or storage failure.
 
 The receipt records source ID, UTC restore time, original database fingerprints,
 audit verification and approximate staging/verification duration. That duration
-is not the complete service-recovery RTO; the recovery drill will include readiness.
+is not the complete service-recovery RTO; readiness/cutover timings are recorded
+separately by the recovery drills and final startup rehearsal.
 
 ### Activate the restored pair only while offline
 
@@ -386,4 +449,129 @@ The tamper case correctly refused recovery, so no success RTO is reported.
 Docker validation used only the `evp-sec20-checkpoint4` disposable project and
 named volumes; the project/volumes were removed afterwards. No development
 databases, secrets or existing containers were reset. Full Docker-suite and
-complete final recovery/startup validation remain checkpoint 5.
+complete recovery/startup validation were deferred to checkpoint 5 and are
+recorded below.
+
+## Acceptance criteria and traceability
+
+The implementation reuses existing controls; these criteria do not claim those
+controls were introduced by SEC-20. All rows below passed the validation recorded
+in `final-validation.json` and its referenced aggregate reports.
+
+| AC | Result | Implementation / evidence |
+| --- | --- | --- |
+| AC1 versioned recovery sets | PASS | `recovery.create_recovery_set`; backup tests check pair, manifest, unique IDs and immutable earlier sets |
+| AC2 supported consistent backup | PASS | SQLite `Connection.backup`; online WAL/uncommitted-state regression in `test_recovery_backups.py` |
+| AC3 backup integrity | PASS | `_inspect`: SQLite integrity, FK and required-table checks before publication; failure cleanup tests |
+| AC4 cryptographic file verification | PASS | SHA-256/size verification; altered/corrupt-file and manifest tests |
+| AC5 paired recovery | PASS | `restore_recovery_set` copies the same manifest's two fixed files and verifies staging before directory publication |
+| AC6 database loss | PASS | `test_recovery_drill[loss]`; final CLI/startup rehearsal removed both disposable source stores |
+| AC7 database corruption | PASS | `test_recovery_drill[corruption]`; broken-source readiness/integrity detected before verified restore |
+| AC8 bad backup rejection | PASS | Tamper drill plus failed-copy/inspection/publication tests; existing healthy targets never overwritten |
+| AC9 critical functionality | PASS | Whole-row comparison, fresh password/MFA, SEC01 gates, verified old/new votes and actual post-cutover HTTP workflows |
+| AC10 audit integrity | PASS | Existing SEC12 verifier on staging and post-restore; wrong-key refusal and historical-chain tests |
+| AC11 automated backup | PASS | Single Compose worker, immediate first cycle/configurable interval; worker-loop/lock/retry tests and repeated Docker startup checks |
+| AC12 retention | PASS | Newest-count/protected-set retention; invalid/in-progress/symlink exclusions and error tests |
+| AC13 RPO | PASS | Default 300-second interval; approximate five-minute recovery gap while successful, plus duration/scheduling delay |
+| AC14 measured RTO | PASS | Final native/Docker in-process drills and separate full offline Docker cutover observation |
+| AC15 security regression | PASS | Full native/Docker suites; opt-in TLS/workflow and real Nginx tests executed separately |
+
+The acceptance evidence is local prototype evidence. It is not a certification,
+zero-data-loss guarantee, externally authenticated backup manifest or distributed
+transaction consistency guarantee.
+
+## Scope and production limitations
+
+SEC-20 implements paired SQLite backups, metadata/checksums/integrity validation,
+single-worker scheduling, verified-set retention, staged alternate-directory
+restore, operator commands and tested recovery procedures. It adds no public
+recovery endpoint or new authentication/session/eligibility control.
+
+It reuses SEC01 authority/card/demographic/approval enforcement; SEC05 180/600
+second session policy; SEC19 runtime/readiness/SQLite resilience; existing MFA,
+password policy, SEC12 audit integrity, ballot verification and voting workflows.
+It does not implement or re-claim SEC02–SEC19, redesign RBAC, add TLS, anonymity,
+cryptographic receipts, new tally/publication controls or a new audit system.
+
+Limits:
+
+- Both live stores and backups remain on one local Docker host. Separate storage
+  protects against live-file loss, not host/disk destruction; there is no offsite
+  copy, object-store replication, regional failover or cloud DR orchestration.
+- SQLite snapshots are individually consistent and sequential. Concurrent
+  cross-store updates can straddle the pair; quiesce writers for the strongest
+  application-level recovery point. No distributed transactional snapshot claim.
+- Backup checksums depend on a trusted manifest/filesystem. They are not a MAC
+  or signature over the entire recovery set. Existing audit/ballot verifiers
+  cover their own records and still require the original external keys.
+- Recovery sets are **not encrypted by SEC-20**. No SEC11 backup encryption/key
+  management implementation exists in these recovery modules. Filesystem/volume
+  access controls and eventual SEC11/production storage controls remain necessary.
+- No hot/in-place overwrite, automatic service failover or preservation of browser
+  sessions is provided. Operators stop services and switch both paths/mounts;
+  original signing keys must remain available outside the database backups.
+- Startup keeps existing init/seed behavior. Never restart a missing-data source
+  before selecting the restored pair if that would seed an unwanted empty system.
+- Incomplete/invalid artifacts need operator review; retention is not a total
+  storage quota. Docker `down -v` can delete all named-volume recovery points.
+- Atomic directory publication protects normal process-failure paths. Storage
+  failure, host power loss, hostile concurrent filesystem mutation, filesystem
+  durability guarantees and emergency rollback orchestration are not solved here.
+- RPO/RTO depend on successful recent backups, dataset size, scheduling/storage
+  conditions and human cutover steps. Local measurements are not production SLAs.
+
+## Final validation
+
+| Check | Observed result |
+| --- | --- |
+| Full native suite | 1,621 passed, 22 skipped; 395.00 seconds |
+| Full Docker suite | 1,616 passed, 27 skipped; 474.11 seconds |
+| Separately executed real TLS/workflow tests | 21 passed; 13.43 seconds |
+| Separately executed real Nginx rejection regression | 1 passed; 0.25 seconds |
+| Manual CLI backup/list/verify and paired restore | Passed in disposable Compose project |
+| Real post-cutover HTTP checks | Live, ready and login all HTTP 200; fresh password/MFA and new vote passed |
+| SQLite / audit / stored ballot integrity | Both databases, restored audit chain and ballot verification passed |
+
+The 22 default native skips were executed in the separate opt-in runs above.
+Docker's 27 skips are those same 22 opt-in cases plus five effective-Compose
+configuration tests requiring a Docker CLI; all five passed natively. No skipped
+case is silently counted as a full-suite pass. Only the pre-existing SQLAlchemy
+reserved-`metadata` warning occurred. The existing image remains Python 3.14-slim;
+the observed native/container interpreters were 3.14.5 and 3.14.8 respectively.
+
+| Final RTO observation | Loss (seconds) | Corruption (seconds) |
+| --- | --- | --- |
+| Native in-process drill | 0.017502 | 0.015125 |
+| Docker in-process drill | 0.016409 | 0.013394 |
+
+The separately measured scripted **offline Docker cutover took 12.563231 seconds**
+from restore CLI initiation through mount selection, Compose/Gunicorn/Nginx startup,
+host HTTP readiness and both database integrity checks. It excluded prior image
+build, backup creation, human response and later authentication/voting smoke steps.
+The original committed vote survived, another eligible voter cast a new vote,
+an unlinked voter remained denied and duplicate voting remained refused.
+All measurements are individual local observations, not performance thresholds.
+
+Validation containers, networks and disposable volumes were removed. Developer
+databases, secrets, normal containers and virtual environments were untouched.
+Checkpoint 5 changed documentation and aggregate evidence only; no application
+or security-control behavior was modified during final validation.
+
+The final aggregate evidence is stored beside this guide:
+
+- `final-validation.json`: full-suite results, independently run opt-in checks,
+  configuration defaults, evidence references and cleanup scope.
+- `final-native-drill.json` / `final-docker-drill.json`: fresh loss/corruption/
+  tamper checks, representative recovered counts and in-process timings.
+- `final-startup-validation.json`: real CLI backup/list/verify, loss of both
+  private source files, paired restore, offline mount selection, Nginx/Gunicorn
+  startup, host HTTP checks, both SQLite stores, audit/ballot verification, fresh
+  MFA authentication, duplicate/eligibility denial and another accepted vote.
+
+Reproduce standard test discovery with `python -m pytest -q` locally or
+`docker compose run --rm --no-deps web python -m pytest -q`. The 99 SEC-20 cases
+are in `tests/test_recovery_*.py` and are discovered by existing CI automatically;
+inside Docker, three effective-Compose checks skip without Docker CLI and run
+natively instead. Existing opt-in TLS/proxy checks use their documented isolated
+stacks and are recorded separately rather than silently counted as full-suite
+passes. See the report for exact counts and timing observations.

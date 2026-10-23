@@ -2364,6 +2364,17 @@ matching record and verified stored election ballots, not independent receipt
 mapping authenticity, voter intent, published tally inclusion or encryption.
 
 
+## SEC-20 critical-service and election-data recovery
+
+SEC-20 recovery is documented in [the recovery guide](docs/sec20/README.md),
+including [AC1–AC15 traceability](docs/sec20/README.md#acceptance-criteria-and-traceability),
+exact backup/restore commands, RPO/RTO observations and the
+[isolated manual demonstration](docs/sec20/DEMONSTRATION.md).
+Default Compose now includes a single backup worker and independent backup volume.
+Normal `down` preserves recovery sets; `down -v` deletes that named backup volume.
+Restore always targets a fresh directory; switching both live mounts is an offline
+operator step. No backup encryption or production disaster recovery is claimed.
+
 ## SEC-19 availability and load resilience
 
 The default development Compose stack publishes Nginx at `http://localhost:5056`
