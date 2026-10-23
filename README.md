@@ -709,6 +709,15 @@ Closing an election does not publish it. SEC17 requires a separate authorised
 release action after closure and verification. Published result pages require
 voter authentication; the receipt-verification page is public.
 
+### FEA-004: Published Results Presentation
+
+The voter results interface (`/voter/elections/<id>/results`) provides a clear, structured presentation of certified election outcomes:
+- **Status & Turnout Badges**: Displays official `"Certified & Published"` status alongside verified ballot totals, election status, and Instant-Runoff counting metrics.
+- **Winner Hero Card**: Prominently highlights the officially elected candidate upon majority declaration.
+- **Vote Share Indicators**: Includes dynamic percentage progress bars across both the First-Preference tally and each Instant-Runoff elimination round.
+- **Print & Export Utility**: Enables voters to print or export an official verified record of election outcomes.
+- **Verification Tests**: Automated presentation tests are located in [tests/test_results_presentation.py](tests/test_results_presentation.py).
+
 ### Receipts
 
 New ballots receive a random 32-character hexadecimal receipt, delivered once in
