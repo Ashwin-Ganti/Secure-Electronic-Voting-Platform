@@ -1,59 +1,190 @@
 {% extends 'base.html' %}
 {% block content %}
-<h1>Official Election Results</h1>
-<h2 class="h4">{{ election.title }}</h2>
-<p>Total valid ballots: <strong>{% if result %}{{ result.total }}{% else %}{{ total }}{% endif %}</strong></p>
+<div class="d-flex justify-content-between align-items-center flex-wrap mb-3 border-bottom pb-2">
+    <div>
+        <h1 class="h2 mb-1">Official Election Results</h1>
+        <h2 class="h4 text-muted mb-0">{{ election.title }}</h2>
+    </div>
+    <div class="mt-2 mt-md-0">
+        <span class="badge bg-success fs-6 px-3 py-2">
+            <i class="bi bi-patch-check-fill"></i> Certified &amp; Published
+        </span>
+    </div>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-sm-6 col-md-4">
+        <div class="card bg-light border-0 shadow-sm h-100">
+            <div class="card-body py-3">
+                <div class="text-secondary small text-uppercase fw-semibold">Total Valid Ballots</div>
+                <div class="fs-4 fw-bold text-dark">
+                    {% if result %}{{ result.total }}{% else %}{{ total }}{% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-md-4">
+        <div class="card bg-light border-0 shadow-sm h-100">
+            <div class="card-body py-3">
+                <div class="text-secondary small text-uppercase fw-semibold">Election Status</div>
+                <div class="fs-4 fw-bold text-success text-capitalize">
+                    {{ election.status }} (Released)
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-md-4">
+        <div class="card bg-light border-0 shadow-sm h-100">
+            <div class="card-body py-3">
+                <div class="text-secondary small text-uppercase fw-semibold">Counting System</div>
+                <div class="fs-4 fw-bold text-primary">
+                    Instant-Runoff
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
 
 {% if counting_error %}
-    <div class="alert alert-warning">
+    <div class="alert alert-warning shadow-sm" role="alert">
         <strong>Notice:</strong> {{ counting_error }}
     </div>
     <h3 class="h5 mt-4">First-Preference Tally</h3>
-    <table class="table">
-        <thead><tr><th>Candidate / option</th><th>Vote count</th></tr></thead>
+    <table class="table table-hover align-middle">
+        <thead class="table-light">
+            <tr>
+                <th>Candidate / option</th>
+                <th style="width: 120px;">Vote count</th>
+                <th style="width: 200px;">Share</th>
+            </tr>
+        </thead>
         <tbody>
-        {% for candidate, count in rows %}<tr><td>{{ candidate.name }}</td><td>{{ count }}</td></tr>
-        {% else %}<tr><td colspan="2">No candidates.</td></tr>{% endfor %}
+        {% for candidate, count in rows %}
+            {% set cand_pct = ((count / total) * 100)|round(1) if total and total > 0 else 0 %}
+            <tr>
+                <td class="fw-medium">{{ candidate.name }}</td>
+                <td>{{ count }}</td>
+                <td>
+                    <div class="d-flex align-items-center">
+                        <div class="progress flex-grow-1 me-2" style="height: 14px;">
+                            <div class="progress-bar bg-primary" role="progressbar" style="width: {{ cand_pct }}%;" aria-valuenow="{{ cand_pct }}" aria-valuemin="0" aria-valuemax="100"></div>
+                        </div>
+                        <span class="small fw-semibold text-secondary" style="min-width: 42px;">{{ cand_pct }}%</span>
+                    </div>
+                </td>
+            </tr>
+        {% else %}
+            <tr><td colspan="3">No candidates.</td></tr>
+        {% endfor %}
         </tbody>
     </table>
 {% elif result %}
     {% if result.winner %}
-        <div class="alert alert-success mt-4">
-            <h3 class="h5 mb-0">Winner: <strong>{{ candidate_names[result.winner] }}</strong></h3>
+        <div class="card border-success shadow-sm mb-4">
+            <div class="card-body bg-success bg-opacity-10 py-3">
+                <div class="d-flex align-items-center">
+                    <div class="fs-1 text-success me-3">
+                        <i class="bi bi-trophy-fill"></i>
+                    </div>
+                    <div>
+                        <div class="text-success fw-bold text-uppercase small">Official Winner Declared</div>
+                        <h3 class="h3 mb-0 text-success fw-bold">{{ candidate_names[result.winner] }}</h3>
+                        <div class="text-muted small mt-1">
+                            Elected by majority in preferential counting.
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
     {% elif result.tied %}
-        <div class="alert alert-warning mt-4">
-            <h3 class="h5 mb-0">Unresolved Tie Between: 
-            {% for cid in result.tied %}{{ candidate_names[cid] }}{% if not loop.last %}, {% endif %}{% endfor %}
-            </h3>
+        <div class="alert alert-warning shadow-sm mb-4" role="alert">
+            <h3 class="h5 mb-1"><i class="bi bi-exclamation-triangle-fill"></i> Unresolved Tie</h3>
+            <div>Between candidates: 
+                <strong>
+                {% for cid in result.tied %}{{ candidate_names[cid] }}{% if not loop.last %}, {% endif %}{% endfor %}
+                </strong>
+            </div>
         </div>
     {% endif %}
 
-    <h3 class="h5 mt-4">Instant-Runoff Elimination Rounds</h3>
+    <div class="card shadow-sm border-0 mb-4">
+        <div class="card-header bg-light">
+            <h3 class="h5 mb-0 py-1">First-Preference Tally</h3>
+        </div>
+        <div class="card-body p-0">
+            <table class="table table-hover align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th class="ps-3">Candidate / option</th>
+                        <th style="width: 140px;">First Preferences</th>
+                        <th style="width: 240px;" class="pe-3">Vote Share</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for candidate, count in rows %}
+                    {% set cand_pct = ((count / total) * 100)|round(1) if total and total > 0 else 0 %}
+                    <tr>
+                        <td class="ps-3 fw-medium">{{ candidate.name }}</td>
+                        <td>{{ count }}</td>
+                        <td class="pe-3">
+                            <div class="d-flex align-items-center">
+                                <div class="progress flex-grow-1 me-2" style="height: 16px;">
+                                    <div class="progress-bar bg-primary" role="progressbar" style="width: {{ cand_pct }}%;" aria-valuenow="{{ cand_pct }}" aria-valuemin="0" aria-valuemax="100"></div>
+                                </div>
+                                <span class="small fw-semibold text-secondary" style="min-width: 45px;">{{ cand_pct }}%</span>
+                            </div>
+                        </td>
+                    </tr>
+                {% else %}
+                    <tr><td colspan="3" class="ps-3">No candidates.</td></tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <h3 class="h5 mt-4 mb-3">Instant-Runoff Elimination Rounds</h3>
     <div class="row g-3">
     {% for round in result.rounds %}
+        {% set round_total = round.counts.values()|sum %}
         <div class="col-md-6">
-            <div class="card h-100 border-secondary">
-                <div class="card-header bg-light">
+            <div class="card h-100 shadow-sm border-secondary-subtle">
+                <div class="card-header bg-light d-flex justify-content-between align-items-center">
                     <strong>Round {{ loop.index }}</strong>
+                    <span class="badge bg-secondary small">{{ round_total }} votes active</span>
                 </div>
                 <div class="card-body py-2">
-                    <table class="table table-sm mb-2">
-                        <thead><tr><th>Candidate</th><th>Votes</th></tr></thead>
+                    <table class="table table-sm align-middle mb-2">
+                        <thead>
+                            <tr>
+                                <th>Candidate</th>
+                                <th style="width: 70px;">Votes</th>
+                                <th style="width: 130px;">Share</th>
+                            </tr>
+                        </thead>
                         <tbody>
                             {% for cid, count in round.counts.items() %}
-                            <tr>
+                            {% set r_pct = ((count / round_total) * 100)|round(1) if round_total > 0 else 0 %}
+                            <tr {% if round.eliminated == cid %}class="table-danger text-muted"{% endif %}>
                                 <td>{{ candidate_names[cid] }}</td>
-                                <td>{{ count }}</td>
+                                <td class="fw-semibold">{{ count }}</td>
+                                <td>
+                                    <div class="d-flex align-items-center">
+                                        <div class="progress flex-grow-1 me-1" style="height: 12px;">
+                                            <div class="progress-bar {% if round.eliminated == cid %}bg-secondary{% else %}bg-info{% endif %}" role="progressbar" style="width: {{ r_pct }}%;"></div>
+                                        </div>
+                                        <span class="small text-muted" style="min-width: 38px;">{{ r_pct }}%</span>
+                                    </div>
+                                </td>
                             </tr>
                             {% endfor %}
                         </tbody>
                     </table>
                     {% if round.eliminated %}
-                        <div class="text-danger small mt-2 border-top pt-2">
-                            <i class="bi bi-x-circle"></i> <em>Eliminated: {{ candidate_names[round.eliminated] }}</em>
+                        <div class="bg-danger bg-opacity-10 text-danger p-2 rounded small mt-2">
+                            <i class="bi bi-x-circle-fill"></i> <strong>Eliminated:</strong> {{ candidate_names[round.eliminated] }}
                             {% if round.tie_break %}
-                                <br><span class="text-muted">(Tie-break method: {{ round.tie_break.method }})</span>
+                                <div class="text-muted small mt-1">(Tie-break method: {{ round.tie_break.method }})</div>
                             {% endif %}
                         </div>
                     {% endif %}
@@ -61,12 +192,19 @@
             </div>
         </div>
     {% else %}
-        <p>No counting rounds available.</p>
+        <div class="col-12">
+            <p class="text-muted">No counting rounds available.</p>
+        </div>
     {% endfor %}
     </div>
 {% endif %}
 
-<div class="mt-4">
-    <a class="btn btn-primary" href="{{ url_for('voter.dashboard') }}">Back to dashboard</a>
+<div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-4 pt-3 border-top">
+    <a class="btn btn-outline-primary" href="{{ url_for('voter.dashboard') }}">
+        <i class="bi bi-arrow-left"></i> Back to dashboard
+    </a>
+    <button class="btn btn-outline-secondary" onclick="window.print()">
+        <i class="bi bi-printer"></i> Print Official Results
+    </button>
 </div>
 {% endblock %}
