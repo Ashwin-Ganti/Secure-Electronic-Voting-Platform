@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 """SEC07 participation-driven UI and authority boundaries without ballot joins."""
 from contextlib import contextmanager
 
@@ -107,7 +108,7 @@ def test_current_ui_keeps_confirmation_and_rejects_duplicates(app, client, login
     assert confirmation.status_code == 200 and b'Vote recorded' in confirmation.data
     assert b'Alex Example' not in confirmation.data
     assert b'name="rank_' not in confirmation.data
-    assert client.post(URL, data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}).status_code == 409
+    assert ballot_post(client, URL, data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}).status_code == 409
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 1
         assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation)) == 1
@@ -123,7 +124,7 @@ def test_participation_state_drives_ui_without_a_voter_ballot_lookup(app, client
     assert b'You have voted.' in client.get('/voter/').data
     assert b'name="rank_' not in client.get(URL).data
     assert client.get(URL + '/confirmation').status_code == 409
-    assert client.post(URL, data={}).status_code == 409
+    assert ballot_post(client, URL, data={}).status_code == 409
 
 
 def test_other_voter_cannot_read_confirmation_from_someone_elses_participation(app, client, login):
@@ -141,4 +142,4 @@ def test_participation_does_not_override_current_eligibility(app, client, login)
         db.session.commit()
     login('demo-voter2', 'TEST-ONLY-long-voter2-pass')
     assert client.get(URL).status_code == 403
-    assert client.post(URL, data={}).status_code == 403
+    assert ballot_post(client, URL, data={}).status_code == 403

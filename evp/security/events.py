@@ -9,6 +9,7 @@ import logging
 
 LOGGER = logging.getLogger('evp.security.events')
 REASONS = {
+    'voting.authorisation_rejected': {'invalid_or_expired_authorisation'},
     'integrity.submission_rejected': {'verification_failed', 'election_integrity_failed', 'request_too_large'},
     'integrity.tally_blocked': {'verification_failed'},
     'integrity.stored_ballot_failed': {'verification_failed'},

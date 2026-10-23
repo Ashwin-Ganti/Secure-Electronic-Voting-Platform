@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post, prepare_ballot
 """SEC-06 persisted records and failure logs cannot become a ballot receipt bridge."""
 import json
 
@@ -8,7 +9,7 @@ from evp.models import (
     AuditLog, AuthenticatedSession, Vote, BallotIntegrity, VotePreference,
     BallotReview, User, VoterParticipation,
 )
-from evp.services.ballot_submission import prepare_ballot, BallotConflict, ElectionIntegrityConflict
+from evp.services.ballot_submission import BallotConflict, ElectionIntegrityConflict
 from evp.services.ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
 from tests.ballot_helpers import review_fields
 
@@ -17,11 +18,11 @@ URL = '/voter/elections/1'
 
 def test_accepted_review_leaves_no_receipt_or_authorization_bridge(app, client, login, caplog):
     login()
-    reviewed = client.post(URL, data={'rank_1': '2', 'rank_2': '3', 'rank_3': '1'})
+    reviewed = ballot_post(client, URL, data={'rank_1': '2', 'rank_2': '3', 'rank_3': '1'})
     envelope = review_fields(reviewed)
     fields = json.loads(envelope['payload'])
     cookie = client.get_cookie('session').value
-    response = client.post(URL + '/confirm', data=envelope, follow_redirects=True)
+    response = ballot_post(client, URL + '/confirm', data=envelope, follow_redirects=True)
     assert response.status_code == 200
     with app.app_context():
         ballot = db.session.scalar(db.select(Vote))
@@ -46,7 +47,7 @@ def test_accepted_review_leaves_no_receipt_or_authorization_bridge(app, client, 
         for secret in (ballot.id, ballot.receipt_id, proof.tag, envelope['payload'], envelope['tag'], fields['nonce'], fields['session_binding']):
             assert secret not in public
     # A rejected replay must not print the retired envelope or a new receipt either.
-    response = client.post(URL + '/confirm', data=envelope)
+    response = ballot_post(client, URL + '/confirm', data=envelope)
     assert response.status_code == 409
     for secret in (envelope['payload'], envelope['tag'], fields['nonce'], fields['session_binding']):
         assert secret not in response.get_data(as_text=True) + caplog.text

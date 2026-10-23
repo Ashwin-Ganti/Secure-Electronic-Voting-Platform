@@ -1,8 +1,8 @@
-"""SEC-09 identity-side authorisation lifecycle, without ballot-route integration.
+"""SEC-09 identity-side authorisation lifecycle and staged atomic consumption.
 
 Issuance/revocation own their transactions. Validation deliberately does not
-commit or consume anything: acceptance must consume the validated record in its
-existing SEC-02 transaction (checkpoint 3). No function stores ballot content,
+commit or consume anything: acceptance consumes the validated record in its
+existing SEC-02 transaction. No function stores ballot content,
 refreshes session activity or logs bearer values/digests.
 """
 from contextlib import contextmanager
@@ -149,13 +149,34 @@ def validate_authorisation(user_id, election_id, session_token, token):
     consumption and ballot writes finish. A returned record alone is not proof
     of ballot acceptance. No client user/session/election claim supplies scope.
     """
+    session_digest = _checked_scope(user_id, election_id, session_token)
     digest = token_digest(token)
     if digest is None:
         raise AuthorisationDenied()
-    session_digest = _checked_scope(user_id, election_id, session_token)
     record = _matching_record(user_id, election_id, session_digest, digest)
     _window(record, int(utc_now().timestamp()))
     return record
+
+
+def consume_authorisation(user_id, election_id, session_token, token):
+    """Stage single-use consumption under the shared lock; NEVER commit here.
+
+    Acceptance owns this transaction, including review cleanup, participation,
+    ballot/preferences/evidence and rollback on every failure.
+    """
+    record = validate_authorisation(user_id, election_id, session_token, token)
+    now = int(utc_now().timestamp())
+    changed = db.session.execute(db.update(VotingAuthorisation).where(
+        VotingAuthorisation.user_id == user_id,
+        VotingAuthorisation.election_id == election_id,
+        VotingAuthorisation.token_digest == token_digest(token),
+        VotingAuthorisation.session_digest == record.session_digest,
+        VotingAuthorisation.state == 'active',
+        VotingAuthorisation.issued_at <= now,
+        VotingAuthorisation.expires_at > now,
+    ).values(state='consumed').execution_options(synchronize_session=False))
+    if changed.rowcount != 1:
+        raise AuthorisationDenied()
 
 
 def revoke_authorisation(user_id, election_id, session_token, token):

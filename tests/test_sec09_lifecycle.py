@@ -20,7 +20,6 @@ from evp.models import (
 from evp.services import audit, passwords, sessions, voting_authorisation as va
 from evp.services.ballot_submission import AlreadyVoted, BallotConflict
 from evp.services.eligibility import EligibilityDenied
-from tests.ballot_helpers import cast_vote
 
 
 @pytest.fixture
@@ -195,7 +194,10 @@ def test_current_authority_is_required_for_issuance_and_validation(app, identity
         elif change == 'revoked_eligibility':
             db.session.get(VoterElectionApproval, (identity['user_id'], 1)).approved = False
         elif change == 'participated':
-            cast_vote(db.session.get(User, identity['user_id']), db.session.get(Election, 1), [1, 2, 3])
+            from evp.services.ballot_submission import prepare_ballot, accept_ballot
+            envelope, _ = prepare_ballot(identity['user_id'], 1, [1, 2, 3], 'ab' * 32)
+            accept_ballot(identity['user_id'], 1, **envelope, session_binding='ab' * 32,
+                          session_token=identity['session_token'], authorisation_token=issued.token)
         elif change == 'expired_session':
             clock['now'] += timedelta(seconds=600)
         elif change == 'revoked_session':

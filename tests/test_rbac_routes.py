@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 """SEC-04 checkpoint 2: real route/method enforcement before view mutations."""
 import re
 
@@ -116,9 +117,9 @@ def test_authorised_voter_can_view_pages_and_prepare_review(app, client, login):
     login()
     for path in ('/voter/', '/voter/card', '/voter/elections/1'):
         assert client.get(path).status_code == 200
-    response = client.post('/voter/elections/1', data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'})
+    response = ballot_post(client, '/voter/elections/1', data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'})
     assert response.status_code == 200
-    assert set(review_fields(response)) == {'payload', 'tag'}
+    assert set(review_fields(response)) == {'payload', 'tag', 'csrf_token', 'authorisation_token'}
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 

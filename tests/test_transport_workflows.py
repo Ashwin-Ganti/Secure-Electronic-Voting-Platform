@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 """Existing security workflows under secured WSGI admission, not TLS evidence."""
 from datetime import date
 
@@ -29,7 +30,7 @@ def test_https_password_alone_does_not_authorize_voting(client, app):
     response = assert_https(client.post('/login', data={'username': 'demo-voter1',
                                                        'password': 'TEST-ONLY-long-voter1-pass'}))
     assert response.headers['Location'] == '/mfa'
-    assert client.post(URL, data=RANKS).headers['Location'] == '/login'
+    assert ballot_post(client, URL, data=RANKS).headers['Location'] == '/login'
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
 
@@ -37,8 +38,8 @@ def test_https_password_alone_does_not_authorize_voting(client, app):
 @pytest.mark.parametrize('username', ['demo-voter2', 'demo-voter3'])
 def test_https_does_not_grant_registry_or_application_eligibility(client, login, app, username):
     login(username, f'TEST-ONLY-long-{username.removeprefix("demo-")}-pass')
-    for response in (client.get(URL), client.post(URL, data=RANKS),
-                     client.post(URL + '/confirm', data={'payload': '{}', 'tag': '00' * 32})):
+    for response in (client.get(URL), ballot_post(client, URL, data=RANKS),
+                     ballot_post(client, URL + '/confirm', data={'payload': '{}', 'tag': '00' * 32})):
         assert assert_https(response).status_code == 403
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
@@ -69,14 +70,14 @@ def test_https_csrf_password_change_and_fresh_mfa(app, client, login, form_post)
 
 def test_https_signed_review_rejects_tampering_and_replay(app, client, login):
     login()
-    fields = review_fields(assert_https(client.post(URL, data=RANKS)))
-    assert set(fields) == {'payload', 'tag'}
-    assert assert_https(client.post(URL + '/confirm', data={**fields, 'tag': '00' * 32})).status_code == 400
+    fields = review_fields(assert_https(ballot_post(client, URL, data=RANKS)))
+    assert set(fields) == {'payload', 'tag', 'csrf_token', 'authorisation_token'}
+    assert assert_https(ballot_post(client, URL + '/confirm', data={**fields, 'tag': '00' * 32})).status_code == 400
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
-    response = assert_https(client.post(URL + '/confirm', data=fields, follow_redirects=True))
+    response = assert_https(ballot_post(client, URL + '/confirm', data=fields, follow_redirects=True))
     assert b'Vote recorded' in response.data
-    assert client.post(URL + '/confirm', data=fields).status_code == 409
+    assert ballot_post(client, URL + '/confirm', data=fields).status_code == 409
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
         assert db.session.scalar(db.select(db.func.count(BallotIntegrity.vote_id))) == 1
@@ -128,6 +129,6 @@ def test_https_weak_password_gate_still_requires_update_before_ballot(app, clien
         db.session.commit()
     response = assert_https(login('demo-voter1', 'oldweak'))
     assert response.request.path == '/password'
-    assert client.post(URL, data=RANKS).headers['Location'] == '/password'
+    assert ballot_post(client, URL, data=RANKS).headers['Location'] == '/password'
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0

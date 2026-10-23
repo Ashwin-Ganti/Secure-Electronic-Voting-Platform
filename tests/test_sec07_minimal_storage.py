@@ -1,3 +1,4 @@
+from tests.ballot_helpers import prepare_ballot
 """SEC07 physical storage, payload allowlist and verified tally integration."""
 import hashlib
 import hmac
@@ -10,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from evp.extensions import db
 from evp.models import BallotIntegrity, BallotReview, Election, User, Vote, VoterParticipation
 from evp.services import ballot_integrity as integrity
-from evp.services.ballot_submission import accept_ballot, prepare_ballot
+from evp.services.ballot_submission import accept_ballot
 from evp.services.ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
 from tests.ballot_helpers import cast_vote
 

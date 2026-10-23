@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 """SEC08 combined with SEC01 eligibility and SEC17 result publication."""
 import pytest
 
@@ -18,10 +19,11 @@ ADMIN = ('demo-admin', 'TEST-ONLY-long-admin-pass')
 @pytest.mark.parametrize('change', ['approval', 'link', 'citizenship', 'age', 'active', 'enrolled'])
 def test_current_eligibility_required_after_review_in_route_and_acceptance(app, client, login, change):
     login()
-    fields = review_fields(client.post(URL, data=RANKS))
-    assert set(fields) == {'payload', 'tag'}
+    fields = review_fields(ballot_post(client, URL, data=RANKS))
+    assert set(fields) == {'payload', 'tag', 'csrf_token', 'authorisation_token'}
     with client.session_transaction() as session:
         binding = session['ballot_binding']
+        session_token = session['auth_session_token']
     with app.app_context():
         voter = db.session.scalar(db.select(User).where(User.username == 'demo-voter1'))
         user_id = voter.id
@@ -39,13 +41,14 @@ def test_current_eligibility_required_after_review_in_route_and_acceptance(app, 
         else:
             setattr(db.session.get(SyntheticElector, 'DEMO-ELECTOR-001'), change, False)
         db.session.commit()
-    response = client.post(URL + '/confirm', data=fields)
+    response = ballot_post(client, URL + '/confirm', data=fields)
     assert response.status_code == 403
     assert fields['payload'].encode() not in response.data
     assert b'name="rank_1"' not in response.data
     with app.app_context():
         with pytest.raises(EligibilityDenied):
-            accept_ballot(user_id, 1, **fields, session_binding=binding)
+            accept_ballot(user_id, 1, **{k: v for k, v in fields.items() if k != 'csrf_token'},
+                          session_binding=binding, session_token=session_token)
         assert not db.session.get(BallotReview, (user_id, 1)).consumed
         for model in (Vote, VotePreference, BallotIntegrity):
             assert db.session.scalar(db.select(db.func.count()).select_from(model)) == 0

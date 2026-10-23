@@ -1,3 +1,4 @@
+from tests.ballot_helpers import prepare_ballot
 """SEC07 first checkpoint: minimal participation and atomic acceptance.
 
 Legacy Vote/evidence identity remains until the later storage-format upgrade.
@@ -47,7 +48,7 @@ def test_evidence_failure_rolls_back_participation_and_ballot(app, monkeypatch):
     with app.app_context():
         voter, election = voter_and_election()
         binding = new_nonce()
-        envelope, _ = ballot_submission.prepare_ballot(
+        envelope, _ = prepare_ballot(
             voter.id, election.id, [candidate.id for candidate in election.candidates], binding)
 
         def unavailable(*args, **kwargs):
@@ -67,7 +68,7 @@ def test_participation_alone_blocks_another_review(app):
         db.session.add(VoterParticipation(user_id=voter.id, election_id=election.id))
         db.session.commit()
         with pytest.raises(ballot_submission.AlreadyVoted):
-            ballot_submission.prepare_ballot(voter.id, election.id,
+            prepare_ballot(voter.id, election.id,
                 [candidate.id for candidate in election.candidates], new_nonce())
         assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 0
 

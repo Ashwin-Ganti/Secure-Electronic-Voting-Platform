@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 """SEC-19 — Real lock pressure, bounded connections, rollback and recovery."""
 
 from pathlib import Path
@@ -136,19 +137,19 @@ def test_registration_rolls_back_partial_account_when_registry_is_locked(app, cl
 
 def test_existing_ballot_busy_path_keeps_review_unconsumed_then_accepts(app, client, login):
     login()
-    fields = review_fields(client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}))
-    assert set(fields) == {"payload", "tag"}
+    fields = review_fields(ballot_post(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"}))
+    assert set(fields) == {"payload", "tag", "csrf_token", "authorisation_token"}
     with app.app_context():
         db.session.execute(db.text("PRAGMA busy_timeout=0"))
         with db.engine.connect() as blocker:
             blocker.exec_driver_sql("BEGIN IMMEDIATE")
             try:
-                response = client.post("/voter/elections/1/confirm", data=fields)
+                response = ballot_post(client, "/voter/elections/1/confirm", data=fields)
                 assert response.status_code == 503
             finally:
                 blocker.rollback()
         assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 0
-    assert client.post("/voter/elections/1/confirm", data=fields).status_code == 302
+    assert ballot_post(client, "/voter/elections/1/confirm", data=fields).status_code == 302
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 1
         assert all(check_database_integrity().values())

@@ -1,3 +1,4 @@
+from tests.ballot_helpers import prepare_ballot
 """SEC-06 integration with the canonical foundations identity-separated store."""
 import hashlib
 import re
@@ -12,7 +13,7 @@ from evp.models import (
     VoterElectionApproval, VoterParticipation,
 )
 from evp.services import ballot_integrity as integrity
-from evp.services.ballot_submission import AlreadyVoted, BallotConflict, accept_ballot, prepare_ballot
+from evp.services.ballot_submission import AlreadyVoted, BallotConflict, accept_ballot
 from evp.services.ballot_verification import load_verified_election_ballots
 from evp.services.eligibility import EligibilityDenied
 from tests.test_sec02_security import coordinated_acceptance, run_workers

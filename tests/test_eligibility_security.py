@@ -1,3 +1,4 @@
+from tests.ballot_helpers import review_fields
 from tests.ballot_helpers import post_ballot
 """SEC-01 — Acceptance and bypass tests against server-side registry authority.
 
@@ -181,6 +182,7 @@ def test_registry_outage_denies_ballot_instead_of_reusing_previous_grant(app, cl
 def test_submission_rechecks_authority_after_route_check(app, client, login, monkeypatch):
     """SEC-01 AC3, AC4 — Revocation before saving cannot fall back to rendering a ballot."""
     login()
+    fields = review_fields(client.get("/voter/elections/1"))
     original = voter_routes.check_eligibility
 
     def check_then_revoke(user, election):
@@ -195,7 +197,7 @@ def test_submission_rechecks_authority_after_route_check(app, client, login, mon
         return decision
 
     monkeypatch.setattr(voter_routes, "check_eligibility", check_then_revoke)
-    response = post_ballot(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
+    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"} | fields)
     _assert_denied_without_ballot(app, response)
     assert b"not eligible for this election" in response.data
 
@@ -217,10 +219,11 @@ def test_removed_account_mapping_is_rechecked_on_submission(app, client, login):
 def test_authoritative_grant_is_used_instead_of_conflicting_client_claim(app, client, login, method):
     """SEC-01 AC1, AC5 — Server authority also wins when the client claims ineligibility."""
     login()
+    fields = review_fields(client.get("/voter/elections/1")) if method == "POST" else {}
     response = client.open("/voter/elections/1", method=method, data={
         "rank_1": "1", "rank_2": "2", "rank_3": "3", "is_eligible": "false", "eligible": "false",
         "elector_reference": "DEMO-ELECTOR-002",
-    }, follow_redirects=True)
+    } | fields, follow_redirects=True)
     assert response.status_code == 200
     if method == "POST":
         assert b"Rank every candidate exactly once" in response.data

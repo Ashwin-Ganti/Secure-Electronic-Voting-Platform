@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 import re
 import sqlite3
 from urllib.parse import urlsplit
@@ -92,11 +93,11 @@ def test_historical_ballot_without_receipt_keeps_confirmation(app, client, login
 
 def test_receipt_failure_rolls_back_ballot_and_review(app, client, login, monkeypatch):
     login()
-    fields = review_fields(client.post(URL, data=RANKS))
+    fields = review_fields(ballot_post(client, URL, data=RANKS))
     def unavailable(*args):
         raise SQLAlchemyError('PRIVATE-receipt-error')
     monkeypatch.setattr('evp.services.ballot_submission.secrets.token_hex', unavailable)
-    response = client.post(URL + '/confirm', data=fields)
+    response = ballot_post(client, URL + '/confirm', data=fields)
     assert response.status_code == 503 and b'PRIVATE-' not in response.data
     with app.app_context():
         for model in (Vote, VotePreference, BallotIntegrity):
@@ -106,16 +107,16 @@ def test_receipt_failure_rolls_back_ballot_and_review(app, client, login, monkey
 
 def test_receipt_collision_does_not_accept_partial_second_ballot(app, client, login, grant_eligibility, monkeypatch):
     login()
-    fields = review_fields(client.post(URL, data=RANKS))
+    fields = review_fields(ballot_post(client, URL, data=RANKS))
     with monkeypatch.context() as receipt_patch:
         receipt_patch.setattr('evp.services.ballot_submission.new_receipt_id', lambda: 'ab' * 16)
-        assert client.post(URL + '/confirm', data=fields).status_code == 302
+        assert ballot_post(client, URL + '/confirm', data=fields).status_code == 302
     grant_eligibility('demo-voter2')
     login('demo-voter2', 'TEST-ONLY-long-voter2-pass')
-    fields = review_fields(client.post(URL, data=RANKS))
+    fields = review_fields(ballot_post(client, URL, data=RANKS))
     with monkeypatch.context() as receipt_patch:
         receipt_patch.setattr('evp.services.ballot_submission.new_receipt_id', lambda: 'ab' * 16)
-        assert client.post(URL + '/confirm', data=fields).status_code == 503
+        assert ballot_post(client, URL + '/confirm', data=fields).status_code == 503
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
         assert db.session.scalar(db.select(db.func.count(VotePreference.vote_id))) == 3
