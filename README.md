@@ -25,26 +25,17 @@ Node.js. Passwords are stored using Werkzeug password hashes, not plaintext.
 
 - [Quick Start with Docker](#quick-start-with-docker)
 - [Demo accounts and first login](#demo-accounts-and-first-login)
-- [Professor demonstration walkthrough](#professor-demonstration-walkthrough)
+- [Demo walkthrough](#demo-walkthrough)
 - [Stop, restart and reset](#stop-restart-and-reset)
 - [Local Python Setup](#local-python-setup)
 - [Operating modes](#operating-modes)
-- [Voter and administrator workflows](#voter-and-administrator-workflows)
-- [Preferential counting](#preferential-counting)
 - [Implemented controls](#implemented-controls)
-- [TLS deployment](#tls-deployment)
-- [Encrypted storage](#encrypted-storage)
-- [Data maintenance and migrations](#data-maintenance-and-migrations)
 - [Architecture and directory structure](#architecture-and-directory-structure)
 - [Routes](#routes)
+- [Useful commands](#useful-commands)
 - [Tests and continuous integration](#tests-and-continuous-integration)
-- [SEC19 load-test evidence](#sec19-load-test-evidence)
-- [SEC20 recovery-drill evidence](#sec20-recovery-drill-evidence)
 - [Troubleshooting](#troubleshooting)
 - [Limitations](#limitations)
-- [Security-event inspection](#security-event-inspection)
-- [Voter receipt details](#sec-18-voter-receipts)
-- [Detailed guides](#detailed-guides)
 
 ## Quick Start with Docker
 
@@ -172,15 +163,7 @@ The bundled list's provenance/license is in [evp/data/README.md](evp/data/README
 Existing password strength is assessed only after a correct password is entered.
 Changing a password invalidates sessions bound to its previous credential.
 
-**Forgot password?** uses the account's current unused authenticator code and a
-compliant replacement password; there is no email recovery. Five failed reset
-attempts within ten minutes temporarily block that username's reset flow.
-
-For a lost authenticator, an operator can run `mfa-reset USERNAME`. This removes
-MFA enrolment so a user who still knows their password can set it up again. It
-does not recover a forgotten password when both factors are lost.
-
-## Professor demonstration walkthrough
+## Demo walkthrough
 
 Use separate browser profiles for each administrator/voter. Tabs within the same
 profile share authentication. The following assumes a fresh demonstration database;
@@ -204,10 +187,10 @@ demonstrate missing card linkage. Complete their MFA/password steps first.
 Run from another terminal in the repository root:
 
 ```bash
-docker compose run --rm --no-deps web python -m flask --app evp create-admin professor-admin2
+docker compose run --rm --no-deps web python -m flask --app evp create-admin demo-admin2
 ```
 
-Choose a private password at the prompt. Log in as `professor-admin2` in another
+Choose a private password at the prompt. Log in as `demo-admin2` in another
 browser profile and complete MFA. The original administrator is `demo-admin`.
 Only create this account once; use another name if it already exists.
 
@@ -232,12 +215,12 @@ The server derives age from the registry DOB; voting requires citizenship, age
 
 ### 4. Create, open, vote, close and publish
 
-1. As `demo-admin`, create **Professor Demonstration Election** in draft status.
+1. As `demo-admin`, create **Demonstration Election** in draft status.
 2. Add three candidates/options before voting starts.
 3. In **Manage voters**, approve `demo-voter1` and the newly registered voter for
    this particular election.
 4. Request opening the election.
-5. As `professor-admin2`, open **Approvals** and approve that request. The
+5. As `demo-admin2`, open **Approvals** and approve that request. The
    requester cannot approve their own status change.
 6. As each approved voter, open the new election, rank candidates, review,
    confirm and save the receipt. Different devices can use the same reachable
@@ -294,10 +277,21 @@ Normal shutdown preserves both host databases and the named backup volume.
 **`docker compose down -v` removes the backup volume, but does not clear the
 host-mounted application and registry databases.**
 
-For an intentional fresh demo, follow
-[Reset disposable demonstration data](#reset-disposable-demonstration-data).
-That deletes accounts, MFA enrolments, votes, registry decisions and audit data
-from both managed stores. It is not required for routine startup or tests.
+### Reset disposable demonstration data
+
+A reset is destructive and clears **both** managed stores, including accounts,
+MFA, votes, registry and audit records. Use it only when that data is disposable.
+Stop the application first. For the development Docker stack:
+
+```bash
+docker compose down
+docker compose run --rm --no-deps web python -m flask --app evp init-db --reset
+docker compose up --build
+```
+
+Confirm the deletion prompt only when intended. For local Python, stop the server,
+run `init-db --reset`, then `seed-demo`. Ordinary `down -v` does not reset the
+host-mounted development stores.
 
 ## Local Python Setup
 
@@ -385,78 +379,11 @@ The development Nginx stack provides SEC19 request limits. The standalone TLS
 stack uses Caddy and does not inherit those Nginx limits. Only the proxy/gateway
 publishes browser ports; the Compose application services are internal.
 
-## Voter and administrator workflows
-
-### Voter
-
-1. Use a demo voter, or register with an unclaimed synthetic card and its code.
-   A new username must match the registry profile's full name after Unicode,
-   case and whitespace normalisation.
-2. Complete password/MFA requirements. Registration/card linking does not grant
-   election eligibility; an administrator must approve the selected election.
-3. Open an election. The server checks the current registry and approval before
-   exposing the ballot and again during review/acceptance.
-4. Rank **every** candidate once from 1 to N. Select **Review ballot**, inspect the
-   authenticated ranking, then select **Confirm vote**. Review alone is not a vote.
-5. Save the receipt shown on initial confirmation. Later confirmation is generic
-   and cannot recover that receipt using voter identity.
-6. Use **Verify a Ballot Receipt** for recording status, or view verified results
-   after an administrator closes and explicitly publishes the election.
-
-The frontend helps prevent duplicate ranks; the backend remains authoritative.
-An already accepted participation prevents another ballot. Failed acceptance
-rolls back the participation claim, preferences, evidence and review changes.
-A newer review supersedes an older review for the same voter/election.
-
-### Administrator
-
-1. Log in with MFA and a compliant password.
-2. Create a draft election and add candidates. Candidate additions stop after
-   the first accepted ballot.
-3. Review voter cards and approve/revoke eligibility for that election through
-   **Manage voters**. Age, citizenship and active/enrolled rules still apply.
-4. Request an election status change. A different administrator approves or
-   rejects it through **Approvals**; the requester cannot approve their own change.
-5. Inspect verified provisional results. Close through the same two-admin flow.
-6. Select **Publish Results** for a closed election. Stored-ballot verification,
-   tally validation and result-package certification run before release.
-7. Review **Audit log** and **Security alerts** as needed.
-
-Create a second local administrator interactively; the command prompts for a
-compliant password rather than accepting it on the command line:
-
-```bash
-python -m flask --app evp create-admin demo-admin2
-# Docker alternative:
-docker compose run --rm --no-deps web python -m flask --app evp create-admin demo-admin2
-```
-
-Use separate browser profiles/private windows for two-admin demonstrations.
-Voter eligibility approval and dual approval of election status are separate
-workflows. Only status changes require two administrators; other admin operations
-retain their own permission/business rules.
-
-## Preferential counting
-
-This is full preferential, single-winner instant-runoff counting with a dynamic
-candidate count. A ballot must contain the complete candidate set exactly once.
-One- and two-candidate elections use the same validation/counting path; rounds
-are not hard-coded to three candidates.
-
-1. Count each ballot for its highest-ranked remaining candidate.
-2. Declare a winner with **more than half** of the votes; exactly half is insufficient.
-3. Otherwise eliminate one lowest candidate and transfer ballots to their next
-   remaining preference, repeating for as many rounds as necessary.
-4. When lowest candidates tie, compare their **original second-preference totals
-   across all ballots** and eliminate the tied candidate with the fewest.
-5. If still tied, a closed election uses a persisted random elimination priority.
-   Refreshes reuse it. Open/draft provisional results remain unresolved when a
-   draw would be required.
-
-Each round records counts, eliminations and tiebreak information. This is the
-project's selected rule, not a claim to implement a jurisdiction's statutory
-counting method. See [the voting service](evp/services/voting.py),
-[preferential tests](tests/test_preferential.py) and [tiebreak tests](tests/test_tiebreak.py).
+For TLS setup, use [SEC10 operations](docs/security/SEC10-operations.md).
+For SQLCipher key files, initialization and conversion, use
+[SEC11 operations](docs/security/SEC11-operations.md). These configurations require
+explicit preparation; do not combine them with the default HTTP Compose stack
+or run two stacks against the same database pair.
 
 ## Implemented controls
 
@@ -465,374 +392,28 @@ certification or blanket closure of every acceptance criterion.
 
 | Requirement | Current implementation and reference |
 | --- | --- |
-| SEC01 eligibility | Verified synthetic card links, demographic rules, election-specific authority and admin approval; details below |
+| SEC01 eligibility | Verified synthetic card links, demographic rules, election-specific authority and admin approval |
 | SEC02 duplicate votes | SQLite writer serialization, atomic review consumption and unique participation; [design](SEC02_DESIGN.md) |
 | SEC03 MFA | TOTP for voters/admins, first-login enrolment and accepted-step replay rejection; [service](evp/services/mfa.py) |
 | SEC04 access control | Central explicit endpoint/method permissions, deny by default; [policy and route inventory](SEC04_POLICY.md) |
 | SEC05 sessions | Server-managed 3-minute admin / 10-minute voter inactivity and credential-bound sessions; [guide](docs/SEC05.md) |
 | SEC06 / SEC07 identity and metadata | Shared anonymous ballot schema, separate participation and completed-review cleanup; [SEC06 design](SEC06_DESIGN.md), [SEC07 report](docs/security/SEC07-security-report.md) |
-| SEC08 ballot integrity | Authenticated review/confirmation, atomic acceptance and stored verification before counting; details below |
+| SEC08 ballot integrity | Authenticated review/confirmation, atomic acceptance and stored verification before counting |
 | SEC09 authorisation | Session/election-bound, single-use voting authorisation with a 300-second default lifetime; [design](SEC09_DESIGN.md), [operations](docs/SEC09.md) |
 | SEC10 transport | Explicit verified TLS deployment and plaintext rejection/redirect policy; [operations](docs/security/SEC10-operations.md) |
 | SEC11 storage | Optional SQLCipher for both binds, independent keys and verified offline conversion; [operations](docs/security/SEC11-operations.md), [report](docs/security/SEC11-security-report.md) |
 | SEC12 audit | HMAC-linked entries/head, append-only triggers and verification; [service](evp/services/audit.py) |
 | SEC13 dual approval | Two different admins for status changes; [service](evp/services/approvals.py) |
 | SEC14 monitoring | Audit-driven threshold alerts with admin acknowledgement; [service](evp/services/monitoring.py) |
-| SEC15 tally validation | Recalculation/comparison before publication; limitations below |
-| SEC16 result packages | Canonical result payload authenticated using shared-key HMAC-SHA256; limitations below |
+| SEC15 tally validation | Recalculation/comparison before publication |
+| SEC16 result packages | Canonical result payload authenticated using shared-key HMAC-SHA256 |
 | SEC17 release | Explicit admin publication for closed elections; [service](evp/services/voting.py) |
-| SEC18 receipts | One-time opaque receipt delivery and public recording-status check; details below |
+| SEC18 receipts | One-time opaque receipt delivery and public recording-status check |
 | SEC19 availability | Development Nginx limits, Gunicorn workers, health probes and bounded SQLite waits; [integration](docs/sec19/INTEGRATION.md) |
 | SEC20 recovery | Paired versioned backups, verified restore and isolated drills; [recovery guide](docs/sec20/README.md) |
 | FEA-001 baseline | Voter/admin dashboards, elections, candidates, voting and confirmation on Flask/SQLite |
-| FEA-004 results presentation | Published winner, counting rounds and print layout; details below |
+| FEA-004 results presentation | Published winner, counting rounds and print layout |
 | FEA-005 password recovery | Existing authenticator code, password policy, CSRF and session invalidation; [service](evp/services/password_reset.py) |
-
-### SEC-01 — Voter Authentication and Eligibility Validation
-
-Authentication and election eligibility are separate. Ballot access requires all
-of the following, read from current server-side records:
-
-- An authenticated voter linked to a verified synthetic card.
-- An active, enrolled elector with a known profile marked as a citizen and aged
-  18 or older.
-- A positive registry decision for the selected election.
-- Administrator approval matching the voter, election and current card.
-
-Missing/negative records deny access; unavailable registry reads deny access with
-503. Registration may verify a minor's or non-citizen's card but does not make
-them eligible. Admin approval cannot override demographic/active/enrolled rules.
-Positive admin review updates the simulated registry grant and separate
-application approval; it cannot override those demographic or enrolment checks.
-Age is derived from DOB using the UTC calendar date, not a stored age or browser
-claim. The February 29 rule is March 1 in non-leap years.
-
-Card references use `DEMO-ELECTOR-NNN`; public demonstration codes use
-`DEMO-ONLY-card-NNN`. Names/DOBs are fictional and defined in
-[demo_citizens.py](evp/demo_citizens.py). New registration must use the matching
-full-name username. For example, card `004` belongs to **Amelia Patel**, and card
-`010` to **Chloe Anderson**. Existing/demo usernames are preserved.
-
-Useful scenarios: cards `006`/`009` are underage, `013`/`025` are non-citizens,
-`020` is unenrolled and `021` is inactive. Eligible adult cards still require an
-explicit per-election grant/approval. In plaintext mode, inspect
-`citizen_registry_overview` in the registry file; its `eligible` value covers
-registry rules only, not the separate application approval.
-
-| SEC01 acceptance criterion | Evidence |
-| --- | --- |
-| AC1 eligible voter can vote | [eligibility route tests](tests/test_eligibility_routes.py) |
-| AC2 incorrect credentials denied | [authentication tests](tests/test_auth.py), [security tests](tests/test_eligibility_security.py) |
-| AC3 ineligible voter denied | [eligibility route tests](tests/test_eligibility_routes.py) |
-| AC4 election-specific authority consulted | [eligibility service](evp/services/eligibility.py), [security tests](tests/test_eligibility_security.py) |
-| AC5 client claims cannot grant authority | [security tests](tests/test_eligibility_security.py) |
-| AC6 missing mapping/elector denied | [service tests](tests/test_eligibility_service.py), [route tests](tests/test_eligibility_routes.py) |
-| AC7 direct requests retain guards | [security tests](tests/test_eligibility_security.py) |
-| AC8 integrated flows preserved | Full test suite with isolated, explicitly authorised fixtures |
-
-### SEC07 / SEC08 ballot lifecycle
-
-Submission reviews bind the election, voter, browser session, complete ranking,
-candidate metadata, expiry and nonce using purpose-separated HMAC-SHA256 keys.
-Strict canonical JSON and schema validation reject duplicate/unknown fields,
-invalid integer types and malformed inputs. This authenticates application-issued
-content; it is not encryption or a personal voter signature.
-
-Candidate integrity covers IDs, election membership, names, descriptions and
-display order. Changing candidate meaning invalidates reviews and existing
-stored-ballot verification. Reviews last five minutes; canonical payloads are
-limited to 64 KiB and 1,000 candidates, and voter POST bodies to 256 KiB.
-
-Acceptance rechecks authority/state while holding the application write lock.
-The transaction stores participation, an independently random 256-bit ballot ID,
-first choice, full preferences and minimal v3 evidence, then deletes the completed
-review. The ballot/evidence has no voter ID, acceptance timestamp, IP, session or
-review nonce. Participation contains only the voter/election pair, without a
-ballot reference or timestamp. Pending reviews remain voter/session-bound but
-store digests rather than rankings.
-
-Before further review/acceptance and before admin/voter counting or publication,
-stored ballots are verified from current records. First-choice totals and rounds
-come from the same verified set. A failed ballot blocks the election tally;
-there is no raw-count fallback or silent removal of the failed ballot.
-
-| Failure | Application response |
-| --- | --- |
-| Missing/modified/expired/superseded review | Generic 400; nothing accepted |
-| Eligibility denied | 403; no ballot authority |
-| Closed election or duplicate accepted participation | 409 |
-| Stored ballot/candidate integrity failure | 409; no unverified totals or winner |
-| Oversized voter request | 413 |
-| Missing keys, failed storage or lock pressure | Generic 503; no false success |
-
-Integrity failure events use allowlisted reasons and omit voter identity, source
-IP, ballot choices, payloads, nonces and tags. An independent sanitized event
-stream remains available when database audit persistence fails. Login/admin audit
-events retain their separately defined identity/IP fields. Voter responses use
-`no-store` and `no-referrer`; acceptance clears the ballot binding while preserving
-valid login/MFA. There is no ballot local/session storage or remember-me flow.
-
-### Audit, monitoring and publication
-
-SEC12 chains audit entries and the chain head using HMAC-SHA256. SQLite triggers
-reject audit UPDATE/DELETE; verification detects supported tampering even when
-those triggers are removed. Keep audit keys stable. It does not detect restoring
-a complete older database and matching head without an external anchor.
-
-SEC14 applies fixed ten-minute audit thresholds to login, MFA, access-denial,
-self-approval and password-reset failures. Alerts are shown to administrators and
-can be acknowledged. They are not an external notification service or universal
-account lockout.
-
-SEC15 compares winner, total and rounds with a second calculation over reloaded,
-verified ballots before release. Both calculations use the same counting
-function; this is not an independently implemented tally engine. A mismatch
-blocks the publication attempt and requires investigation.
-
-SEC16 authenticates canonical result packages with a shared-key HMAC. This is
-not a public-key digital signature or publicly independent verification. Release
-creates/verifies the package; voter results reject an invalid existing package.
-Compatibility currently permits absent certificates on historical released
-results, and package contents are not compared against a newly computed tally by
-the certificate verifier. SEC08 ballot verification still gates the displayed
-results. See [result certification](evp/services/result_certification.py) and
-[its tests](tests/test_result_integrity.py).
-
-Closing an election does not publish it. SEC17 requires a separate authorised
-release action after closure and verification. Published result pages require
-voter authentication; the receipt-verification page is public.
-
-### FEA-004: Published Results Presentation
-
-The voter results interface (`/voter/elections/<id>/results`) provides a clear, structured presentation of certified election outcomes:
-- **Status & Turnout Badges**: Displays official `"Certified & Published"` status alongside verified ballot totals, election status, and Instant-Runoff counting metrics.
-- **Winner Hero Card**: Prominently highlights the officially elected candidate upon majority declaration.
-- **Vote Share Indicators**: Includes dynamic percentage progress bars across both the First-Preference tally and each Instant-Runoff elimination round.
-- **Print & Export Utility**: Enables voters to print or export an official verified record of election outcomes.
-- **Verification Tests**: Automated presentation tests are located in [tests/test_results_presentation.py](tests/test_results_presentation.py).
-
-### Receipts
-
-New ballots receive a random 32-character hexadecimal receipt, delivered once in
-the confirmation URL fragment. JavaScript displays it and removes the fragment
-from browser history. It is not stored in the login cookie, participation row,
-localStorage or sessionStorage. Save it immediately: a later confirmation cannot
-retrieve it through voter identity.
-
-Public `/voter/verify` checks a supplied code against verified stored ballots,
-without showing identity, ranking, election labels or time. Historical ballots
-may have NULL receipts; startup never invents them. Receipt mapping is outside
-the v3 semantic ballot MAC. Recording-status lookup does not independently prove
-receipt mapping authenticity, voter intent or inclusion in a published tally.
-
-## TLS deployment
-
-The local secured configuration uses Caddy HTTPS → verified Gunicorn HTTPS.
-It requires TLS 1.2+, validates CA/hostname/expiry, rejects untrusted forwarding
-claims and enables Secure/HttpOnly cookies and HSTS while preserving other
-cookie defaults. Plaintext GET/HEAD redirects to the fixed HTTPS root, discarding path/query; plaintext
-writes are rejected. No HTTP request is forwarded to the application.
-
-<a id="sec10-increment-3-verified-https-gateway-and-secured-compose"></a>
-
-### Standalone secured Compose
-
-Always use `compose.secure.yaml` explicitly; do not combine it with the ordinary
-HTTP Compose file. The TLS-only stack defaults to `instance/docker/`, so stop any
-other stack using that pair or choose a separate `SEC10_INSTANCE_DIR` first.
-
-Generate disposable local certificates only into a new certificate directory:
-
-```bash
-python scripts/generate_tls_certs.py
-```
-
-The default output is `local-certs/`, with `ca/`, `app/` and `gateway/` material.
-No system/browser trust is installed. Keep the CA private key outside containers;
-each service mounts only its own leaf key/certificate and the public CA.
-For browser use, configure the test hostname and trust explicitly as described
-in the [SEC10 operations guide](docs/security/SEC10-operations.md).
-
-For compatible existing storage or a fresh demonstration pair:
-
-```bash
-docker compose -f compose.secure.yaml build app
-docker compose -f compose.secure.yaml run --rm --no-deps app python -m flask --app evp init-db
-# Optional for a fresh synthetic demonstration:
-docker compose -f compose.secure.yaml run --rm --no-deps app python -m flask --app evp seed-demo
-docker compose -f compose.secure.yaml up --build -d
-```
-
-Only Caddy publishes loopback ports: HTTPS 5443 and HTTP landing/rejection 5080.
-The app's TLS port 5444 is internal. The configured external origin is fixed at
-`https://evp.test:5443`; changing only `.env` does not retarget all hostnames/ports.
-`SEC10_CERT_DIR` and `SEC10_INSTANCE_DIR` select host certificate/data directories.
-The server does not automatically initialise or seed data.
-
-```bash
-curl --noproxy '*' --cacert local-certs/ca/ca.crt \
-  --resolve evp.test:5443:127.0.0.1 -i https://evp.test:5443/login
-
-docker compose -f compose.secure.yaml down
-```
-
-Staging/production need their own hostname, trusted certificates, issuance,
-renewal and deployment configuration. The local test CA is not for those
-systems. A hosting provider's browser HTTPS does not by itself establish verified
-encryption on the gateway-to-application connection. See
-[SEC10 operations and threat boundaries](docs/security/SEC10-operations.md) for
-standalone listener commands and certificate checks.
-
-## Encrypted storage
-
-`STORAGE_ENCRYPTION_MODE=sqlcipher` encrypts both complete database files using
-SQLCipher 4. Default `plaintext` mode remains readable by ordinary SQLite and
-does not satisfy SEC11. Password hashing and SEC08/SEC12 HMACs remain separate
-controls; encryption does not replace them.
-
-| Setting | Meaning |
-| --- | --- |
-| `STORAGE_ENCRYPTION_MODE` | Exact `plaintext` or `sqlcipher` |
-| `STORAGE_APPLICATION_KEY_FILE` | Absolute application-key file path |
-| `STORAGE_REGISTRY_KEY_FILE` | Absolute separate registry-key file path |
-| `STORAGE_ALLOW_CREATE` | Default `false`; allow only deliberate initial creation of a new pair |
-
-Each key file contains an independent random 32-byte key as 64 lowercase hex
-characters, optionally one newline. Keep owner-readable files outside source/data
-directories and separately protected from backups. Never reuse Flask, ballot or
-audit keys. Keys are not stored in connection URLs or database records.
-
-Each encrypted connection applies its key before schema access and checks native
-encryption; there is no plaintext fallback. Wrong keys, missing/empty files or
-unavailable support fail closed. Startup validates the schema/key, not every data
-page. SQL echo/custom connection overrides are rejected, temporary data stays in
-memory, and protected WAL/journal page content is encrypted. Filesystem metadata
-and authorised plaintext in process memory remain outside that protection.
-
-For **new local stores**, use an existing dedicated data directory and separate
-key files, set both database URLs to new paths, and enable creation only for
-initialisation. Return `STORAGE_ALLOW_CREATE=false` afterward. Never use creation
-to replace a missing companion store or bypass a wrong-key error.
-
-### TLS with encrypted Compose storage
-
-Use both the standalone secured file and its encrypted overlay:
-
-```bash
-docker compose -f compose.secure.yaml -f compose.encrypted.yaml up --build -d
-```
-
-Required host settings:
-
-```text
-SEC11_INSTANCE_DIR=/absolute/path/to/initialised-encrypted-pair
-SEC11_APPLICATION_KEY_FILE=/absolute/path/outside-data/application.key
-SEC11_REGISTRY_KEY_FILE=/absolute/path/outside-data/registry.key
-```
-
-The data directory must contain `application.sqlite` and `registry.sqlite`.
-Prepare it through verified offline conversion or explicit new-pair creation in
-the [SEC11 operations guide](docs/security/SEC11-operations.md). The overlay mounts
-the two keys read-only into the app, gives the gateway no storage keys/data,
-disables automatic creation, and does not seed/reset/convert at startup. It uses
-the same gateway ports as TLS-only Compose; select one configuration for them.
-
-SEC19 health/structural checks use keyed native read-only connections in encrypted
-mode. Both initial and replacement pooled connections retain the configured busy
-timeout. Missing/corrupt stores return redacted unavailable results without
-creating replacements. See the [SEC11 security report](docs/security/SEC11-security-report.md)
-for implementation, boundary tests and platform evidence.
-
-## Data maintenance and migrations
-
-Back up both stores consistently and retain the original verification keys before
-maintenance. Never hot-replace live SQLite files.
-
-### Commands
-
-Run local commands as `python -m flask --app evp COMMAND`. For development Docker,
-use `docker compose run --rm --no-deps web python -m flask --app evp COMMAND`.
-For TLS/encrypted Docker, use the matching Compose files and `app` service.
-
-| Command | Purpose |
-| --- | --- |
-| `init-db` | Check supported schema and create compatible missing tables; preserve records |
-| `seed-demo` | Add missing public demo records without resetting existing ones |
-| `create-admin USERNAME` | Interactive administrator creation with password-policy checks |
-| `mfa-reset USERNAME` | Confirm removal of one user's authenticator enrolment |
-| `check-db-integrity` | Read-only structure and foreign-key checks on both stores |
-| `verify-ballots [--election-id ID]` | Verify stored ballot evidence; no raw-count fallback |
-| `audit-verify` | Verify the audit chain/head; nonzero exit on failure |
-| `migrate-sec07 [--apply]` | Check or explicitly convert the supported signed-v2 ballot schema |
-| `encrypt-storage --destination NEWDIR [--apply --writers-stopped]` | Check or create separate verified encrypted copies |
-
-These checks answer different questions: healthy SQLite structure does not prove
-valid ballots, and valid ballots do not prove a valid audit chain.
-
-### Legacy ballot schemas
-
-`create_all()` is not a general schema migration. `init-db`, `seed-demo` and
-development Compose startup reject legacy identity-bearing/incompatible ballot
-layouts instead of silently anonymising or re-signing them. Direct Flask/TLS
-startup does not perform that compatibility upgrade/check; run `init-db` before
-serving updated code. SEC06 uses the shared SEC07 `Vote` schema and migration; earlier
-parallel SEC06 `ballot*` layouts require a separately reviewed conversion.
-
-With writers stopped, both stores backed up and original verification keys
-available:
-
-```bash
-python -m flask --app evp migrate-sec07
-# Only after a successful check:
-python -m flask --app evp migrate-sec07 --apply
-python -m flask --app evp init-db
-python -m flask --app evp verify-ballots
-python -m flask --app evp audit-verify
-```
-
-The supported migration verifies known signed SEC08 v2 full ballots, preserves
-rankings/participation and existing opaque receipts, creates minimal v3 evidence,
-and clears pending/consumed reviews atomically. It rejects unsigned/single-choice
-ballots, invalid evidence and unsupported dependencies; missing preferences cannot
-be inferred. Running on a current schema is a no-op, not ballot verification.
-See [SEC06 operations](docs/SEC06-operations.md) and the
-[SEC07 report](docs/security/SEC07-security-report.md) for limits and recovery.
-
-### Plaintext-to-encrypted conversion
-
-Keep the source configuration in plaintext mode, stop writers, retain consistent
-backups and configure the two independent storage key files. Use a new destination
-under an existing parent directory:
-
-```bash
-python -m flask --app evp encrypt-storage --destination /absolute/path/to/new-encrypted-pair
-# Only after successful verification, with writers still stopped:
-python -m flask --app evp encrypt-storage --destination /absolute/path/to/new-encrypted-pair --apply --writers-stopped
-```
-
-Successful output contains both encrypted files and `VERIFIED.json`. Sources are
-retained; the command does not change `.env`, switch URLs or restart services.
-An incomplete pair/absent marker is not usable. Manual cutover changes both URLs
-and storage mode together, keeps creation disabled, and verifies ballots/audit
-before reopening. Follow the full [conversion/cutover guide](docs/security/SEC11-operations.md);
-do not repair suspect evidence by re-signing it. Existing plaintext backups and
-obsolete copies are not encrypted or erased by conversion.
-
-### Reset disposable demonstration data
-
-A reset is destructive and clears **both** managed stores, including accounts,
-MFA, votes, registry and audit records. Use it only when that data is disposable.
-Stop the application first. For the development Docker stack:
-
-```bash
-docker compose down
-docker compose run --rm --no-deps web python -m flask --app evp init-db --reset
-docker compose up --build
-```
-
-Confirm the deletion prompt only when intended. For local Python, stop the server,
-run `init-db --reset`, then `seed-demo`. Ordinary `down -v` does not reset the
-host-mounted development stores.
 
 ## Architecture and directory structure
 
@@ -952,131 +533,86 @@ Readiness checks both configured stores and expected tables, not complete ballot
 integrity, capacity or election correctness. `check-db-integrity` performs an
 explicit structure/foreign-key scan; neither replaces SEC08/SEC12 verification.
 
+Developers should read [AGENTS.md](AGENTS.md). Keep `.env`, virtual environments,
+private keys and generated databases out of Git. Rebuild Docker after source
+changes and add regression tests alongside new functionality.
+
+## Useful commands
+
+Run local commands as `python -m flask --app evp COMMAND`. For development Docker,
+use `docker compose run --rm --no-deps web python -m flask --app evp COMMAND`.
+For TLS/encrypted Docker, use the matching Compose files and `app` service.
+
+| Command | Purpose |
+| --- | --- |
+| `init-db` | Check supported schema and create compatible missing tables; preserve records |
+| `seed-demo` | Add missing public demo records without resetting existing ones |
+| `create-admin USERNAME` | Interactive administrator creation with password-policy checks |
+| `mfa-reset USERNAME` | Confirm removal of one user's authenticator enrolment |
+| `check-db-integrity` | Read-only structure and foreign-key checks on both stores |
+| `verify-ballots [--election-id ID]` | Verify stored ballot evidence; no raw-count fallback |
+| `audit-verify` | Verify the audit chain/head; nonzero exit on failure |
+| `migrate-sec07 [--apply]` | Check or explicitly convert the supported signed-v2 ballot schema |
+| `encrypt-storage --destination NEWDIR [--apply --writers-stopped]` | Check or create separate verified encrypted copies |
+
+These checks answer different questions: healthy SQLite structure does not prove
+valid ballots, and valid ballots do not prove a valid audit chain.
+
+For an incompatible legacy schema, back up both stores and follow the
+[storage upgrade procedure](docs/SEC06-operations.md). For actual backup/restore
+operations, follow [SEC20 operations](docs/sec20/README.md). Never replace live
+SQLite files while application or backup writers are running.
+
 ## Tests and continuous integration
 
-For the ordinary suite with Docker:
+Run the Python suite using Docker:
 
 ```bash
 docker compose run --rm --no-deps web python -m pytest -q tests/
 ```
 
-Pytest uses isolated temporary databases. Review passed/failed/skipped totals;
-opt-in deployment tests need their separate commands below. No permanent test
-count is promised as features evolve.
-
-Run from an activated environment with `requirements-dev.txt` installed. Native
-TLS tests also need OpenSSL on PATH and permission to bind loopback sockets; use
-the Linux Docker environment when the host cannot run those tests. Some Compose
-configuration checks skip when the Docker CLI is unavailable.
+Or from an activated local Python environment:
 
 ```bash
 python -m pytest -q tests/
 ```
 
-Tests isolate **both** database binds and explicitly provision authority for
-successful voter scenarios. Helpers submit real CSRF tokens and perform reviewed
-ballot acceptance; they do not bypass the production gates. Test credentials/keys
-are synthetic. Shared login helpers complete MFA for voters and administrators.
+Tests use isolated temporary databases. Review the passed, failed and skipped
+counts; live deployment tests are opt-in and ordinary skips do not verify them.
 
-Frontend regressions need Node.js but no npm install or build step:
+Optional frontend regressions require Node.js, with no npm install:
 
 ```bash
 node --test tests/frontend/*.test.cjs
 ```
 
-Real TLS/encrypted deployment checks require Docker, Compose and OpenSSL, and are
-opt-in locally:
+[GitHub Actions](.github/workflows/tests.yml) runs on pushes, pull requests,
+merge-group checks and manual dispatch using Ubuntu 24.04 and Python 3.14:
 
-```bash
-SEC10_DOCKER_TESTS=1 python -m pytest -q tests/test_gateway_tls.py tests/test_transport_live_workflows.py
-SEC11_DOCKER_TESTS=1 python -m pytest -q tests/test_storage_live_workflows.py
-```
-
-These fixtures use temporary databases, synthetic keys/certificates, unique
-projects and ephemeral loopback ports, then remove their own deployments. They
-do not use an existing `.env` or development database. An ordinary suite's skipped
-live cases do not demonstrate successful TLS deployment.
-
-The SEC19 real-proxy ballot test and load profiles use their documented disposable
-Compose configurations, with no development database mount. Follow
-[the proxy test guide](docker/nginx/README.md) and [load tool guide](tools/README.md);
-never opt those tests into a shared development instance. Load figures are scoped
-to their recorded workloads, not national-scale voting or DDoS capacity.
-
-[EVP Tests](.github/workflows/tests.yml) runs on push, pull request, merge group and
-manual dispatch, using Ubuntu 24.04 and Python 3.14. All three jobs pin
-`ubuntu-24.04` to avoid an automatic OS release change through `ubuntu-latest`;
-moving to another Ubuntu release requires an explicit workflow update and CI
-verification.
-
-| Stable job name | What it runs |
+| Job | Coverage |
 | --- | --- |
-| `Pytest` | Entire `tests/` directory, including native SQLCipher regressions |
-| `SEC10 TLS integration` | Real gateway TLS and protected workflows with Docker |
-| `SEC11 encrypted storage integration` | Real encrypted storage through both TLS hops |
+| `Pytest` | Python suite, including native SQLCipher regressions |
+| `SEC10 TLS integration` | Real gateway TLS and protected workflows |
+| `SEC11 encrypted storage integration` | Encrypted storage through both TLS hops |
 
-Add `tests/test_*.py` / `test_*` tests with feature changes; discovery is automatic.
-Branch protection and required checks are maintainer-controlled GitHub settings;
-a workflow's existence does not configure them. Historical test totals/platform
-evidence belong in the feature reports, not as a permanent repository-wide count.
-The existing SQLAlchemy reserved-`metadata` warning is recorded in those reports.
+Add new tests as `tests/test_*.py` with `test_*` functions; discovery is automatic.
+Required merge checks are configured separately by the repository maintainer.
 
-## SEC19 load-test evidence
+### Optional load and recovery checks
 
-These commands use a separate disposable project and database volume. They do
-not load-test Azure or your normal development database. Run from the repository
-root with the local `.env` configured:
+Use the separate disposable load project described in [tools/README.md](tools/README.md).
+It leaves normal development data untouched and produces aggregate JSON reports.
+Do not point the load tool at shared or live election data.
 
-```bash
-docker compose -p evp-sec19-load -f compose.yaml -f docker/compose.sec19-load.yaml up --build --wait
-docker compose -p evp-sec19-load -f compose.yaml -f docker/compose.sec19-load.yaml exec -T web python -m tools.load_test --profile normal --output /tmp/normal.json
-docker compose -p evp-sec19-load -f compose.yaml -f docker/compose.sec19-load.yaml exec -T web python -m tools.load_test --profile overload --output /tmp/overload.json
-docker compose -p evp-sec19-load -f compose.yaml -f docker/compose.sec19-load.yaml cp web:/tmp/normal.json ./sec19-normal.json
-docker compose -p evp-sec19-load -f compose.yaml -f docker/compose.sec19-load.yaml cp web:/tmp/overload.json ./sec19-overload.json
-docker compose -p evp-sec19-load -f compose.yaml -f docker/compose.sec19-load.yaml down -v
-```
-
-Copy reports before cleanup; always run the final cleanup command, even on failure.
-Keep the exact project name and both Compose files. Start with a fresh disposable
-volume for comparable measurements.
-
-Normal runs 20 clients/500 protected-page requests with think time and requires
-all timed requests to succeed. Overload runs 50 clients/1,000 requests without
-think time and requires successful traffic plus observable 429 rate limiting;
-controlled 503 responses are permitted, unexpected failures are not. Both profiles
-verify health, database structure, audit/ballot integrity and voting after load.
-JSON includes throughput, latency and success/rejection counts. Pre/post-load
-voting checks are outside the timed workload: this does not measure concurrent
-ballot-submission throughput or production capacity. See [load instructions](tools/README.md).
-
-## SEC20 recovery-drill evidence
-
-Generate a report showing isolated database-loss, corruption and backup-tamper
-checks:
+For a temporary recovery drill with JSON output:
 
 ```bash
-docker compose build web
-docker compose run --rm --no-deps web python -m tools.recovery_drill --scenario all --output /app/instance/recovery-artifacts/sec20-report.json
+docker compose run --rm --no-deps web python -m tools.recovery_drill --scenario all
 ```
 
-The command prints JSON and saves
-`instance/docker/recovery-artifacts/sec20-report.json` on the host. Choose a new
-filename for another run: existing reports are never overwritten. All drill
-stores and keys are temporary; the normal development databases are untouched.
-
-For loss/corruption, check every `checks` value is `true`, including
-`all_committed_rows_preserved`, and `failed_readiness_observed` is `true`.
-`recovered_counts` records restored data counts and `rto_seconds` measures the
-restore-to-integrity/readiness interval. The drill verifies restored audit and
-ballot evidence, real admin/voter MFA workflows, repeat-vote prevention and another
-eligible vote. Tamper checks demonstrate rejection without replacing a healthy
-target. Reports omit credentials and ballot choices.
-
-This is isolated application recovery evidence, not proof of restoring a live
-Azure SQLCipher deployment. See [SEC20 operations](docs/sec20/README.md) and
-[manual demonstration](docs/sec20/DEMONSTRATION.md) for backup/cutover boundaries.
-Default Compose runs one backup worker; recovery sets live in the separate
-`backup_data` volume. Do not replace live files while writers are running.
+This uses its own temporary stores and keys; it does not restore or damage your
+normal database. Detailed deployment-test and recovery commands remain in the
+corresponding operations documents under `docs/`.
 
 ## Troubleshooting
 
@@ -1097,222 +633,13 @@ Default Compose runs one backup worker; recovery sets live in the separate
 
 ## Limitations
 
-- Synthetic registry and public demo credentials only; no real identity proofing
-  or external electoral-roll integration.
-- Identity-separated storage removes direct ballot identity metadata. The server
-  observes submissions, and timing, backups and transaction observations can still
-  correlate activity; this is not complete ballot secrecy or end-to-end voting.
-- SEC08 authenticates reviewed/stored ballots, not voter intent. Coordinated
-  deletion/whole-database rollback, compromised keys/processes and saved-draw
-  tampering remain outside the per-ballot guarantee.
-- Default development transport/storage is plaintext. SQLCipher protects files
-  without their keys, not authorised process memory, plaintext exports or old
-  backups. Key rotation, online backup and automated SEC20 recovery are not
-  implemented by this increment.
-- Two SQLite files do not provide distributed atomic registry updates. SQLite
-  remains a single-writer database; local load results are not production capacity.
-- CSRF protection exists on specific forms; application-wide coverage, broader
-  SEC09 authorisation, universal account lockout and additional session lifecycle
-  controls are not implied by the implemented features.
-- Result HMAC authentication and receipt lookup have the explicit limits above;
-  neither provides public independent end-to-end verification.
-- Only selected sensitive changes require two administrators. There is no general
-  schema migration framework, scheduled election lifecycle or complete production
-  operations/security certification. Normal Flask/Jinja escaping remains enabled.
-
-## SEC07 offline ballot storage upgrade
-
-The command supports the known SEC08 v2 schema with complete signed preferential
-ballots. It rejects unsigned/single-choice records, v1 evidence, changed candidate
-metadata, missing/invalid tags, unknown keys, inconsistent participation and
-unsupported custom ballot dependencies. It never invents rankings or certifies
-unverified legacy data. New/current schemas are a no-op, not an implicit data check.
-
-1. Stop all application processes and other writers. Back up **both** managed
-   SQLite stores consistently. Keep existing SEC08 verification keys and audit
-   key configuration available; do not print or commit them. Disable SQL echo
-   and SQL statement logging. The command holds an application DB write lock,
-   but operators must keep the application offline through verification/restart.
-2. Check compatibility and verify source evidence without changing rows:
-
-   ```bash
-   python -m flask --app evp migrate-sec07
-   ```
-
-3. Explicitly apply the upgrade after a successful check:
-
-   ```bash
-   python -m flask --app evp migrate-sec07 --apply
-   ```
-
-4. Validate the new store before restarting the application:
-
-   ```bash
-   python -m flask --app evp init-db
-   python -m flask --app evp verify-ballots
-   python -m flask --app evp audit-verify
-   ```
-
-Apply re-verifies every source ballot under the lock, reconstructs participation
-only from verified voter/election pairs, rebuilds four minimal WITHOUT ROWID
-tables, generates independent ballot IDs and signs v3 evidence with the active
-key. Retired verification keys may validate the old evidence. The command verifies
-the new stored rows and compares complete per-election ranking multisets before
-committing. Preferences, election release/status, saved tie draws, existing audit
-entries and registry data are preserved. A generic migration audit event is
-committed atomically, without identity, ballot IDs, payloads or an ID mapping.
-
-All pending and historical consumed review rows are cleared on successful apply;
-unsubmitted voters must prepare a fresh review. Already accepted participation
-still blocks repeat voting. Verification-only checks retain review state. Any
-verification, write, audit or commit failure rolls back schema and data together.
-Running apply again on a current schema makes no changes; use `verify-ballots`
-to check current data. A failed migration must be investigated rather than
-bypassed or repaired by re-signing unverified data.
-
-For the development Docker service, rebuild the image while the app is stopped
-and run the check using `docker compose run --rm web python -m flask --app evp
-migrate-sec07`; add `--apply` only when ready. Run the validation subcommands in
-the same container configuration before normal startup. No migration runs
-automatically in Docker or ordinary initialization.
-
-Backups, old copies, transaction journals and distinctive rankings can retain
-identity correlations. Logical conversion is not physical erasure or complete
-ballot secrecy. Migration and reset are explicit operator actions; neither runs
-automatically during an ordinary application startup.
-
-## Security-event inspection
-
-| Event | Meaning |
-| --- | --- |
-| `integrity.stored_ballot_failed` | Stored vote, preferences, evidence or candidate snapshot fails verification on a post-vote/confirmation page or operator scan |
-| `integrity.tally_blocked` | Admin/public tally or fresh result publication fails stored verification |
-| `integrity.submission_rejected` | Invalid reviewed envelope, election integrity failure or oversized submission |
-| `integrity.submission_conflict` | Conflicting/repeated confirmation; this may be an ordinary retry, not malicious activity |
-| `integrity.verification_unavailable` | Verification configuration/storage prevents a check; not proof of tampering |
-| `security.csrf_rejected` | A protected form token is absent or invalid |
-| `application.error` | Unhandled application error returning 500 |
-| `transport.request_rejected` | Direct WSGI admission rejects host, plaintext write, unknown scheme or downgraded secured configuration; server event only |
-| `audit.chain_verification_failed` | Admin page or `audit-verify` detects an invalid audit chain; independent server event, with existing audit-page verification record preserved |
-| `audit.persistence_failed` | An incident could not be written to the audit store; independent server event only |
-
-Each new incident has a UTC **detection** timestamp, fixed event/reason code and,
-for SEC08 events, an election ID. Ballot-related incidents deliberately omit voter
-identity, source IP, vote IDs, preferences, payloads, tags and keys. Operational
-error text, SQL statements, request URLs/query strings and form contents are not
-copied into these records. An integrity failure can result from corruption,
-legacy/missing evidence or wrong configuration as well as an attacker; it does not
-identify the person who made a direct SQL edit or the exact original edit time.
-
-Failure handlers roll back failed/pending changes before appending their audit
-entry, so recording an incident cannot commit a rejected ballot. Invalid data
-remains blocked; an incident-write failure on an integrity rejection yields an
-unavailable response rather than a success. When storage has already failed, no
-additional database query is attempted to record the incident. Healthy read-only
-post-vote pages do not create incident entries.
-
-The dedicated Python logger `evp.security.events` also emits sanitized JSON with
-`detected_at`, `action`, `reason`, `status` and optional `election_id` to the normal
-server logging pipeline. This provides evidence when the database audit write
-fails. These independent log records are **not HMAC-protected** and need operator
-retention/access control; no external log collector or alerting service is set up.
-Existing framework/server diagnostic logging is separate from this event stream.
-Pre-Flask transport rejections only emit server events, preserving the rule that
-plaintext admission must not open Flask sessions or access the database. Requests
-rejected by Caddy or TLS handshakes never reach Flask and are not recorded by this
-application trail; their separate gateway/transport observability remains outside
-this change.
-
-Inspect the secured app's server output with:
-
-```bash
-docker compose -f compose.secure.yaml logs --since 1h app
-```
-
-For ordinary development Compose use `docker compose logs --since 1h web`.
-
-Run an operator scan without accepting, repairing or re-signing any ballot:
-
-```bash
-python -m flask --app evp verify-ballots
-python -m flask --app evp verify-ballots --election-id 1
-```
-
-Use the same loaded environment and original integrity keys as the application.
-For a running secured Docker deployment:
-
-```bash
-docker compose -f compose.secure.yaml exec -T app \
-  python -m flask --app evp verify-ballots
-```
-
-The command scans the specified election or all current elections, records detected
-failures and exits nonzero if any check fails or is unavailable. Successful scans
-report only election IDs/status; no ballot content is printed or rewritten.
-It is an operator-triggered scan, not a background database watcher. Verification
-also runs at the existing protected reads/submission/tally boundaries. It cannot
-detect every arbitrary database edit: information never authenticated by SEC08,
-or deletion of both a ballot and all its evidence without an independent inventory,
-requires additional trusted monitoring/backups. Scheduling scans, alerts and
-broader recovery belong to separately reviewed SEC14/20 work.
-
-To reproduce a tamper detection, use a disposable synthetic election with an
-accepted signed ballot. Alter one evidence tag or candidate snapshot inside its
-application container, then open its post-vote page or run `verify-ballots`. Expect
-409 on the page (503 if incident persistence is unavailable), a failed scan and a
-new timestamped incident visible to an MFA-authenticated administrator. Do not
-edit live ballots for a demonstration, re-sign changed data, or reset databases
-to conceal an incident; investigate against independently known-good evidence.
-
-## SEC-18: Voter Receipts
-
-New accepted ballots receive an independent opaque 32-character hexadecimal
-receipt inside the atomic SEC08 acceptance transaction. Receipt delivery is a
-one-time redirect fragment: the confirmation script displays it and removes the
-fragment from browser history. The fragment is not sent in subsequent HTTP
-requests. No receipt is stored in the login cookie, participation record,
-localStorage or sessionStorage. JavaScript is required for this display.
-
-Save the receipt on initial confirmation. A later confirmation GET is generic:
-the server cannot recover a receipt from voter identity without recreating the
-link SEC07 removes. Use **Verify a Ballot Receipt** or public `/voter/verify` to
-check the saved code. Verification displays no identity, rankings, election
-labels or timestamps, and blocks a matching election with failed stored-ballot
-verification. Voter responses remain no-store/no-referrer. A receipt-holder may
-choose to disclose their code; this does not establish complete ballot secrecy.
-
-With writers stopped and both stores backed up, normal `init-db` adds a nullable
-receipt field and unique index to the compatible anonymous SEC07 schema. Older
-identity-bearing schemas still require explicit `migrate-sec07`; ordinary startup
-must not bypass verification to add receipts. Supported v2 migrations preserve
-existing opaque receipts, while records without one retain NULL. Initialization
-never fabricates or recovers historical receipts. No reset is required.
-
-The optional receipt is required SEC18 lookup data rather than a voter identifier.
-It is not part of SEC08's v3 semantic ballot MAC. Successful lookup confirms a
-matching record and verified stored election ballots, not independent receipt
-mapping authenticity, voter intent, published tally inclusion or encryption.
-
-## Detailed guides
-
-| Guide | Content |
-| --- | --- |
-| [SEC01 eligibility](#sec-01--voter-authentication-and-eligibility-validation) | Synthetic card, citizen and election approval rules |
-| [SEC02 design](SEC02_DESIGN.md) | Duplicate prevention and transaction/concurrency design |
-| [SEC04 policy](SEC04_POLICY.md) | Role permissions and full route inventory |
-| [SEC05 guide](docs/SEC05.md) | Session lifecycle, timeout policy and verification |
-| [SEC06 design](SEC06_DESIGN.md) and [operations](docs/SEC06-operations.md) | Identity-separated storage and upgrades |
-| [SEC07 report](docs/security/SEC07-security-report.md) | Metadata minimisation and migration evidence |
-| [SEC09 design](SEC09_DESIGN.md) and [operations](docs/SEC09.md) | Voting authorisation and acceptance criteria |
-| [SEC10 operations](docs/security/SEC10-operations.md) | Certificates, verified TLS and transport checks |
-| [SEC11 operations](docs/security/SEC11-operations.md) and [report](docs/security/SEC11-security-report.md) | SQLCipher creation, conversion and offline recovery |
-| [Nginx guide](docker/nginx/README.md) | Development proxy, limits and isolated integration test |
-| [SEC19 integration](docs/sec19/INTEGRATION.md) and [measurements](docs/sec19/README.md) | Availability design and historical workload evidence |
-| [Load tools](tools/README.md) | Current isolated load commands and pass criteria |
-| [SEC20 recovery](docs/sec20/README.md) | Backups, verified restore, RPO/RTO and traceability |
-
-Developers should read [AGENTS.md](AGENTS.md), preserve both-store test isolation,
-submit actual rendered CSRF/authorisation tokens in functional tests, and add
-`tests/test_*.py` cases with new features. Rebuild Docker after source changes.
-Keep `.env`, `SSSA3/`, local databases, private keys and evidence containing secrets
-out of Git. Git operations and repository settings remain maintainer-controlled.
+- Coursework prototype using synthetic citizens and public demo credentials;
+  not suitable for conducting a real election.
+- Default local Docker uses HTTP and plaintext SQLite. TLS and SQLCipher require
+  their explicitly configured deployment modes.
+- Identity-separated ballots and HMAC verification do not provide complete ballot
+  secrecy or independent end-to-end verification.
+- SQLite is a single-writer database. Local load-test results do not establish
+  production capacity or availability guarantees.
+- No general-purpose schema migration framework; preserve both databases and
+  original verification keys before upgrades or recovery.
