@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 
 from evp import create_app
 from evp.extensions import db
-from evp.models import AuditChainHead, BallotIntegrity, Candidate, Election, User
+from evp.models import AuditChainHead, BallotIntegrity, Candidate, Election, User, VotingAuthorisation
 from evp.services import audit, storage_migration
 from evp.services.voting import election_result
 from tests.ballot_helpers import cast_vote
@@ -109,6 +109,10 @@ def test_apply_preserves_all_rows_evidence_and_tallies(conversion, monkeypatch):
         with restored.app_context():
             assert audit.verify_chain().ok
             assert election_result(db.session.get(Election, 1)) == expected_tally
+            # SEC-09 permission state survives encrypted conversion alongside
+            # the accepted ballot; conversion must not reopen voting access.
+            permissions = db.session.scalars(db.select(VotingAuthorisation)).all()
+            assert len(permissions) == 1 and permissions[0].state == "consumed"
             db.session.rollback()
         for name in ("application.sqlite", "registry.sqlite"):
             path = destination / name
@@ -333,3 +337,17 @@ def test_schema_cannot_attach_an_extra_plaintext_file(conversion):
     assert result.exit_code != 0
     assert not unwanted.exists()
     assert not destination.exists()
+
+
+def test_export_still_rejects_unlisted_constraint_functions(tmp_path):
+    source = tmp_path / "source.sqlite"
+    with sqlite3.connect(source) as connection:
+        connection.execute("CREATE TABLE protected (value INTEGER CHECK (abs(value) > 0))")
+        connection.execute("INSERT INTO protected VALUES (1)")
+    before = source.read_bytes()
+    driver = storage_migration._driver()
+    # Allowing SEC-09's typeof/length/glob must not disable the export function
+    # allowlist. Even a harmless but unlisted CHECK function remains denied.
+    with pytest.raises(driver.DatabaseError):
+        storage_migration._export(driver, source, tmp_path / "encrypted.sqlite", bytes.fromhex("33" * 32))
+    assert source.read_bytes() == before

@@ -141,6 +141,41 @@ class VoterParticipation(db.Model):
     election_id = db.Column(db.Integer, db.ForeignKey("election.id"), primary_key=True)
 
 
+class VotingAuthorisation(db.Model):
+    """SEC-09 identity-side state; never reference a ballot or its content.
+
+    One row per voter/election permits at most one current authorisation, across
+    sessions. Replacement overwrites the digest; old tokens must not be restored.
+    The lifecycle service owns state transitions and supplies UTC epoch seconds;
+    expiry is checked against server time, not represented by a mutable flag.
+    No raw bearer value, ranking digest, receipt or ballot identifier belongs here.
+    """
+    __tablename__ = "voting_authorisation"
+    __table_args__ = (
+        db.UniqueConstraint("token_digest", name="uq_voting_authorisation_token_digest"),
+        db.CheckConstraint("state IN ('active', 'consumed', 'revoked')",
+                           name="ck_voting_authorisation_state"),
+        db.CheckConstraint("typeof(issued_at) = 'integer' AND issued_at >= 0",
+                           name="ck_voting_authorisation_issued_at"),
+        db.CheckConstraint("typeof(expires_at) = 'integer' AND expires_at > issued_at",
+                           name="ck_voting_authorisation_expires_at"),
+        db.CheckConstraint("length(token_digest) = 64 AND token_digest NOT GLOB '*[^0-9a-f]*'",
+                           name="ck_voting_authorisation_token_digest"),
+        db.CheckConstraint("length(session_digest) = 64 AND session_digest NOT GLOB '*[^0-9a-f]*'",
+                           name="ck_voting_authorisation_session_digest"),
+        {'sqlite_with_rowid': False},
+    )
+
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    election_id = db.Column(db.Integer, db.ForeignKey("election.id"), primary_key=True)
+    token_digest = db.Column(db.String(64), nullable=False)
+    # Reference the existing SEC-05 digest, never its raw cookie bearer token.
+    session_digest = db.Column(db.String(64), db.ForeignKey("authenticated_session.token_digest"), nullable=False)
+    issued_at = db.Column(db.BigInteger, nullable=False)
+    expires_at = db.Column(db.BigInteger, nullable=False)
+    state = db.Column(db.String(8), nullable=False, default="active")
+
+
 class Vote(db.Model):
     # SEC07 — An independently random identifier has no voter/review relationship.
     # VoterParticipation is the separate permanent duplicate-vote guard.

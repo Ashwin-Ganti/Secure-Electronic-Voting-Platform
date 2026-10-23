@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 """Offline SEC07 migration with independently signed disposable v2 fixtures."""
 import hashlib
 import hmac
@@ -299,7 +300,7 @@ def test_new_schema_after_migration_still_rejects_duplicate_voting(legacy, clien
     login()
     assert b'You have voted.' in client.get('/voter/').data
     assert client.get('/voter/elections/1/confirmation').status_code == 200
-    assert client.post('/voter/elections/1', data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}).status_code == 409
+    assert ballot_post(client, '/voter/elections/1', data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}).status_code == 409
     with legacy['app'].app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 2
 

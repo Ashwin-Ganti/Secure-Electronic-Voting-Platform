@@ -2,7 +2,7 @@ from pathlib import Path
 
 from flask import Flask, flash, g, redirect, render_template, request, session, url_for
 
-from .config import Config
+from .config import Config, voting_authorisation_ttl
 from .extensions import db
 
 
@@ -13,6 +13,7 @@ def create_app(test_config=None):
         app.config.update(test_config)
     if not app.config.get("SECRET_KEY"):
         raise RuntimeError("Set SECRET_KEY in your environment or .env; see README.md.")
+    voting_authorisation_ttl(app.config)
     # SEC11 — Reject invalid storage configuration before creating engines/files.
     from .security.storage import StorageConfigurationError, configure_storage, verify_storage_engines
     storage_policy = configure_storage(app)

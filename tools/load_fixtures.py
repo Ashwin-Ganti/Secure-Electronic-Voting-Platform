@@ -32,7 +32,11 @@ from .load_test import Browser
 
 
 def protected_snapshot(app):
-    """Compare all stored rows except the activity column expected to refresh.
+    """Compare stored state except expected activity and unused authorisations.
+
+    SEC-09 ballot GETs legitimately replace unused authorisations. Compare their
+    consumed rows so resetting a completed authorisation is still detected.
+    Ballots, participation, evidence, reviews and all other state remain covered.
 
     Return only digests, never log them or their underlying personal/secret data.
     The caller runs this with benchmark workers stopped, not as a live backup.
@@ -44,7 +48,10 @@ def protected_snapshot(app):
                 for table in metadata.tables.values():
                     columns = [column for column in table.columns
                                if not (table.name == "authenticated_session" and column.name == "last_activity_at")]
-                    rows = connection.execute(db.select(*columns).order_by(*table.primary_key.columns)).all()
+                    statement = db.select(*columns).order_by(*table.primary_key.columns)
+                    if table.name == 'voting_authorisation':
+                        statement = statement.where(table.c.state == 'consumed')
+                    rows = connection.execute(statement).all()
                     encoded = json.dumps([tuple(row) for row in rows], default=str).encode()
                     state[(bind, table.name)] = hashlib.sha256(encoded).hexdigest()
     return state
@@ -57,7 +64,7 @@ class ReviewFields(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
-        if tag == "input" and values.get("name") in {"payload", "tag"}:
+        if tag == "input" and values.get("name") in {"payload", "tag", "csrf_token", "authorisation_token"}:
             self.fields[values["name"]] = values["value"]
 
 
@@ -116,13 +123,20 @@ class LoadFixture:
     def _cast(self, browser):
         with self.app.app_context():
             candidates = list(db.session.scalars(db.select(Candidate.id).where(Candidate.election_id == 1).order_by(Candidate.id)))
+        page = browser.request("/voter/elections/1")
+        if page.status != 200:
+            return False
+        issued = ReviewFields()
+        issued.feed(page.body.decode())
+        if set(issued.fields) != {"csrf_token", "authorisation_token"}:
+            return False
         response = browser.request("/voter/elections/1", {f"rank_{candidate}": str(rank)
-                                                       for rank, candidate in enumerate(candidates, 1)})
+                                                       for rank, candidate in enumerate(candidates, 1)} | issued.fields)
         if response.status != 200:
             return False
         parser = ReviewFields()
         parser.feed(response.body.decode())
-        if set(parser.fields) != {"payload", "tag"}:
+        if set(parser.fields) != {"payload", "tag", "csrf_token", "authorisation_token"}:
             return False
         response = browser.request("/voter/elections/1/confirm", parser.fields)
         if response.status != 302:

@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 """SEC-06 checkpoint 3: identity-separated HTTP flow and verified results."""
 import re
 
@@ -27,9 +28,9 @@ def user(name='demo-voter1'):
 @pytest.fixture
 def accepted(client, login):
     assert login().status_code == 200
-    review = review_fields(client.post(URL, data=RANKS))
-    assert set(review) == {'payload', 'tag'}
-    response = client.post(URL + '/confirm', data=review, follow_redirects=True)
+    review = review_fields(ballot_post(client, URL, data=RANKS))
+    assert set(review) == {'payload', 'tag', 'csrf_token', 'authorisation_token'}
+    response = ballot_post(client, URL + '/confirm', data=review, follow_redirects=True)
     assert response.status_code == 200 and response.request.path == URL + '/confirmation'
     return review
 
@@ -73,7 +74,7 @@ def test_http_confirmation_and_dashboard_use_separate_participation_without_ball
 
 @pytest.mark.parametrize('path', [URL, URL + '/confirm'])
 def test_http_repeat_posts_cannot_create_another_identity_separated_ballot(app, client, accepted, path):
-    response = client.post(path, data=accepted if path.endswith('/confirm') else RANKS)
+    response = ballot_post(client, path, data=accepted if path.endswith('/confirm') else RANKS)
     assert response.status_code == 409 and b'already voted' in response.data
     with app.app_context():
         for model in (Vote, BallotIntegrity, VoterParticipation):
@@ -94,7 +95,7 @@ def test_other_voter_cannot_claim_confirmation_by_submitting_an_identifier(app, 
 def test_admin_cannot_access_voter_submission_or_confirmation(app, client, login):
     login(*ADMIN)
     assert client.get(URL).status_code == 403
-    assert client.post(URL + '/confirm', data={'payload': 'forged', 'tag': 'forged'}).status_code == 403
+    assert ballot_post(client, URL + '/confirm', data={'payload': 'forged', 'tag': 'forged'}).status_code == 403
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(VoterParticipation)) == 0
 

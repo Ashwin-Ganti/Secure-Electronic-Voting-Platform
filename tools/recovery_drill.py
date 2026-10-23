@@ -101,16 +101,25 @@ class _ReviewFields(HTMLParser):
 
     def handle_starttag(self, tag, attributes):
         fields = dict(attributes)
-        if tag == "input" and fields.get("name") in {"payload", "tag"}:
+        if tag == "input" and fields.get("name") in {
+                "payload", "tag", "csrf_token", "authorisation_token"}:
             self.values[fields["name"]] = fields["value"]
 
 
 def _cast(client, ranks):
-    response = client.post("/voter/elections/1", data=ranks)
+    # Follow the real ballot flow: GET issues the scoped authorisation and
+    # renders a separate CSRF token. Never invent credentials or bypass checks.
+    response = client.get("/voter/elections/1")
+    _require(response.status_code == 200, "Ballot display failed")
+    parser = _ReviewFields()
+    parser.feed(response.get_data(as_text=True))
+    _require(set(parser.values) == {"csrf_token", "authorisation_token"}, "Ballot credentials missing")
+    response = client.post("/voter/elections/1", data={**ranks, **parser.values})
     _require(response.status_code == 200, "Ballot review failed")
     parser = _ReviewFields()
     parser.feed(response.get_data(as_text=True))
-    _require(set(parser.values) == {"payload", "tag"}, "Signed ballot review missing")
+    _require(set(parser.values) == {"payload", "tag", "csrf_token", "authorisation_token"},
+             "Signed ballot review missing")
     response = client.post("/voter/elections/1/confirm", data=parser.values, follow_redirects=True)
     _require(response.status_code == 200 and b"Vote recorded" in response.data, "Vote acceptance/confirmation failed")
 

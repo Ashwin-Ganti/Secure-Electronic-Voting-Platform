@@ -98,10 +98,13 @@ def test_full_protected_workflow_over_verified_tls(workflow):
             assert denied.request('/login', data={'username': 'demo-voter3',
                                    'password': values['new_password']})[1]['Location'] == '/mfa'
             assert denied.request(url)[1]['Location'] == '/login'
-    status, _, body = voter.request(url, data=ranking)
+    status, _, page = voter.request(url)
+    assert status == 200
+    issued = review_fields(SimpleNamespace(data=page))
+    status, _, body = voter.request(url, data=ranking | issued)
     assert status == 200
     fields = review_fields(SimpleNamespace(data=body))
-    assert set(fields) == {'payload', 'tag'}
+    assert set(fields) == {'payload', 'tag', 'csrf_token', 'authorisation_token'}
     assert voter.request(url + '/confirm', data={**fields, 'tag': '00' * 32})[0] == 400
     assert rows(workflow, 'SELECT count(*) FROM vote') == [(0,)]
     from urllib.parse import urlsplit

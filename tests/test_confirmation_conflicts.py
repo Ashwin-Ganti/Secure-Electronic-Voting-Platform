@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 """Confirmation conflict handling stays compatible with typed foundation errors."""
 import json
 
@@ -16,7 +17,7 @@ URL = '/voter/elections/1'
 @pytest.fixture
 def reviewed(client, login):
     login()
-    return review_fields(client.post(URL, data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}))
+    return review_fields(ballot_post(client, URL, data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}))
 
 
 @pytest.mark.parametrize('constraint', [False, True])
@@ -26,7 +27,7 @@ def test_confirmation_conflicts_and_storage_failures_stay_distinct(app, client, 
             raise IntegrityError('PRIVATE-SQL-CANARY', {}, Exception('PRIVATE-DRIVER-CANARY'))
         raise BallotConflict('This ballot cannot be accepted again.')
     monkeypatch.setattr('evp.voter.routes.cast_vote', conflict)
-    response = client.post(URL + '/confirm', data=reviewed)
+    response = ballot_post(client, URL + '/confirm', data=reviewed)
     assert response.status_code == (503 if constraint else 409)
     assert b'PRIVATE-' not in response.data
     with app.app_context():
@@ -51,7 +52,7 @@ def test_confirmation_audit_outage_is_not_reclassified_or_retried(app, client, r
         raise audit.AuditLogError('PRIVATE-AUDIT-CANARY')
     monkeypatch.setattr('evp.voter.routes.cast_vote', conflict)
     monkeypatch.setattr(audit, 'record', broken)
-    response = client.post(URL + '/confirm', data=reviewed)
+    response = ballot_post(client, URL + '/confirm', data=reviewed)
     assert response.status_code == 503 and b'PRIVATE-' not in response.data
     actions = [json.loads(record.message)['action'] for record in caplog.records
                if record.name == 'evp.security.events']
@@ -62,7 +63,7 @@ def test_typed_integrity_conflict_keeps_its_specific_handler(client, reviewed, m
     def conflict(*args, **kwargs):
         raise ElectionIntegrityConflict()
     monkeypatch.setattr('evp.voter.routes.cast_vote', conflict)
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 409
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 409
     actions = [json.loads(record.message)['action'] for record in caplog.records
                if record.name == 'evp.security.events']
     assert actions == ['integrity.submission_rejected']

@@ -7,7 +7,7 @@ from werkzeug.exceptions import RequestEntityTooLarge
 from ..auth.routes import role_required
 from ..extensions import db
 from ..models import Election, VoterRegistryLink
-from ..services import audit, ballot_integrity
+from ..services import audit, ballot_integrity, voting_authorisation
 from ..services.ballot_submission import (
     AlreadyVoted, BallotBusy, BallotConflict, ElectionIntegrityConflict, prepare_ballot,
 )
@@ -15,7 +15,7 @@ from ..services.ballot_verification import StoredBallotIntegrityError, load_veri
 from ..services.voting import LEGACY_MESSAGE, cast_vote, has_legacy_votes, receipt_election_id
 from ..services.participation import has_participated, participated_election_ids
 from ..services.eligibility import EligibilityDenied, EligibilityStatus, check_eligibility
-from ..services.forms import protected_form
+from ..services.forms import protected_form, valid_ballot_csrf
 from ..services.registry import RegistryValidationError, link_voter_card
 from ..services.voting import are_results_public, get_election_tally
 
@@ -94,13 +94,26 @@ def election_detail(election_id):
         return _recorded_ballot_page(election)
     legacy = has_legacy_votes(election.id)
     ranks = {}
-    if request.method == "POST":
-        ranks = {candidate.id: request.form.get(f"rank_{candidate.id}", "")
-                 for candidate in election.candidates}
-        try:
+    authorisation = None
+    try:
+        if request.method != "POST":
+            if request.method == 'GET' and election.status == 'open' and not legacy and election.candidates:
+                authorisation = voting_authorisation.issue_authorisation(
+                    g.user.id, election.id, session.get('auth_session_token'))
+        else:
+            ranks = {candidate.id: request.form.get(f"rank_{candidate.id}", "")
+                     for candidate in election.candidates}
+            _require_ballot_csrf(election_id)
+            current = voting_authorisation.validate_authorisation(
+                g.user.id, election.id, session.get('auth_session_token'),
+                request.form.get('authorisation_token'))
+            if len(request.form.getlist('authorisation_token')) != 1:
+                raise voting_authorisation.AuthorisationDenied()
+            authorisation = SimpleNamespace(token=request.form['authorisation_token'],
+                                            expires_at=current.expires_at)
             fields = {f"rank_{candidate.id}" for candidate in election.candidates}
             submitted = {key for key in request.form if key.startswith("rank_")}
-            if submitted != fields or set(request.form) != fields or any(len(request.form.getlist(key)) != 1 for key in fields):
+            if submitted != fields or set(request.form) != fields | {"csrf_token", "authorisation_token"} or any(len(request.form.getlist(key)) != 1 for key in fields):
                 raise ValueError("Rank every candidate exactly once, from 1 to the number of candidates.")
             try:
                 ranked = [(int(rank), candidate_id) for candidate_id, rank in ranks.items()]
@@ -114,40 +127,46 @@ def election_detail(election_id):
                 session["ballot_binding"] = binding
             envelope, verified = prepare_ballot(g.user.id, election.id,
                 [candidate_id for _, candidate_id in sorted(ranked)], binding)
-        except ElectionIntegrityConflict:
-            return _rejected(election.id, election_blocked=True)
-        except AlreadyVoted:
-            # SEC-02 — Another request may accept after the initial UI check.
-            # Only the service transaction/database decides participation.
-            return _duplicate_vote(election_id)
-        except BallotBusy as error:
-            db.session.rollback()
-            return _failure_page(str(error), 503)
-        except ballot_integrity.BallotIntegrityConfigurationError:
-            audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
-                                   election_id=election_id, status=503)
-            return _failure_page("Ballot verification is temporarily unavailable.", 503)
-        except ballot_integrity.BallotIntegrityError:
-            return _rejected(election.id)
-        except SQLAlchemyError:
-            audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
-                                   election_id=election_id, status=503, persist=False)
-            return _failure_page("Your ballot was not accepted. Please try again later.", 503)
-        except EligibilityDenied as error:
-            # SEC-01 — A revoked grant must not fall back to rendering a ballot.
-            return _deny_ballot(election, error.decision)
-        except ValueError as error:
-            flash(str(error), "danger")
-        else:
+    except ElectionIntegrityConflict:
+        return _rejected(election.id, election_blocked=True)
+    except AlreadyVoted:
+        # SEC-02 — Another request may accept after the initial UI check.
+        # Only the service transaction/database decides participation.
+        return _duplicate_vote(election_id)
+    except BallotBusy as error:
+        db.session.rollback()
+        return _failure_page(str(error), 503)
+    except ballot_integrity.BallotIntegrityConfigurationError:
+        audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                               election_id=election_id, status=503)
+        return _failure_page("Ballot verification is temporarily unavailable.", 503)
+    except ballot_integrity.BallotIntegrityError:
+        return _rejected(election.id)
+    except SQLAlchemyError:
+        audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                               election_id=election_id, status=503, persist=False)
+        return _failure_page("Your ballot was not accepted. Please try again later.", 503)
+    except EligibilityDenied as error:
+        # SEC-01 — A revoked grant must not fall back to rendering a ballot.
+        return _deny_ballot(election, error.decision)
+    except voting_authorisation.AuthorisationDenied:
+        return _authorisation_rejected(election_id)
+    except ValueError as error:
+        flash(str(error), "danger")
+    else:
+        if request.method == "POST":
             response = render_template("voter/review.html", election=election, envelope=envelope,
-                choices=verified.choices)
+                choices=verified.choices, authorisation=authorisation,
+                remaining_seconds=max(0, min(authorisation.expires_at,
+                    ballot_integrity._parse_json(envelope['payload'])['expires_at'])
+                    - int(voting_authorisation.utc_now().timestamp())))
             return response, 200, {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
     if has_participated(g.user.id, election.id):
         if request.method == "POST":
             return _duplicate_vote(election_id)
         return _recorded_ballot_page(election)
     return render_template("voter/election.html", election=election,
-                           vote=None, ranks=ranks,
+                           vote=None, ranks=ranks, authorisation=authorisation,
                            legacy=legacy, legacy_message=LEGACY_MESSAGE)
 
 
@@ -183,6 +202,22 @@ def _failure_page(message, status):
         # through the shared navigation template when reporting an outage.
         return message, status, {"Cache-Control": "no-store", "Content-Type": "text/plain; charset=utf-8"}
     return render_template("voter/verification_error.html", message=message), status, {"Cache-Control": "no-store"}
+
+
+def _require_ballot_csrf(election_id):
+    # SEC-09 supporting hardening: a bearer authorisation is not a CSRF token.
+    if not valid_ballot_csrf():
+        if not audit.security_failure('security.csrf_rejected', 'invalid_csrf',
+                                      election_id=election_id, status=403):
+            abort(503)
+        abort(403, description='The form expired or could not be verified. Reopen the ballot and try again.')
+
+
+def _authorisation_rejected(election_id):
+    if not audit.security_failure('voting.authorisation_rejected', 'invalid_or_expired_authorisation',
+                                  election_id=election_id, status=400):
+        return _failure_page('Voting authorisation is temporarily unavailable.', 503)
+    return _failure_page(str(voting_authorisation.AuthorisationDenied()), 400)
 
 
 def _duplicate_vote(election_id):
@@ -255,12 +290,15 @@ def confirm_ballot(election_id):
     decision = check_eligibility(g.user, election)
     if not decision.allowed:
         return _deny_ballot(election, decision)
-    if set(request.form) != {"payload", "tag"} or any(
+    _require_ballot_csrf(election_id)
+    if set(request.form) != {"payload", "tag", "csrf_token", "authorisation_token"} or any(
             len(request.form.getlist(key)) != 1 for key in request.form):
         return _rejected(election_id)
     try:
         accepted = _accept_review(g.user, election, payload=request.form["payload"], tag=request.form["tag"],
-                  session_binding=session.get("ballot_binding"))
+                  session_binding=session.get("ballot_binding"),
+                  authorisation_token=request.form['authorisation_token'],
+                  session_token=session.get('auth_session_token'))
     except _ConfirmationAuditUnavailable:
         return _failure_page("Ballot verification is temporarily unavailable.", 503)
     except EligibilityDenied as error:
@@ -278,6 +316,8 @@ def confirm_ballot(election_id):
         return _failure_page("Ballot verification is temporarily unavailable.", 503)
     except ballot_integrity.BallotIntegrityError:
         return _rejected(election_id)
+    except voting_authorisation.AuthorisationDenied:
+        return _authorisation_rejected(election_id)
     except BallotConflict as error:
         db.session.rollback()
         return _failure_page(str(error), 409)

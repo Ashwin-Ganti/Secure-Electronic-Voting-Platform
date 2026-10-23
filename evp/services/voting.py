@@ -30,13 +30,15 @@ def has_legacy_votes(election_id):
     )
 
 
-def cast_vote(user, election, candidate_ids=None, *, payload=None, tag=None, session_binding=None):
+def cast_vote(user, election, candidate_ids=None, *, payload=None, tag=None, session_binding=None,
+              authorisation_token=None, session_token=None):
     """SEC08 acceptance gate: unsigned calls cannot bypass review verification."""
     from .ballot_submission import accept_ballot
     from .ballot_integrity import BallotIntegrityError
     if candidate_ids is not None or payload is None or tag is None:
         raise BallotIntegrityError()
-    return accept_ballot(user.id, election.id, payload, tag, session_binding)
+    return accept_ballot(user.id, election.id, payload, tag, session_binding,
+                        authorisation_token=authorisation_token, session_token=session_token)
 
 
 def receipt_election_id(receipt_code):

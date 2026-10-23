@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post, prepare_ballot
 """SEC08: an election with invalid accepted ballots must not accept fresh votes."""
 import json
 
@@ -6,7 +7,7 @@ import pytest
 from evp.extensions import db
 from evp.models import AuditLog, BallotIntegrity, BallotReview, Candidate, Election, User, Vote
 from evp.services import audit, ballot_integrity as integrity
-from evp.services.ballot_submission import ElectionIntegrityConflict, prepare_ballot, accept_ballot
+from evp.services.ballot_submission import ElectionIntegrityConflict, accept_ballot
 from tests.ballot_helpers import post_ballot, review_fields
 
 URL = '/voter/elections/1'
@@ -37,14 +38,15 @@ def corrupt(kind):
 @pytest.mark.parametrize('kind', ['name', 'description', 'order', 'evidence'])
 @pytest.mark.parametrize('phase', ['prepare', 'confirm'])
 def test_corrupt_election_blocks_new_review_and_confirmation(app, client, first_vote, kind, phase):
+    ballot_fields = review_fields(client.get(URL))
     envelope = None
     if phase == 'confirm':
-        envelope = review_fields(client.post(URL, data=RANKS))
-        assert set(envelope) == {'payload', 'tag'}
+        envelope = review_fields(ballot_post(client, URL, data=RANKS))
+        assert set(envelope) == {'payload', 'tag', 'csrf_token', 'authorisation_token'}
     with app.app_context():
         corrupt(kind)
     response = client.post(URL if phase == 'prepare' else URL + '/confirm',
-                           data=RANKS if phase == 'prepare' else envelope)
+                           data=RANKS | ballot_fields if phase == 'prepare' else envelope)
     assert response.status_code == 409
     assert b'Voting is unavailable' in response.data
     assert response.headers['Cache-Control'] == 'no-store'
@@ -74,17 +76,17 @@ def test_direct_service_cannot_prepare_review_for_changed_metadata(app, first_vo
 
 
 def test_restored_original_metadata_allows_existing_unconsumed_review(app, client, first_vote):
-    envelope = review_fields(client.post(URL, data=RANKS))
+    envelope = review_fields(ballot_post(client, URL, data=RANKS))
     with app.app_context():
         candidate = db.session.get(Candidate, 1)
         original = candidate.description
         corrupt('description')
-    assert client.post(URL + '/confirm', data=envelope).status_code == 409
+    assert ballot_post(client, URL + '/confirm', data=envelope).status_code == 409
     with app.app_context():
         # Simulate recovery from independently known original data, not re-signing.
         db.session.execute(db.text('UPDATE candidate SET description=:original WHERE id=1'), {'original': original})
         db.session.commit()
-    assert client.post(URL + '/confirm', data=envelope).status_code == 302
+    assert ballot_post(client, URL + '/confirm', data=envelope).status_code == 302
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 2
 
@@ -94,7 +96,7 @@ def test_no_previous_ballots_can_review_current_metadata(app, client, login):
     login()
     with app.app_context():
         corrupt('name')
-    response = client.post(URL, data=RANKS)
+    response = ballot_post(client, URL, data=RANKS)
     assert response.status_code == 200
     assert b'Changed identity' in response.data
-    assert client.post(URL + '/confirm', data=review_fields(response)).status_code == 302
+    assert ballot_post(client, URL + '/confirm', data=review_fields(response)).status_code == 302

@@ -33,6 +33,8 @@ FORBIDDEN_DETAIL_KEYS = {
     "current_password", "new_password",
     # SEC-05 — Session bearer values must never enter audit details.
     "session_id", "session_token", "auth_session_token",
+    # SEC-09 — Neither bearer credentials nor their identity-side digests belong here.
+    "authorisation_token", "token_digest", "session_digest", "authorisation_digest",
 }
 
 _CURRENT_USER = object()

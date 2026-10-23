@@ -1,3 +1,4 @@
+from tests.ballot_helpers import prepare_ballot
 """SEC-02 checkpoint 2: real SQLite transactions and recoverable failures."""
 import pytest
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
@@ -5,9 +6,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from evp.extensions import db
 from evp.models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference, VoterElectionApproval
 from evp.services import ballot_integrity as integrity
-from evp.services.ballot_submission import (
-    AlreadyVoted, BallotBusy, BallotConflict, accept_ballot, prepare_ballot,
-)
+from evp.services.ballot_submission import AlreadyVoted, BallotBusy, BallotConflict, accept_ballot
 from evp.services.eligibility import EligibilityDenied
 
 
@@ -82,9 +81,13 @@ def test_sec02_participation_constraint_maps_to_duplicate_even_without_friendly_
     with app.app_context():
         accept_ballot(**service_review)
         old_tag = db.session.scalar(db.select(BallotIntegrity.tag))
-        # Deliberately bypass ONLY the Python duplicate lookup and generate a
-        # fresh valid review. The participation primary key must still refuse
-        # acceptance; database uniqueness is not bypassed.
+        # Isolate the database participation guard: bypass its friendly lookup
+        # and deliberately restore the consumed SEC-09 row in this fixture.
+        # Production never restores consumed authorisations; database uniqueness
+        # must still refuse acceptance under this injected multi-control fault.
+        from evp.models import VotingAuthorisation
+        db.session.get(VotingAuthorisation, (service_review['user_id'], 1)).state = 'active'
+        db.session.commit()
         with monkeypatch.context() as patch:
             patch.setattr('evp.services.ballot_submission.has_participated', lambda *_: False)
             envelope, _ = prepare_ballot(service_review['user_id'], 1, [3, 2, 1],

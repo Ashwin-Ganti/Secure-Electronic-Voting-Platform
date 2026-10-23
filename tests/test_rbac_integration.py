@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post, prepare_ballot
 """SEC-04 integration with existing sessions, ownership and security services."""
 from datetime import timedelta
 import json
@@ -121,12 +122,12 @@ def test_voter_card_target_is_authenticated_owner(app, client, login, form_post)
 
 def test_permission_removal_between_review_and_acceptance_blocks_ballot(app, client, login, monkeypatch):
     login()
-    review = client.post('/voter/elections/1', data={'rank_1': 1, 'rank_2': 2, 'rank_3': 3})
+    review = ballot_post(client, '/voter/elections/1', data={'rank_1': 1, 'rank_2': 2, 'rank_3': 3})
     envelope = review_fields(review)
-    assert set(envelope) == {'payload', 'tag'}
+    assert set(envelope) == {'payload', 'tag', 'csrf_token', 'authorisation_token'}
     before = business_state(app)
     remove_permission(monkeypatch, 'voter', P.VOTER_BALLOT_SUBMIT)
-    assert client.post('/voter/elections/1/confirm', data=envelope).status_code == 403
+    assert ballot_post(client, '/voter/elections/1/confirm', data=envelope).status_code == 403
     assert business_state(app) == before
 
 
@@ -194,12 +195,12 @@ def test_ballot_service_checks_specific_permission_under_existing_lock(app, monk
     with app.app_context():
         voter_id = user('demo-voter1').id
         binding = new_nonce()
-        envelope, _ = ballot_submission.prepare_ballot(voter_id, 1, [1, 2, 3], binding)
+        envelope, _ = prepare_ballot(voter_id, 1, [1, 2, 3], binding)
         before = business_state(app)
         remove_permission(monkeypatch, 'voter', permission)
         with pytest.raises(ballot_submission.BallotConflict, match='Only voters'):
             if operation == 'prepare':
-                ballot_submission.prepare_ballot(voter_id, 1, [1, 2, 3], binding)
+                prepare_ballot(voter_id, 1, [1, 2, 3], binding)
             else:
                 ballot_submission.accept_ballot(voter_id, 1, **envelope, session_binding=binding)
         assert business_state(app) == before

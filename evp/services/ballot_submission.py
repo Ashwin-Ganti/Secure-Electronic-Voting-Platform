@@ -164,7 +164,8 @@ def prepare_ballot(user_id, election_id, candidate_ids, session_binding):
         raise
 
 
-def accept_ballot(user_id, election_id, payload, tag, session_binding):
+def accept_ballot(user_id, election_id, payload, tag, session_binding, *,
+                  authorisation_token=None, session_token=None):
     """SEC-02: consume the single-use review and commit all accepted rows together.
 
     The caller supplies authenticated IDs and an SEC08 envelope. Recheck SEC-01,
@@ -189,6 +190,10 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
                 or not hmac.compare_digest(review.session_binding, session_binding)
                 or not hmac.compare_digest(review.payload_digest, _digest(payload))):
             raise integrity.BallotIntegrityError()
+        # SEC-09 — Consume permission in this SAME transaction. The bearer and
+        # its digest never enter ballot rows, evidence, receipts or audit data.
+        from .voting_authorisation import consume_authorisation
+        consume_authorisation(user_id, election_id, session_token, authorisation_token)
         consumed = db.session.execute(db.update(BallotReview).where(
             BallotReview.user_id == user_id, BallotReview.election_id == election_id,
             BallotReview.nonce_digest == nonce_digest, BallotReview.consumed.is_(False),

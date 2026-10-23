@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post, prepare_ballot
 """SEC-06 regression evidence for the shared foundations offline migration."""
 from collections import Counter
 import json
@@ -13,7 +14,7 @@ from evp.services.identity_separation import (
     SeparationMigrationConflict, inspect_legacy_separation, migrate_verified_legacy_ballots,
 )
 from evp.services.ballot_verification import load_verified_election_ballots
-from evp.services.ballot_submission import AlreadyVoted, accept_ballot, prepare_ballot
+from evp.services.ballot_submission import AlreadyVoted, accept_ballot
 from evp.services.voting import election_result
 from tests.ballot_helpers import post_ballot
 from tests.conftest import complete_mfa
@@ -62,7 +63,7 @@ def test_migrated_http_status_duplicate_new_acceptance_receipt_and_restart(copie
     login('demo-voter1')
     assert b'You have voted.' in browser.get('/voter/').data
     assert browser.get('/voter/elections/1/confirmation').status_code == 200
-    assert browser.post('/voter/elections/1', data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}).status_code == 409
+    assert ballot_post(browser, '/voter/elections/1', data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}).status_code == 409
     login('demo-voter3')
     assert browser.get('/voter/elections/1/confirmation').status_code == 404
     response = post_ballot(browser, '/voter/elections/1', data={'rank_1': '3', 'rank_2': '1', 'rank_3': '2'})

@@ -174,7 +174,10 @@ def _export(driver, source, destination, key):
             if action in (driver.SQLITE_ATTACH, driver.SQLITE_DETACH, driver.SQLITE_PRAGMA):
                 return driver.SQLITE_DENY
             if action == driver.SQLITE_FUNCTION and str(arg2).lower() not in {
-                    "sqlcipher_export", "quote", "count", "coalesce", "date", "strftime", "trim", "raise", "like"}:
+                    "sqlcipher_export", "quote", "count", "coalesce", "date", "strftime", "trim", "raise", "like",
+                    # SEC-09 CHECK constraints execute while permission rows
+                    # are copied; permit only the required pure built-ins.
+                    "typeof", "length", "glob"}:
                 return driver.SQLITE_DENY
             if action in (driver.SQLITE_INSERT, driver.SQLITE_UPDATE, driver.SQLITE_DELETE) and database != "main":
                 return driver.SQLITE_DENY
