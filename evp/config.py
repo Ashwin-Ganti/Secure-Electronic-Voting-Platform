@@ -28,6 +28,9 @@ class Config:
     # SEC-05 — Trusted role selects these server-side inactivity limits.
     ADMIN_INACTIVITY_TIMEOUT_SECONDS = 180
     VOTER_INACTIVITY_TIMEOUT_SECONDS = 600
+    # SEC-09 — Prototype authorisation lifetime, independent of session inactivity
+    # and the SEC08 review envelope's own maximum lifetime.
+    VOTING_AUTHORISATION_TTL_SECONDS = int(os.environ.get("VOTING_AUTHORISATION_TTL_SECONDS", "300"))
     # SEC12: key used to sign audit log entries. If not set, one is derived from SECRET_KEY.
     AUDIT_HMAC_KEY = os.environ.get("AUDIT_HMAC_KEY") or None
     # SEC08 primitives only: enforced when the integrity service is used.
@@ -35,3 +38,11 @@ class Config:
     BALLOT_INTEGRITY_KEY = os.environ.get("BALLOT_INTEGRITY_KEY") or None
     BALLOT_INTEGRITY_KEY_ID = os.environ.get("BALLOT_INTEGRITY_KEY_ID", "v1")
     BALLOT_INTEGRITY_VERIFICATION_KEYS = os.environ.get("BALLOT_INTEGRITY_VERIFICATION_KEYS") or None
+
+
+def voting_authorisation_ttl(config):
+    """Reject invalid policy rather than silently disabling token expiration."""
+    seconds = config.get("VOTING_AUTHORISATION_TTL_SECONDS")
+    if type(seconds) is not int or seconds <= 0:
+        raise ValueError("VOTING_AUTHORISATION_TTL_SECONDS must be a positive integer")
+    return seconds

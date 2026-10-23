@@ -36,6 +36,9 @@ def _prepare_database():
         raise click.ClickException(str(error)) from error
     except SQLAlchemyError:
         raise click.ClickException('SEC18 receipt schema upgrade failed; no votes were deleted.') from None
+    # SEC-09 — Add the separate authorisation table through normal init-db.
+    # No ALTER/rewrite/backfill of users, reviews, participation or ballots, and
+    # no authorisations inferred from historical votes. Keep legacy gates above.
     db.create_all()
 
 
