@@ -5,7 +5,7 @@ import json
 from sqlalchemy.orm import selectinload
 
 from ..extensions import db
-from ..models import BallotIntegrity, Candidate, Election, Vote
+from ..models import BallotIntegrity, Candidate, Election, Vote, VoterParticipation
 from . import ballot_integrity as integrity
 
 
@@ -18,7 +18,7 @@ def verify_stored_ballot(vote, evidence, candidates):
     """Reconstruct from current rows; never authenticate a stored payload against itself."""
     try:
         if (evidence is None or evidence.vote_id != vote.id
-                or evidence.user_id != vote.user_id or evidence.election_id != vote.election_id):
+                or evidence.election_id != vote.election_id):
             raise integrity.BallotIntegrityError()
         candidate_ids = [candidate['id'] for candidate in candidates]
         preferences = vote.preferences
@@ -29,9 +29,8 @@ def verify_stored_ballot(vote, evidence, candidates):
         digest = integrity.candidate_set_digest(vote.election_id, candidates)
         if not hmac.compare_digest(digest, evidence.candidate_set_digest):
             raise integrity.BallotIntegrityError()
-        fields = dict(vote_id=vote.id, voter_id=vote.user_id, election_id=vote.election_id,
+        fields = dict(vote_id=vote.id, election_id=vote.election_id,
             first_choice_id=vote.candidate_id, ranking=ranking,
-            nonce_digest=evidence.nonce_digest, accepted_at=evidence.accepted_at,
             candidate_set_digest=digest)
         verified = integrity.verify_storage(evidence.payload, evidence.tag, expected_fields=fields)
         authenticated = json.loads(evidence.payload)  # Already bounded, parsed and authenticated.
@@ -68,6 +67,12 @@ def load_verified_election_ballots(election_id):
         .execution_options(populate_existing=True)).all()
     by_vote = {entry.vote_id: entry for entry in evidence}
     if set(by_vote) != {vote.id for vote in votes}:
+        raise StoredBallotIntegrityError()
+    # SEC07 + SEC08 — Compare election-level cardinality, never join identities
+    # to ballot IDs. Missing ballots/participation cannot yield a partial tally.
+    participation_count = db.session.scalar(db.select(db.func.count()).select_from(
+        VoterParticipation).where(VoterParticipation.election_id == election_id))
+    if participation_count != len(votes):
         raise StoredBallotIntegrityError()
     ballots = []
     for vote in votes:

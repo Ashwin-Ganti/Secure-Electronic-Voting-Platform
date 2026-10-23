@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 """SEC-05 checkpoint 3: fresh authentication, browser-session retirement and SEC01."""
 
 import hashlib
@@ -171,7 +172,7 @@ def test_sec01_rechecks_current_authority_after_voter_reauthentication(app, clie
             setattr(db.session.get(SyntheticElector, "DEMO-ELECTOR-001"), change, False)
         db.session.commit()
     assert login().request.path == "/voter/"
-    for response in (client.get("/voter/elections/1"), client.post("/voter/elections/1", data=RANKS)):
+    for response in (client.get("/voter/elections/1"), ballot_post(client, "/voter/elections/1", data=RANKS)):
         assert response.status_code == 403
         assert b'name="rank_1"' not in response.data
     with app.app_context():
@@ -209,7 +210,7 @@ def test_unsubmitted_selection_is_not_saved_or_restored_after_timeout(app, clien
     login()
     assert client.get("/voter/elections/1").status_code == 200
     clock["now"] += timedelta(seconds=600)
-    assert client.post("/voter/elections/1", data=RANKS).headers["Location"] == "/login"
+    assert ballot_post(client, "/voter/elections/1", data=RANKS).headers["Location"] == "/login"
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 0
         assert db.session.scalar(db.select(db.func.count()).select_from(BallotReview)) == 0
@@ -226,14 +227,14 @@ def test_unsubmitted_selection_is_not_saved_or_restored_after_timeout(app, clien
 
 def test_old_review_does_not_survive_reauthentication_as_an_acceptable_submission(app, client, login, clock):
     login()
-    old_review = review_fields(client.post("/voter/elections/1", data=RANKS))
-    assert set(old_review) == {"payload", "tag"}
+    old_review = review_fields(ballot_post(client, "/voter/elections/1", data=RANKS))
+    assert set(old_review) == {"payload", "tag", "csrf_token", "authorisation_token"}
     clock["now"] += timedelta(seconds=600)
-    assert client.post("/voter/elections/1/confirm", data=old_review).headers["Location"] == "/login"
+    assert ballot_post(client, "/voter/elections/1/confirm", data=old_review).headers["Location"] == "/login"
     login()
     with client.session_transaction() as state:
         assert "ballot_binding" not in state
-    assert client.post("/voter/elections/1/confirm", data=old_review).status_code == 400
+    assert ballot_post(client, "/voter/elections/1/confirm", data=old_review | {"csrf_token": review_fields(client.get("/password"))["csrf_token"]}).status_code == 400
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count()).select_from(Vote)) == 0
     assert post_ballot(client, "/voter/elections/1", data=RANKS).status_code == 302

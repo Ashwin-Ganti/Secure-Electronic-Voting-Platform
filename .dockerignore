@@ -11,6 +11,8 @@ env/
 **/*.py[cod]
 **/.pytest_cache/
 instance/
+backups/
+recovery-artifacts/
 *.sqlite
 *.sqlite-*
 *.db
@@ -26,3 +28,8 @@ Thumbs.db
 Desktop.ini
 .coverage
 htmlcov/
+
+# SEC10: trust material is mounted at runtime, never baked into images.
+local-certs/
+**/*.key
+**/*.pem

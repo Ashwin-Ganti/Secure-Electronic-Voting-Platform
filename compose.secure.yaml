@@ -1,0 +1,83 @@
+# Standalone local SEC10 deployment: always invoke with -f compose.secure.yaml.
+name: evp-secured
+services:
+  app:
+    build:
+      context: .
+      target: secured
+    environment:
+      SECRET_KEY: "${SECRET_KEY:?Set SECRET_KEY in your local .env}"
+      FLASK_DEBUG: "0"
+      SEC10_TRANSPORT_MODE: secured
+      SEC10_HTTPS_ORIGIN: https://evp.test:5443
+      SEC10_HSTS_MAX_AGE: "300"
+      DATABASE_URL: sqlite:///evp.sqlite
+      CITIZEN_REGISTRY_DATABASE_URL: sqlite:///citizen_registry.sqlite
+      AUDIT_HMAC_KEY: "${AUDIT_HMAC_KEY:-}"
+      BALLOT_INTEGRITY_KEY: "${BALLOT_INTEGRITY_KEY:-}"
+      BALLOT_INTEGRITY_KEY_ID: "${BALLOT_INTEGRITY_KEY_ID:-v1}"
+      BALLOT_INTEGRITY_VERIFICATION_KEYS: "${BALLOT_INTEGRITY_VERIFICATION_KEYS:-}"
+      VOTING_AUTHORISATION_TTL_SECONDS: "${VOTING_AUTHORISATION_TTL_SECONDS:-300}"
+    volumes:
+      - type: bind
+        source: ${SEC10_INSTANCE_DIR:-./instance/docker}
+        target: /app/instance
+      - type: bind
+        source: ${SEC10_CERT_DIR:-./local-certs}/app/tls.crt
+        target: /run/tls/tls.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SEC10_CERT_DIR:-./local-certs}/app/tls.key
+        target: /run/tls/tls.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SEC10_CERT_DIR:-./local-certs}/ca/ca.crt
+        target: /run/tls/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [protected]
+    # No published app ports. Only the gateway can reach this TLS listener.
+  gateway:
+    image: caddy:2.11.7-alpine
+    command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile]
+    depends_on: [app]
+    ports:
+      - "127.0.0.1:5443:5443"
+      - "127.0.0.1:5080:5080"
+    read_only: true
+    tmpfs: [/data, /config]
+    volumes:
+      - type: bind
+        source: ./deploy/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SEC10_CERT_DIR:-./local-certs}/gateway/tls.crt
+        target: /run/tls/tls.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SEC10_CERT_DIR:-./local-certs}/gateway/tls.key
+        target: /run/tls/tls.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${SEC10_CERT_DIR:-./local-certs}/ca/ca.crt
+        target: /run/tls/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [edge, protected]
+networks:
+  edge: {}
+  protected:
+    internal: true

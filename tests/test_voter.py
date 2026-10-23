@@ -23,7 +23,7 @@ def test_voter_workflow_and_results(app, client, login, grant_eligibility):
     with app.app_context():
         db.session.remove()
         vote = db.session.scalar(db.select(Vote))
-        assert vote.user.username == "demo-voter1"
+        assert not hasattr(vote, "user_id")
         assert vote.candidate.name == "Alex Example"
     # SEC-01 — This tally regression requires two authorised voters. The seeded
     # ineligible scenario is retained and tested separately by the denial tests.

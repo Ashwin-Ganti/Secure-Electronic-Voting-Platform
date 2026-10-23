@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post, prepare_ballot
 """SEC08 increment 2: HTTP review/confirm boundary and atomic accepted storage."""
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -9,7 +10,7 @@ from werkzeug.datastructures import MultiDict
 from evp.extensions import db
 from evp.models import AuditLog, BallotIntegrity, BallotReview, Candidate, Election, User, Vote, VotePreference
 from evp.services import audit, ballot_integrity as integrity
-from evp.services.ballot_submission import BallotConflict, accept_ballot, prepare_ballot
+from evp.services.ballot_submission import BallotConflict, accept_ballot
 from evp.services.voting import cast_vote
 from tests.ballot_helpers import review_fields, current_candidate_digest
 
@@ -20,7 +21,7 @@ RANKS = {'rank_1': '2', 'rank_2': '1', 'rank_3': '3'}
 @pytest.fixture
 def reviewed(client, login):
     login()
-    response = client.post(URL, data=RANKS)
+    response = ballot_post(client, URL, data=RANKS)
     assert response.status_code == 200
     assert b'Review your ballot' in response.data
     return review_fields(response)
@@ -34,23 +35,22 @@ def assert_unaccepted(app):
 
 def test_review_acceptance_and_storage_evidence(app, client, reviewed):
     assert_unaccepted(app)
-    response = client.post(URL + '/confirm', data=reviewed, follow_redirects=True)
+    response = ballot_post(client, URL + '/confirm', data=reviewed, follow_redirects=True)
     assert response.request.path == URL + '/confirmation'
     with app.app_context():
         vote = db.session.scalar(db.select(Vote))
         evidence = db.session.get(BallotIntegrity, vote.id)
-        assert db.session.get(BallotReview, (vote.user_id, vote.election_id)).consumed
-        expected = dict(vote_id=vote.id, voter_id=vote.user_id, election_id=vote.election_id,
+        assert db.session.scalar(db.select(BallotReview)) is None
+        expected = dict(vote_id=vote.id, election_id=vote.election_id,
             ranking=[p.candidate_id for p in vote.preferences], first_choice_id=vote.candidate_id,
-            candidate_set_digest=current_candidate_digest(1),
-            nonce_digest=evidence.nonce_digest, accepted_at=evidence.accepted_at)
+            candidate_set_digest=current_candidate_digest(1))
         assert integrity.verify_storage(evidence.payload, evidence.tag, expected_fields=expected) == (2, 1, 3)
         assert db.session.scalar(db.select(db.func.count(BallotIntegrity.vote_id))) == 1
 
 
 def test_review_shows_signed_order_and_no_cache(app, client, login):
     login()
-    response = client.post(URL, data=RANKS)
+    response = ballot_post(client, URL, data=RANKS)
     assert response.data.index(b'<li>Blair Example') < response.data.index(b'<li>Alex Example')
     assert response.headers['Cache-Control'] == 'no-store'
     assert response.headers['Referrer-Policy'] == 'no-referrer'
@@ -65,7 +65,7 @@ def test_review_shows_signed_order_and_no_cache(app, client, login):
 def test_modified_envelope_not_accepted(app, client, reviewed, change):
     payload = json.loads(reviewed['payload']) | change
     modified = {**reviewed, 'payload': json.dumps(payload, sort_keys=True, separators=(',', ':'))}
-    response = client.post(URL + '/confirm', data=modified)
+    response = ballot_post(client, URL + '/confirm', data=modified)
     assert response.status_code == 400
     assert b'could not be verified' in response.data
     assert reviewed['tag'].encode() not in response.data
@@ -77,13 +77,13 @@ def test_modified_envelope_not_accepted(app, client, reviewed, change):
     MultiDict([('payload', '{}'), ('payload', '{}'), ('tag', '00' * 32)])])
 def test_unsigned_or_ambiguous_confirmation_rejected(app, client, login, form):
     login()
-    assert client.post(URL + '/confirm', data=form).status_code == 400
+    assert ballot_post(client, URL + '/confirm', data=form).status_code == 400
     assert_unaccepted(app)
 
 
 def test_oversized_request_rejected_before_acceptance(app, client, login):
     login()
-    response = client.post(URL + '/confirm', data='x' * 262145, content_type='application/x-www-form-urlencoded')
+    response = ballot_post(client, URL + '/confirm', data='x' * 262145, content_type='application/x-www-form-urlencoded')
     assert response.status_code == 413
     assert_unaccepted(app)
 
@@ -91,7 +91,7 @@ def test_oversized_request_rejected_before_acceptance(app, client, login):
 def test_expiry_rejected_without_consuming_review(app, client, reviewed, monkeypatch):
     expires = json.loads(reviewed['payload'])['expires_at']
     monkeypatch.setattr('evp.services.ballot_submission.time.time', lambda: expires)
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 400
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 400
     assert_unaccepted(app)
     with app.app_context():
         assert not db.session.scalar(db.select(BallotReview)).consumed
@@ -99,16 +99,16 @@ def test_expiry_rejected_without_consuming_review(app, client, reviewed, monkeyp
 
 def test_new_review_invalidates_old_even_with_old_cookie(app, client, reviewed):
     old_cookie = client.get_cookie('session').value
-    current = review_fields(client.post(URL, data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}))
+    current = review_fields(ballot_post(client, URL, data={'rank_1': '1', 'rank_2': '2', 'rank_3': '3'}))
     client.set_cookie('session', old_cookie)
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 400
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 400
     assert_unaccepted(app)
-    assert client.post(URL + '/confirm', data=current).status_code == 302
+    assert ballot_post(client, URL + '/confirm', data=current).status_code == 302
 
 
 def test_replay_is_not_accepted_twice(app, client, reviewed):
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 302
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 409
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 302
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 409
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
         assert db.session.scalar(db.select(db.func.count(BallotIntegrity.vote_id))) == 1
@@ -117,9 +117,9 @@ def test_replay_is_not_accepted_twice(app, client, reviewed):
 def test_cross_voter_or_new_session_rejected(app, client, login, reviewed, grant_eligibility):
     grant_eligibility('demo-voter2')
     login('demo-voter2', 'TEST-ONLY-long-voter2-pass')
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 400
+    assert ballot_post(client, URL + '/confirm', data=reviewed | {"csrf_token": review_fields(client.get("/password"))["csrf_token"]}).status_code == 400
     login()
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 400
+    assert ballot_post(client, URL + '/confirm', data=reviewed | {"csrf_token": review_fields(client.get("/password"))["csrf_token"]}).status_code == 400
     assert_unaccepted(app)
 
 
@@ -133,7 +133,7 @@ def test_cross_election_rejected(app, client, reviewed, grant_eligibility):
         other_id = other.id
     # SEC-01 permission must pass so this specifically exercises SEC08 context binding.
     grant_eligibility('demo-voter1', other_id)
-    assert client.post(f'/voter/elections/{other_id}/confirm', data=reviewed).status_code == 400
+    assert ballot_post(client, f'/voter/elections/{other_id}/confirm', data=reviewed).status_code == 400
     assert_unaccepted(app)
 
 
@@ -141,7 +141,7 @@ def test_closed_election_after_review_rejected(app, client, reviewed):
     with app.app_context():
         db.session.get(Election, 1).status = 'closed'
         db.session.commit()
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 409
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 409
     assert_unaccepted(app)
 
 
@@ -149,7 +149,7 @@ def test_candidate_change_invalidates_review(app, client, reviewed):
     with app.app_context():
         db.session.add(Candidate(name='New before first vote', election_id=1))
         db.session.commit()
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 400
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 400
     assert_unaccepted(app)
 
 
@@ -172,7 +172,7 @@ def test_no_server_review_or_direct_unsigned_service_bypass(app):
 
 def test_configuration_failure_is_operational_and_not_acceptance(app, client, reviewed):
     app.config['BALLOT_INTEGRITY_KEY'] = None
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 503
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 503
     assert_unaccepted(app)
 
 
@@ -185,28 +185,28 @@ def test_failed_commit_rolls_back_vote_evidence_and_nonce_then_retry_succeeds(ap
             raise SQLAlchemyError('do not expose this database exception')
 
         monkeypatch.setattr(db.session, 'commit', broken_commit)
-        response = client.post(URL + '/confirm', data=reviewed)
+        response = ballot_post(client, URL + '/confirm', data=reviewed)
         assert response.status_code == 503
         assert b'database exception' not in response.data
         assert db.session.scalar(db.select(Vote)) is None
         assert db.session.scalar(db.select(BallotIntegrity)) is None
         assert not db.session.scalar(db.select(BallotReview)).consumed
         monkeypatch.setattr(db.session, 'commit', original)
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 302
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 302
 
 
 def test_evidence_signing_failure_rolls_back_acceptance(app, client, reviewed, monkeypatch):
     def broken_signing(fields):
         raise integrity.BallotIntegrityConfigurationError()
     monkeypatch.setattr(integrity, 'seal_storage', broken_signing)
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 503
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 503
     assert_unaccepted(app)
     with app.app_context():
         assert not db.session.scalar(db.select(BallotReview)).consumed
 
 
 def test_failed_verification_event_has_no_ballot_user_or_ip(app, client, reviewed):
-    response = client.post(URL + '/confirm', data={**reviewed, 'tag': '00' * 32})
+    response = ballot_post(client, URL + '/confirm', data={**reviewed, 'tag': '00' * 32})
     assert response.status_code == 400
     with app.app_context():
         [entry] = db.session.scalars(db.select(AuditLog).where(
@@ -224,7 +224,7 @@ def test_audit_failure_cannot_allow_invalid_ballot(app, client, reviewed, monkey
     def broken_record(*args, **kwargs):
         raise audit.AuditLogError('failure')
     monkeypatch.setattr(audit, 'record', broken_record)
-    assert client.post(URL + '/confirm', data={**reviewed, 'tag': '00' * 32}).status_code == 503
+    assert ballot_post(client, URL + '/confirm', data={**reviewed, 'tag': '00' * 32}).status_code == 503
     assert_unaccepted(app)
 
 
@@ -261,13 +261,13 @@ def test_independently_resigned_payload_must_match_current_review(app, client, r
         fields.pop('key_id')
         fields['ranking'] = [1, 2, 3]
         replacement = integrity.seal_submission(fields)
-    assert client.post(URL + '/confirm', data=replacement).status_code == 400
+    assert ballot_post(client, URL + '/confirm', data=reviewed | replacement).status_code == 400
     assert_unaccepted(app)
 
 
 def test_acceptance_survives_app_restart_with_same_key(app, client, reviewed):
     from evp import create_app
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 302
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 302
     restarted = create_app({'TESTING': True, 'SECRET_KEY': 'test-only-secret',
         'BALLOT_INTEGRITY_KEY': '11' * 32, 'BALLOT_INTEGRITY_KEY_ID': 'v1',
         'BALLOT_INTEGRITY_VERIFICATION_KEYS': None,
@@ -276,12 +276,11 @@ def test_acceptance_survives_app_restart_with_same_key(app, client, reviewed):
     with restarted.app_context():
         vote = db.session.scalar(db.select(Vote))
         evidence = db.session.get(BallotIntegrity, vote.id)
-        expected = dict(vote_id=vote.id, voter_id=vote.user_id, election_id=vote.election_id,
+        expected = dict(vote_id=vote.id, election_id=vote.election_id,
             ranking=[p.candidate_id for p in vote.preferences], first_choice_id=vote.candidate_id,
-            candidate_set_digest=evidence.candidate_set_digest,
-            nonce_digest=evidence.nonce_digest, accepted_at=evidence.accepted_at)
+            candidate_set_digest=evidence.candidate_set_digest)
         assert integrity.verify_storage(evidence.payload, evidence.tag, expected_fields=expected) == (2, 1, 3)
-        assert db.session.scalar(db.select(BallotReview)).consumed
+        assert db.session.scalar(db.select(BallotReview)) is None
         db.session.remove()
         db.engine.dispose()
 
@@ -289,7 +288,7 @@ def test_acceptance_survives_app_restart_with_same_key(app, client, reviewed):
 def test_additive_initialization_preserves_unsigned_data_but_prevents_mixing(app, client, login, grant_eligibility):
     with app.app_context():
         voter = db.session.scalar(db.select(User).where(User.username == 'demo-voter1'))
-        vote = Vote(user_id=voter.id, election_id=1, candidate_id=1)
+        vote = Vote(election_id=1, candidate_id=1)
         vote.preferences = [VotePreference(candidate_id=candidate, rank=candidate) for candidate in (1, 2, 3)]
         db.session.add(vote)
         db.session.commit()
@@ -298,8 +297,9 @@ def test_additive_initialization_preserves_unsigned_data_but_prevents_mixing(app
     assert app.test_cli_runner().invoke(args=['init-db']).exit_code == 0
     grant_eligibility('demo-voter2')
     login('demo-voter2', 'TEST-ONLY-long-voter2-pass')
-    response = client.post(URL, data=RANKS)
+    response = client.get(URL)
     assert b'unsigned ballots' in response.data
+    assert b'unsigned ballots' in ballot_post(client, URL, data=RANKS).data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 1
         assert db.session.scalar(db.select(db.func.count(BallotIntegrity.vote_id))) == 0
@@ -308,9 +308,9 @@ def test_additive_initialization_preserves_unsigned_data_but_prevents_mixing(app
 
 def test_confirm_enforces_authentication_and_role(app, client, login, reviewed):
     client.post('/logout')
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 302
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 302
     login('demo-admin', 'TEST-ONLY-long-admin-pass')
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 403
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 403
     assert_unaccepted(app)
 
 
@@ -321,7 +321,7 @@ def test_corrupt_server_review_fails_safely(app, client, reviewed, field, value)
         # Fixed allowlisted identifiers only; values remain bound parameters.
         db.session.execute(db.text(f'UPDATE ballot_review SET {field}=:value'), {'value': value})
         db.session.commit()
-    assert client.post(URL + '/confirm', data=reviewed).status_code == 400
+    assert ballot_post(client, URL + '/confirm', data=reviewed).status_code == 400
     assert_unaccepted(app)
 
 
@@ -338,7 +338,7 @@ def test_submission_database_outage_does_not_reread_expired_orm(app, client, rev
     else:
         monkeypatch.setattr('evp.voter.routes.cast_vote', unavailable)
         form = reviewed
-    response = client.post(url, data=form)
+    response = ballot_post(client, url, data=form)
     assert response.status_code == 503
     assert b'private database outage detail' not in response.data
     assert response.headers['Cache-Control'] == 'no-store'
@@ -373,7 +373,7 @@ def test_parallel_distinct_reviews_only_current_envelope_is_accepted(app):
 
 def test_failed_verification_exposes_no_payload_or_secret_in_response_logs_event(app, client, reviewed, caplog):
     data = json.loads(reviewed['payload'])
-    response = client.post(URL + '/confirm', data={**reviewed, 'tag': '00' * 32})
+    response = ballot_post(client, URL + '/confirm', data={**reviewed, 'tag': '00' * 32})
     assert response.status_code == 400
     with app.app_context():
         event = db.session.scalar(db.select(AuditLog).where(AuditLog.action == 'integrity.submission_rejected'))

@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 import click
 from sqlalchemy.exc import SQLAlchemyError
@@ -12,21 +13,33 @@ from .models import (
     User, VoterElectionApproval, VoterRegistryLink,
 )
 from .services import audit
-from .services.participation_schema import ParticipationUpgradeConflict, ensure_vote_uniqueness
+from .services.participation_schema import ParticipationUpgradeConflict, ensure_ballot_schema
+from .services.receipt_schema import ReceiptUpgradeConflict, ensure_receipt_schema
 
 
 def _prepare_database():
-    # SEC-02 — Upgrade before seeding or creating other missing tables. A
-    # conflict leaves historical rows intact and stops Docker's startup chain.
+    # SEC07 — Check compatibility before seeding or creating missing tables.
+    # A conflict leaves historical rows intact and stops Docker's startup chain.
     try:
-        ensure_vote_uniqueness()
+        ensure_ballot_schema()
     except ParticipationUpgradeConflict as error:
         raise click.ClickException(str(error)) from error
     except SQLAlchemyError as error:
         raise click.ClickException(
-            "SEC-02 schema upgrade failed. Stop application writers, back up both "
+            "SEC07 schema validation failed. Stop application writers, back up both "
             "databases and retry init-db; no votes were deleted."
         ) from error
+    # SEC18 — Add only to a compatible anonymous schema; never bypass SEC07's
+    # explicit legacy upgrade or fabricate receipts for historical ballots.
+    try:
+        ensure_receipt_schema()
+    except ReceiptUpgradeConflict as error:
+        raise click.ClickException(str(error)) from error
+    except SQLAlchemyError:
+        raise click.ClickException('SEC18 receipt schema upgrade failed; no votes were deleted.') from None
+    # SEC-09 — Add the separate authorisation table through normal init-db.
+    # No ALTER/rewrite/backfill of users, reviews, participation or ballots, and
+    # no authorisations inferred from historical votes. Keep legacy gates above.
     db.create_all()
 
 
@@ -150,6 +163,38 @@ def seed_demo_data():
 
 
 def register_commands(app):
+    from .recovery_cli import backup
+    app.cli.add_command(backup)
+    @app.cli.command("encrypt-storage")
+    @click.option("--destination", required=True, type=click.Path(path_type=Path, file_okay=False),
+                  help="New directory for the separate encrypted pair. Never overwrite source files.")
+    @click.option("--apply", is_flag=True, help="Create encrypted copies after verification; default checks only.")
+    @click.option("--writers-stopped", is_flag=True, help="Confirm all writers are stopped through manual cutover.")
+    def encrypt_storage(destination, apply, writers_stopped):
+        """SEC11: verify plaintext sources and optionally export encrypted copies offline."""
+        from .services.storage_migration import StorageMigrationError, migrate_encrypted_storage
+        try:
+            result = migrate_encrypted_storage(destination, apply=apply, writers_stopped=writers_stopped)
+        except StorageMigrationError as error:
+            raise click.ClickException(str(error)) from None
+        if result.state == "checked":
+            click.echo("SEC11: both source stores and existing integrity evidence verified. No copies created. "
+                       "Back up both stores and stop writers before --apply --writers-stopped.")
+        else:
+            click.echo("SEC11: both encrypted copies verified; VERIFIED.json marks the completed pair. "
+                       "Sources retained. Keep writers stopped and configure BOTH database URLs for manual cutover. "
+                       "Do not enable automatic creation or discard source backups.")
+
+    @app.cli.command("check-db-integrity")
+    def check_db_integrity():
+        """SEC-19: read-only SQLite structure and foreign-key checks on both stores."""
+        from .services.database_resilience import check_database_integrity
+        results = check_database_integrity()
+        for label, ok in results.items():
+            click.echo(f"{label}: {'ok' if ok else 'FAILED'}")
+        if not all(results.values()):
+            raise click.ClickException("Database integrity verification failed.")
+
     @app.cli.command("init-db")
     @click.option("--reset", is_flag=True, help="Delete application and synthetic registry data; recreate tables.")
     def init_db(reset):
@@ -161,6 +206,30 @@ def register_commands(app):
             db.drop_all()
         _prepare_database()
         click.echo("Database initialized.")
+
+    @app.cli.command('migrate-sec07')
+    @click.option('--apply', is_flag=True,
+                  help='Convert verified legacy v2 ballots; default only checks. Stop writers and back up both stores first.')
+    def migrate_sec07(apply):
+        """Explicit offline ballot minimisation; never part of normal startup."""
+        from .services.ballot_migration import BallotMigrationError, migrate_ballot_storage
+        from .services.ballot_integrity import BallotIntegrityConfigurationError
+        try:
+            result = migrate_ballot_storage(apply=apply)
+        except BallotMigrationError as error:
+            raise click.ClickException(str(error)) from None
+        except BallotIntegrityConfigurationError:
+            raise click.ClickException('SEC08 key configuration is unavailable; nothing was migrated.') from None
+        except (SQLAlchemyError, audit.AuditLogError, ValueError, TypeError, KeyError, UnicodeError):
+            raise click.ClickException('SEC07 verification or conversion failed; all changes rolled back.') from None
+        if result.state == 'already-current':
+            click.echo('SEC07 schema is already current; no conversion performed. Use verify-ballots to check data.')
+        elif result.state == 'checked':
+            click.echo(f'Verified {result.ballots} legacy ballots across {result.elections} elections. '
+                       'No changes made. After backups and stopping writers, use --apply to convert.')
+        else:
+            click.echo(f'Migrated and verified {result.ballots} ballots across {result.elections} elections. '
+                       'Participation preserved; pending reviews cleared. Run init-db and verify-ballots before restarting.')
 
     @app.cli.command("seed-demo")
     def seed_demo():
@@ -181,6 +250,8 @@ def register_commands(app):
         if result.ok:
             click.echo(f"Audit log OK: {result.checked} entries verified.")
             return
+        from .security.events import emit
+        emit("audit.chain_verification_failed", "chain_verification_failed", 409)
         click.echo(f"Audit log FAILED: {len(result.problems)} problem(s) found in {result.checked} entries.")
         for problem in result.problems:
             click.echo(f"  - {problem}")
@@ -230,3 +301,46 @@ def register_commands(app):
                      details={"username": username, "source": "cli"})
         db.session.commit()
         click.echo(f"Administrator {username} created. They will set up MFA at their first login.")
+
+    @app.cli.command("verify-ballots")
+    @click.option("--election-id", type=click.IntRange(min=1), default=None,
+                  help="Check one election; omitted means all elections.")
+    def verify_ballots(election_id):
+        """Verify stored SEC08 evidence and audit detected failures; never repair it."""
+        from sqlalchemy.exc import SQLAlchemyError
+        from .services.ballot_integrity import BallotIntegrityConfigurationError
+        from .services.ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
+        try:
+            query = db.select(Election.id).order_by(Election.id)
+            if election_id is not None:
+                query = query.where(Election.id == election_id)
+            identifiers = list(db.session.scalars(query))
+            db.session.rollback()
+        except SQLAlchemyError:
+            audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                                   status=503, persist=False)
+            raise click.ClickException("Ballot verification store is unavailable.") from None
+        if election_id is not None and not identifiers:
+            raise click.ClickException("Election not found.")
+        failures = 0
+        for identifier in identifiers:
+            try:
+                load_verified_election_ballots(identifier)
+            except StoredBallotIntegrityError:
+                failures += 1
+                saved = audit.security_failure("integrity.stored_ballot_failed", "verification_failed",
+                                               election_id=identifier, status=409)
+                click.echo(f"Election {identifier}: integrity failure detected; "
+                           + ("audit event saved." if saved else "audit unavailable; server event emitted."))
+            except (BallotIntegrityConfigurationError, SQLAlchemyError) as error:
+                failures += 1
+                audit.security_failure("integrity.verification_unavailable", "configuration_or_storage_unavailable",
+                                       election_id=identifier, status=503,
+                                       persist=not isinstance(error, SQLAlchemyError))
+                click.echo(f"Election {identifier}: verification unavailable.")
+            else:
+                db.session.rollback()
+                click.echo(f"Election {identifier}: stored ballot verification passed.")
+        click.echo(f"Checked {len(identifiers)} elections; {failures} failed or unavailable.")
+        if failures:
+            raise click.ClickException("Stored ballot verification did not pass.")

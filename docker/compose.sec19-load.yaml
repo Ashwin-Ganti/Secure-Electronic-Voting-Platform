@@ -1,0 +1,22 @@
+# SEC-19 — Isolated local load validation. Normal proxy/worker limits are retained.
+# Use with -p evp-sec19-load -f compose.yaml -f docker/compose.sec19-load.yaml.
+services:
+  web:
+    volumes: !override
+      - sec19_load_data:/app/instance
+    environment:
+      EVP_DISPOSABLE_LOAD: "1"
+      # Report the same configurable limits used by the proxy, without keys.
+      EVP_LOAD_PROXY_LIMITS: >-
+        {"general_rate":"${EVP_GENERAL_RATE:-20r/s}","general_burst":"${EVP_GENERAL_BURST:-40}",
+        "auth_rate":"${EVP_AUTH_RATE:-5r/s}","auth_burst":"${EVP_AUTH_BURST:-10}",
+        "ballot_rate":"${EVP_BALLOT_RATE:-5r/s}","ballot_burst":"${EVP_BALLOT_BURST:-10}"}
+  proxy:
+    ports: !reset []
+  # SEC-20 — Keep all backup reads inside this disposable load project.
+  backup:
+    volumes: !override
+      - sec19_load_data:/app/instance:ro
+      - backup_data:/app/backups
+volumes:
+  sec19_load_data:

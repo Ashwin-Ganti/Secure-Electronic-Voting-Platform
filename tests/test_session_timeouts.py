@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 """SEC-05 checkpoint 2: expire before protected views; refresh authorized activity."""
 
 import hashlib
@@ -100,7 +101,7 @@ def test_expired_admin_post_does_not_reach_mutation_or_form_processing(app, clie
     login(*account("admin"))
     before = business_state(app)
     clock["now"] += timedelta(seconds=180)
-    response = client.post(url, data=data)
+    response = ballot_post(client, url, data=data)
     assert response.status_code == 302 and response.headers["Location"] == "/login"
     assert business_state(app) == before
 
@@ -122,20 +123,20 @@ def test_expired_ranked_ballot_post_creates_neither_review_nor_vote(app, client,
     login()
     before = business_state(app)
     clock["now"] += timedelta(seconds=600)
-    response = client.post("/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
+    response = ballot_post(client, "/voter/elections/1", data={"rank_1": "1", "rank_2": "2", "rank_3": "3"})
     assert response.headers["Location"] == "/login"
     assert business_state(app) == before
 
 
 def test_expired_confirmation_does_not_consume_review_or_accept_ballot(app, client, login, clock):
     login()
-    fields = review_fields(client.post("/voter/elections/1", data={
+    fields = review_fields(ballot_post(client, "/voter/elections/1", data={
         "rank_1": "1", "rank_2": "2", "rank_3": "3",
     }))
-    assert set(fields) == {"payload", "tag"}
+    assert set(fields) == {"payload", "tag", "csrf_token", "authorisation_token"}
     before = business_state(app)
     clock["now"] += timedelta(seconds=600)
-    response = client.post("/voter/elections/1/confirm", data=fields)
+    response = ballot_post(client, "/voter/elections/1/confirm", data=fields)
     assert response.headers["Location"] == "/login"
     assert business_state(app) == before
 

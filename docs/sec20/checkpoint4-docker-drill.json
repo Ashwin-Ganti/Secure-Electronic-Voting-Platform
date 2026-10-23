@@ -1,0 +1,87 @@
+{
+  "requirement": "SEC-20",
+  "created_at": "2026-10-22T23:57:10.104293+00:00",
+  "python": "3.14.8",
+  "sqlite": "3.46.1",
+  "isolated_temporary_storage": true,
+  "scenarios": [
+    {
+      "scenario": "loss",
+      "recovery_id": "backup-20261022T235712134366Z-7c9793c4bee14681b096b45d13ed9d88",
+      "checks": {
+        "sqlite_integrity": true,
+        "liveness": true,
+        "readiness": true,
+        "all_committed_rows_preserved": true,
+        "fresh_admin_and_voter_mfa": true,
+        "unlinked_voter_denied": true,
+        "duplicate_vote_refused": true,
+        "eligible_adult_citizen_and_card": true,
+        "committed_ballot_integrity_and_tally": true,
+        "restored_audit_chain": true,
+        "new_vote_after_recovery": true,
+        "audit_after_recovered_workflow": true,
+        "admin_180_second_timeout": true,
+        "voter_600_second_timeout": true
+      },
+      "recovered_counts": {
+        "user": 4,
+        "election": 1,
+        "candidate": 3,
+        "synthetic_elector": 25,
+        "vote": 1,
+        "voter_participation": 1,
+        "ballot_integrity": 1,
+        "vote_preference": 3,
+        "ballot_review": 0
+      },
+      "rto_seconds": 0.014788,
+      "rto_boundary": "restore initiation through both integrity checks and Flask readiness",
+      "failed_readiness_observed": true
+    },
+    {
+      "scenario": "corruption",
+      "recovery_id": "backup-20261022T235713142867Z-cefcbaa97dff4afa8b3e56103db2f0d0",
+      "checks": {
+        "sqlite_integrity": true,
+        "liveness": true,
+        "readiness": true,
+        "all_committed_rows_preserved": true,
+        "fresh_admin_and_voter_mfa": true,
+        "unlinked_voter_denied": true,
+        "duplicate_vote_refused": true,
+        "eligible_adult_citizen_and_card": true,
+        "committed_ballot_integrity_and_tally": true,
+        "restored_audit_chain": true,
+        "new_vote_after_recovery": true,
+        "audit_after_recovered_workflow": true,
+        "admin_180_second_timeout": true,
+        "voter_600_second_timeout": true
+      },
+      "recovered_counts": {
+        "user": 4,
+        "election": 1,
+        "candidate": 3,
+        "synthetic_elector": 25,
+        "vote": 1,
+        "voter_participation": 1,
+        "ballot_integrity": 1,
+        "vote_preference": 3,
+        "ballot_review": 0
+      },
+      "rto_seconds": 0.012728,
+      "rto_boundary": "restore initiation through both integrity checks and Flask readiness",
+      "failed_readiness_observed": true
+    },
+    {
+      "scenario": "tamper",
+      "recovery_id": "backup-20261022T235714155471Z-72fe1b761f3e42fe886b248bb4b82266",
+      "checks": {
+        "tampering_detected_and_restores_refused": true,
+        "healthy_target_unchanged": true,
+        "new_target_not_published": true
+      },
+      "rto_seconds": null
+    }
+  ]
+}

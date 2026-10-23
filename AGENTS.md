@@ -44,7 +44,8 @@ Git operations are controlled manually by the project maintainer.
 - Preserve normal framework defaults, including Jinja escaping.
 - Do not describe the functional baseline as a secure or production voting system.
 - Demo credentials are public and development-only; never reuse for real accounts.
-- Vote retains its first-choice candidate and full VotePreference rankings; ballot secrecy is deferred.
+- SEC07 stores anonymous ballot IDs and separate voter participation; preserve review cleanup.
+- Vote retains first-choice candidate and full VotePreference rankings without voter identity fields.
 - Preserve foundations preferential counting, voter/admin MFA, SEC13 status-change approvals and SEC17 publishing alongside SEC-01 gates.
 - Eligibility approval and dual approval of election status are separate workflows.
 - The duplicate submission check is simple business logic, not a security control.
@@ -65,6 +66,21 @@ Docker Compose runs the existing baseline on localhost:5056 with the host folder
 instance/docker mounted at /app/instance. Open instance/docker/evp.sqlite in a
 VS Code SQLite viewer to inspect Docker data. Local Python uses instance/evp.sqlite
 and keeps Flask's default port 5000.
+SEC-19 publishes only the Nginx `proxy`; `web` runs two Gunicorn worker processes
+on the internal network. Preserve the header-replacing proxy boundary and keep
+TRUST_PROXY_HEADERS disabled for direct local Python. See docker/nginx/README.md.
+SEC-19 bounds SQLite busy waits on both binds without changing journal/isolation
+mode. Use `python -m flask --app evp check-db-integrity` for explicit read-only
+structure/foreign-key checks. The real proxy ballot regression requires the
+isolated docker/compose.sec19-test.yaml project documented in docker/nginx/README.md;
+never opt that test into a development database. Preserve existing SEC-02 locks,
+uniqueness and acceptance transactions; SEC-19 does not introduce duplicate voting controls.
+SEC-19 load profiles are opt-in via docker/compose.sec19-load.yaml and
+`python -m tools.load_test`; use only its disposable volume/project. See
+tools/README.md for exact commands and docs/sec19/README.md for measured results.
+Do not add timing-sensitive benchmarks to mandatory CI or report rejected-request
+throughput as successful voting capacity. Keep credentials and row snapshots out
+of aggregate reports.
 See README.md for the local .env setup. Source files are copied during build;
 rebuild after source or dependency changes. No host virtual environment is mounted.
 
@@ -78,6 +94,34 @@ Normal `down` and `down -v` preserve the host database. For an explicitly reques
 Docker data reset, stop the app, run `docker compose run --rm web python -m flask
 --app evp init-db --reset`, confirm the prompt, and restart to seed demo data.
 Keep Docker changes scoped to local development, not production or SEC-XX work.
+
+## SEC-20 backup maintenance
+
+- Default Compose starts one `backup` worker after web readiness; never start
+  background schedulers in Flask/Gunicorn workers or request handlers.
+- Live data stays in instance/docker; the backup worker reads it read-only.
+  Recovery sets use the independent backup_data volume mounted at /app/backups.
+- Normal down preserves recovery sets; down -v deletes the backup volume even
+  though the host live database survives. Never remove developer data in tests.
+- Backup interval defaults to 300 seconds, retention to 10 verified recovery sets.
+  Prune only after a successful backup, keep the newest/current sets and leave
+  invalid, in-progress and unrelated artifacts for operator review.
+- Preserve the SEC-19 disposable overrides' separate backup source mounts.
+- Manual commands: `docker compose exec web python -m flask --app evp backup
+  create`, `backup list`, `backup verify <id>`. Inspect `docker compose logs backup`.
+- Native automation is explicit: `python -m flask --app evp backup watch`.
+  See docs/sec20/README.md for lock, retention, failure and confidentiality limits.
+- Restore: stop the backup worker, then `python -m flask --app evp backup restore
+  <id> --target-dir <new-directory>`. Refuse existing destinations; verify both
+  staged files and the existing audit chain before publishing the directory.
+  Never hot-replace live SQLite files. Offline cutover must select both restored
+  stores and preserve existing audit/ballot verification keys. Recovery CLI audit
+  events are best-effort writes to the current store, not the restored history.
+- Isolated drill: `python -m tools.recovery_drill --scenario all`. It creates and
+  destroys only its own temporary stores/keys; do not add a live source-path
+  argument. Reports must contain aggregate checks/counts/timing, never row data,
+  ballot choices or secrets. Keep real waits and hardware timing assertions out
+  of CI. See tests/test_recovery_drill.py and docs/sec20/README.md.
 
 ## Continuous integration
 
@@ -147,3 +191,11 @@ and repository-settings restrictions still apply.
 - Preserve SEC13 two-admin status changes and voter/admin MFA/password policy.
 - Integrity keys are independent local configuration; never print or commit them.
 - Isolate both SQLite binds in tests and provision eligibility only per scenario.
+
+## SEC-19 integration maintenance
+
+- Keep health.live and health.ready explicitly public in SEC-04 policy and route inventory.
+- Preserve SEC07 participation uniqueness, anonymous ballots and completed-review deletion.
+- Load verification compares votes, participation, evidence and tally counts; consumed reviews must be zero.
+- Proxy header trust is for HTTP development only; SEC10 secured mode rejects it.
+- Keep compose.secure.yaml, its secured image target and the TLS CI job intact.

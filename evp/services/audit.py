@@ -33,6 +33,8 @@ FORBIDDEN_DETAIL_KEYS = {
     "current_password", "new_password",
     # SEC-05 — Session bearer values must never enter audit details.
     "session_id", "session_token", "auth_session_token",
+    # SEC-09 — Neither bearer credentials nor their identity-side digests belong here.
+    "authorisation_token", "token_digest", "session_digest", "authorisation_digest",
 }
 
 _CURRENT_USER = object()
@@ -151,14 +153,17 @@ def record(action, outcome="success", *, actor=_CURRENT_USER, target_type=None,
     return entry
 
 
-def verify_chain(key=None):
+def verify_chain(key=None, *, session=None):
     """Recalculate every hash and return a list of problems found."""
     key = key or audit_key()
+    # SEC11 — Offline verification may bind a read-only Session to held source
+    # locks; use the same verifier without mutating the live scoped session.
+    session = session if session is not None else db.session
     problems = []
     expected_seq = 1
     expected_prev = GENESIS_HASH
     last = None
-    entries = db.session.scalars(
+    entries = session.scalars(
         db.select(AuditLog).order_by(AuditLog.sequence).execution_options(populate_existing=True)
     ).all()
 
@@ -173,7 +178,7 @@ def verify_chain(key=None):
         expected_prev = entry.entry_hash
         last = entry
 
-    head = db.session.execute(
+    head = session.execute(
         db.select(AuditChainHead).where(AuditChainHead.id == 1)
         .execution_options(populate_existing=True)
     ).scalar_one_or_none()
@@ -191,3 +196,36 @@ def verify_chain(key=None):
 
     return VerificationResult(ok=not problems, checked=len(entries),
                               head_sequence=head.sequence if head else 0, problems=problems)
+
+
+def security_failure(action, reason, *, election_id=None, status=409, persist=True):
+    """Persist a sanitized detection after rollback; never commit a failed action.
+
+    Emit independently first, so an unavailable audit store does not hide the
+    incident. False means callers must preserve their unavailable/fail-closed path.
+    Identity/IP suppression is mandatory for all events through this interface.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+    from ..security.storage import StorageConfigurationError
+    from ..security.events import emit
+    emit(action, reason, status, election_id)
+    if not persist:
+        try:
+            db.session.rollback()
+        except SQLAlchemyError:
+            pass
+        return False
+    try:
+        db.session.rollback()
+        record(action, 'failure', actor=None,
+               target_type='election' if election_id is not None else None,
+               target_id=election_id, details={'reason': reason},
+               include_source_ip=False, commit=True)
+        return True
+    except (AuditLogError, SQLAlchemyError, StorageConfigurationError):
+        try:
+            db.session.rollback()
+        except SQLAlchemyError:
+            pass
+        emit('audit.persistence_failed', 'audit_write_failed', 503, election_id)
+        return False

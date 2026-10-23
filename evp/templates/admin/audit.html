@@ -2,20 +2,32 @@
 {% block title %}Audit log · EVP{% endblock %}
 {% block content %}
 <h1>Audit log</h1>
+<p class="text-secondary">Failure entries record when an error or integrity problem was detected (UTC).
+A verification failure can indicate tampering, corruption or a configuration problem; it does not identify
+who edited the database or when the original change occurred. Ballot-related incidents omit voter identity and IP.</p>
 {% if result.ok %}
 <div class="alert alert-success">
   <strong>Chain verified.</strong> All {{ result.checked }} entries match their hashes and no entries are missing.
 </div>
 {% else %}
 <div class="alert alert-danger">
-  <strong>Integrity check failed.</strong> The audit log has been changed outside the application.
+  <strong>Integrity check failed.</strong> Stored audit data or its verification configuration may have changed.
   <ul class="mb-0 mt-2">
   {% for problem in result.problems %}<li>{{ problem }}</li>{% endfor %}
   </ul>
 </div>
 {% endif %}
-<p class="text-secondary small">Showing the newest {{ rows|length }} of {{ result.checked }} entries (up to {{ page_size }}).
+<p class="text-secondary small">Showing the newest {{ rows|length }} {% if outcome_filter %}matching {{ outcome_filter }}{% endif %} entries (up to {{ page_size }}); {{ result.checked }} entries checked in the full chain.
 Each entry is signed with HMAC-SHA256 and linked to the previous entry. Ballot choices are never recorded here.</p>
+<form method="get" class="mb-3">
+  <label for="outcome">Outcome</label>
+  <select id="outcome" name="outcome" class="form-select form-select-sm w-auto d-inline-block">
+    {% for value, label in [('', 'All'), ('failure', 'Failures'), ('denied', 'Denied'), ('success', 'Success')] %}
+    <option value="{{ value }}" {% if outcome_filter == value %}selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select>
+  <button class="btn btn-sm btn-outline-primary" type="submit">Filter</button>
+</form>
 <div class="table-responsive"><table class="table table-sm audit-table">
 <thead><tr><th>#</th><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Outcome</th><th>Target</th><th>Details</th><th>IP</th><th>Hash</th></tr></thead>
 <tbody>

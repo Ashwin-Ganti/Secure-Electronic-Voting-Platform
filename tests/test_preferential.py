@@ -32,7 +32,7 @@ def test_invalid_form_saves_nothing(app, client, login, form):
     assert b"confirmation" not in response.data
     with app.app_context():
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
-        assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(VotePreference.vote_id))) == 0
 
 
 def test_ranking_persists_in_preference_order(app, client, login):
@@ -135,7 +135,7 @@ def test_candidates_frozen_after_first_ballot(app, client, login, change_status)
 def test_legacy_election_preserved_but_not_mixed(app, client, login, grant_eligibility):
     with app.app_context():
         voter = db.session.scalar(db.select(User).where(User.username == "demo-voter1"))
-        db.session.add(Vote(user_id=voter.id, election_id=1, candidate_id=1))
+        db.session.add(Vote(election_id=1, candidate_id=1))
         db.session.commit()
     grant_eligibility("demo-voter2")
     login("demo-voter2", "TEST-ONLY-long-voter2-pass")
@@ -179,13 +179,16 @@ def test_additive_initialization_preserves_old_schema(tmp_path):
     app = create_app({"TESTING": True, "SECRET_KEY": "test-only-secret",
                       "SQLALCHEMY_DATABASE_URI": f"sqlite:///{path}",
                       "SQLALCHEMY_BINDS": {"registry": f"sqlite:///{tmp_path / 'registry.sqlite'}"}})
-    assert app.test_cli_runner().invoke(args=["init-db"]).exit_code == 0
+    result = app.test_cli_runner().invoke(args=["init-db"])
+    assert result.exit_code != 0
+    assert "explicit verified storage upgrade" in result.output
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT * FROM vote").fetchall() == [
+            (1, 1, 1, 1, '2026-01-01 00:00:00')]
     with app.app_context():
-        vote = db.session.get(Vote, 1)
-        assert vote.candidate_id == 1
-        assert vote.preferences == []
         db.session.remove()
-        db.engine.dispose()
+        for engine in db.engines.values():
+            engine.dispose()
 
 
 def test_failed_ballot_write_rolls_back_all_rows(app, monkeypatch):
@@ -203,7 +206,7 @@ def test_failed_ballot_write_rolls_back_all_rows(app, monkeypatch):
         with pytest.raises(SQLAlchemyError):
             cast_vote(voter, election, [1, 2, 3])
         assert db.session.scalar(db.select(db.func.count(Vote.id))) == 0
-        assert db.session.scalar(db.select(db.func.count(VotePreference.id))) == 0
+        assert db.session.scalar(db.select(db.func.count(VotePreference.vote_id))) == 0
 
 
 @pytest.mark.parametrize("damage", ["missing", "wrong_first", "foreign"])

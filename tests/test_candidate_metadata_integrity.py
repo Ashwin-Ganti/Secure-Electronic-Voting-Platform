@@ -1,3 +1,4 @@
+from tests.ballot_helpers import ballot_post
 """SEC08 v2: candidate meaning must not change behind an authenticated ballot ID."""
 import copy
 import hashlib
@@ -31,10 +32,10 @@ def change_metadata(kind):
 @pytest.mark.parametrize('kind', ['name', 'swapped_names', 'description', 'order', 'membership'])
 def test_metadata_change_after_review_rejects_confirmation(app, client, login, kind):
     login()
-    envelope = review_fields(client.post(URL, data=RANKS))
+    envelope = review_fields(ballot_post(client, URL, data=RANKS))
     with app.app_context():
         change_metadata(kind)
-    response = client.post(URL + '/confirm', data=envelope)
+    response = ballot_post(client, URL + '/confirm', data=envelope)
     assert response.status_code == 400
     with app.app_context():
         assert db.session.scalar(db.select(Vote)) is None
@@ -117,9 +118,9 @@ def historical_v1(payload, purpose):
 
 def test_genuine_v1_review_rejected(app, client, login):
     login()
-    envelope = review_fields(client.post(URL, data=RANKS))
+    envelope = review_fields(ballot_post(client, URL, data=RANKS))
     old, _ = historical_v1(envelope['payload'], 'submission')
-    assert client.post(URL + '/confirm', data=old).status_code == 400
+    assert ballot_post(client, URL + '/confirm', data=old).status_code == 400
     with app.app_context():
         assert db.session.scalar(db.select(Vote)) is None
 
@@ -136,7 +137,7 @@ def test_v1_evidence_blocks_tally_and_new_submissions_without_rewriting_data(app
         db.session.commit()
     grant_eligibility('demo-voter2')
     login('demo-voter2', 'TEST-ONLY-long-voter2-pass')
-    response = client.post(URL, data=RANKS)
+    response = ballot_post(client, URL, data=RANKS)
     assert b'older ballot evidence' in response.data
     login('demo-admin', 'TEST-ONLY-long-admin-pass')
     response = client.get('/admin/elections/1/results')
@@ -159,10 +160,10 @@ def test_review_render_uses_prepared_snapshot_even_if_metadata_changes_after_com
         return prepared
 
     monkeypatch.setattr('evp.voter.routes.prepare_ballot', change_after_preparation)
-    response = client.post(URL, data=RANKS)
+    response = ballot_post(client, URL, data=RANKS)
     assert b'<li>Alex Example</li>' in response.data
     assert b'Different candidate' not in response.data
-    assert client.post(URL + '/confirm', data=review_fields(response)).status_code == 400
+    assert ballot_post(client, URL + '/confirm', data=review_fields(response)).status_code == 400
 
 
 def test_unchanged_metadata_remains_verifiable_across_reads(app, client, login):
@@ -171,7 +172,7 @@ def test_unchanged_metadata_remains_verifiable_across_reads(app, client, login):
     with app.app_context():
         digest = current_candidate_digest(1)
         evidence = db.session.scalar(db.select(BallotIntegrity))
-        assert evidence.version == 2 and evidence.candidate_set_digest == digest
+        assert evidence.version == integrity.STORAGE_VERSION and evidence.candidate_set_digest == digest
     login('demo-admin', 'TEST-ONLY-long-admin-pass')
     for _ in range(2):
         assert client.get('/admin/elections/1/results').status_code == 200

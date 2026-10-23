@@ -1,0 +1,47 @@
+{
+  "requirement": "SEC-20",
+  "disposable_project": "evp-sec20-final-recovery",
+  "build": "passed",
+  "manual_backup_list_verify": "passed",
+  "offline_database_loss": "both stores removed in private temporary directory",
+  "paired_restore": "passed",
+  "source_databases_not_recreated": true,
+  "backup_volume_survived_down": true,
+  "offline_mount_cutover": "both stores switched",
+  "host_http_before": {
+    "/health/live": 200,
+    "/health/ready": 200,
+    "/login": 200
+  },
+  "host_http_after": {
+    "/health/live": 200,
+    "/health/ready": 200,
+    "/login": 200
+  },
+  "sqlite_integrity": "both passed",
+  "audit_chain": "passed",
+  "ballot_integrity": "passed",
+  "pre_backup_http_workflow": {
+    "phase": "prepare",
+    "http_password_and_mfa": true,
+    "sqlite_integrity": true,
+    "audit_chain": true,
+    "users": 4,
+    "electors": 25,
+    "verified_votes": 1
+  },
+  "post_restore_http_workflow": {
+    "phase": "verify",
+    "http_password_and_mfa": true,
+    "sqlite_integrity": true,
+    "audit_chain": true,
+    "users": 4,
+    "electors": 25,
+    "verified_votes": 2
+  },
+  "post_restore_duplicate_refused": true,
+  "post_restore_unlinked_voter_denied": true,
+  "rto_seconds": 12.563231,
+  "rto_boundary": "restore CLI initiation through offline mount cutover, Compose startup, host HTTP readiness and both DB integrity checks",
+  "limitations": "Single local Docker observation; excludes image build, backup, operator response and later auth/voting smoke"
+}

@@ -3,17 +3,22 @@ import hashlib
 import hmac
 import json
 import sqlite3
+import secrets
 import time
 from dataclasses import dataclass
 
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
+from sqlalchemy.orm.attributes import set_committed_value
 
 from ..extensions import db
-from ..models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference
+from ..models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference, VoterParticipation
+from ..security.permissions import Permission, role_has_permission
 from . import ballot_integrity as integrity
 from .ballot_verification import StoredBallotIntegrityError, load_verified_election_ballots
-from .voting import LEGACY_MESSAGE, existing_vote, has_legacy_votes
+from .voting import LEGACY_MESSAGE, has_legacy_votes
+from .participation import has_participated
 from .eligibility import EligibilityDenied, check_eligibility
+from .database_resilience import is_sqlite_busy as _sqlite_busy
 
 
 @dataclass(frozen=True)
@@ -40,21 +45,18 @@ class BallotBusy(SQLAlchemyError):
         super().__init__('Voting is temporarily busy. Please try again later.')
 
 
-def _sqlite_busy(error):
-    # Include extended codes (e.g. SQLITE_BUSY_SNAPSHOT). Do not retry a stale
-    # transaction or translate unrelated operational errors into lock failures.
-    return (isinstance(error.orig, sqlite3.OperationalError)
-            and getattr(error.orig, 'sqlite_errorcode', 0) & 0xff
-            in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
-
-
 def _duplicate_vote_constraint(error):
     # SQLite exposes the unique columns in its diagnostic, not the index name.
-    # Match only the permanent participation constraint; other integrity errors
+    # Match only the participation constraint; other integrity errors
     # must remain failures rather than being misreported as an accepted vote.
-    return (isinstance(error.orig, sqlite3.IntegrityError)
-            and getattr(error.orig, 'sqlite_errorcode', None) == sqlite3.SQLITE_CONSTRAINT_UNIQUE
-            and str(error.orig) == 'UNIQUE constraint failed: vote.user_id, vote.election_id')
+    # SQLCipher's DBAPI reports the base constraint code, while sqlite3 reports
+    # extended codes. The exact columns below remain mandatory in either case.
+    return (isinstance(error.orig, db.engine.dialect.dbapi.IntegrityError)
+            and getattr(error.orig, 'sqlite_errorcode', None) in (
+                sqlite3.SQLITE_CONSTRAINT, sqlite3.SQLITE_CONSTRAINT_UNIQUE,
+                sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
+            and str(error.orig) == (
+                'UNIQUE constraint failed: voter_participation.user_id, voter_participation.election_id'))
 
 
 class ElectionIntegrityConflict(BallotConflict):
@@ -66,17 +68,22 @@ def _digest(value):
     return hashlib.sha256(value.encode('utf-8')).hexdigest()
 
 
-def _lock_and_check(user_id, election_id):
+def new_receipt_id():
+    """SEC18 random lookup code, independent of voter, review and ballot ID."""
+    return secrets.token_hex(16)
+
+
+def _lock_and_check(user_id, election_id, *, permission):
     # SEC-02 — Acquire SQLite's database write lock before authoritative reads.
     # Hold it until commit/rollback, serializing acceptance across connections
     # and processes, including review supersession and application admin writes.
     # SQLite waits up to the connection's busy timeout; exhaustion fails safely.
-    # The Vote unique index is the final guard even outside this service.
+    # The participation composite primary key is the final duplicate-vote guard.
     db.session.execute(db.update(Election).where(Election.id == election_id)
                        .values(status=Election.status).execution_options(synchronize_session=False))
     user = db.session.get(User, user_id, populate_existing=True)
     election = db.session.get(Election, election_id, populate_existing=True)
-    if user is None or user.role != 'voter':
+    if user is None or not role_has_permission(user.role, permission):
         raise BallotConflict('Only voters can cast a vote.')
     if election is None or election.status != 'open':
         raise BallotConflict('This election is not open.')
@@ -85,7 +92,8 @@ def _lock_and_check(user_id, election_id):
     decision = check_eligibility(user, election)
     if not decision.allowed:
         raise EligibilityDenied(decision)
-    if existing_vote(user_id, election_id) is not None:
+    # SEC07 — Participation answers identity-side status without reading ballots.
+    if has_participated(user_id, election_id):
         raise AlreadyVoted()
     if has_legacy_votes(election_id):
         raise BallotConflict(LEGACY_MESSAGE)
@@ -96,7 +104,7 @@ def _lock_and_check(user_id, election_id):
         raise BallotConflict('This election contains unsigned ballots. Create a new election for verified submissions.')
     old_evidence = db.session.scalar(db.select(BallotIntegrity.vote_id).where(
         BallotIntegrity.election_id == election_id,
-        BallotIntegrity.version != integrity.VERSION).limit(1))
+        BallotIntegrity.version != integrity.STORAGE_VERSION).limit(1))
     if old_evidence is not None:
         raise BallotConflict('This election contains older ballot evidence. Create a new election for metadata-verified ballots.')
     # A fresh review must not certify changed metadata while previously accepted
@@ -120,7 +128,7 @@ def _ranking(candidate_ids, candidates):
 def prepare_ballot(user_id, election_id, candidate_ids, session_binding):
     """Validate and sign review; replace older server state without accepting a vote."""
     try:
-        _, _, candidates = _lock_and_check(user_id, election_id)
+        _, _, candidates = _lock_and_check(user_id, election_id, permission=Permission.VOTER_BALLOT_REVIEW)
         _ranking(candidate_ids, candidates)
         now = int(time.time())
         envelope = integrity.seal_submission(dict(
@@ -156,7 +164,8 @@ def prepare_ballot(user_id, election_id, candidate_ids, session_binding):
         raise
 
 
-def accept_ballot(user_id, election_id, payload, tag, session_binding):
+def accept_ballot(user_id, election_id, payload, tag, session_binding, *,
+                  authorisation_token=None, session_token=None):
     """SEC-02: consume the single-use review and commit all accepted rows together.
 
     The caller supplies authenticated IDs and an SEC08 envelope. Recheck SEC-01,
@@ -165,7 +174,7 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
     preferences and evidence; a busy failure may be retried as a fresh request.
     """
     try:
-        _, _, candidates = _lock_and_check(user_id, election_id)
+        _, _, candidates = _lock_and_check(user_id, election_id, permission=Permission.VOTER_BALLOT_SUBMIT)
         now = int(time.time())
         digest = integrity.candidate_set_digest(election_id, candidates)
         verified = integrity.verify_submission(payload, tag, election_id=election_id,
@@ -181,26 +190,41 @@ def accept_ballot(user_id, election_id, payload, tag, session_binding):
                 or not hmac.compare_digest(review.session_binding, session_binding)
                 or not hmac.compare_digest(review.payload_digest, _digest(payload))):
             raise integrity.BallotIntegrityError()
+        # SEC-09 — Consume permission in this SAME transaction. The bearer and
+        # its digest never enter ballot rows, evidence, receipts or audit data.
+        from .voting_authorisation import consume_authorisation
+        consume_authorisation(user_id, election_id, session_token, authorisation_token)
         consumed = db.session.execute(db.update(BallotReview).where(
             BallotReview.user_id == user_id, BallotReview.election_id == election_id,
             BallotReview.nonce_digest == nonce_digest, BallotReview.consumed.is_(False),
             BallotReview.expires_at > now).values(consumed=True))
         if consumed.rowcount != 1:
             raise integrity.BallotIntegrityError()
-        vote = Vote(user_id=user_id, election_id=election_id, candidate_id=verified.ranking[0])
+        # SEC07 — Claim participation in the SAME transaction as acceptance.
+        # No vote ID, review nonce, time or payload digest belongs in this row.
+        db.session.add(VoterParticipation(user_id=user_id, election_id=election_id))
+        receipt_id = new_receipt_id()
+        vote = Vote(election_id=election_id, candidate_id=verified.ranking[0],
+                    receipt_id=receipt_id)
         vote.preferences = [VotePreference(candidate_id=candidate, rank=rank)
                             for rank, candidate in enumerate(verified.ranking, 1)]
         db.session.add(vote)
         db.session.flush()
-        fields = dict(vote_id=vote.id, voter_id=user_id, election_id=election_id,
+        fields = dict(vote_id=vote.id, election_id=election_id,
                       first_choice_id=vote.candidate_id, ranking=list(verified.ranking),
-                      nonce_digest=nonce_digest, candidate_set_digest=digest, accepted_at=now)
+                      candidate_set_digest=digest)
         evidence = integrity.seal_storage(fields)
         metadata = json.loads(evidence['payload'])
-        db.session.add(BallotIntegrity(vote_id=vote.id, user_id=user_id, election_id=election_id,
-            nonce_digest=nonce_digest, candidate_set_digest=digest, accepted_at=now,
+        db.session.add(BallotIntegrity(vote_id=vote.id, election_id=election_id,
+            candidate_set_digest=digest,
             version=metadata['version'], key_id=metadata['key_id'], **evidence))
+        # SEC07 — A completed review is no longer needed. Delete its identifying
+        # session/nonce/payload links atomically; a failed commit restores it.
+        # Participation and database uniqueness continue to prevent replay.
+        db.session.delete(review)
         db.session.commit()
+        # Return the committed one-time handoff without a post-commit DB query.
+        set_committed_value(vote, 'receipt_id', receipt_id)
         return vote
     except IntegrityError as error:
         db.session.rollback()

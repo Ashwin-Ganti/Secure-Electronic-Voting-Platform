@@ -1,3 +1,4 @@
+from tests.ballot_helpers import prepare_ballot
 """SEC-02 checkpoint 2: real SQLite transactions and recoverable failures."""
 import pytest
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
@@ -5,9 +6,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from evp.extensions import db
 from evp.models import BallotIntegrity, BallotReview, Election, User, Vote, VotePreference, VoterElectionApproval
 from evp.services import ballot_integrity as integrity
-from evp.services.ballot_submission import (
-    AlreadyVoted, BallotBusy, BallotConflict, accept_ballot, prepare_ballot,
-)
+from evp.services.ballot_submission import AlreadyVoted, BallotBusy, BallotConflict, accept_ballot
 from evp.services.eligibility import EligibilityDenied
 
 
@@ -29,13 +28,13 @@ def assert_state(review, *, accepted, consumed):
             assert connection.scalar(db.select(db.func.count()).select_from(model)) == count
         assert connection.scalar(db.select(BallotReview.consumed).where(
             BallotReview.user_id == review['user_id'],
-            BallotReview.election_id == review['election_id'])) is consumed
+            BallotReview.election_id == review['election_id'])) is (None if consumed else False)
 
 
 def test_sec02_service_commits_once_and_rejects_second_acceptance(app, service_review):
     with app.app_context():
         vote = accept_ballot(**service_review)
-        assert vote.user_id == service_review['user_id']
+        assert not hasattr(vote, "user_id")
         assert_state(service_review, accepted=1, consumed=True)
         with pytest.raises(AlreadyVoted, match='already voted'):
             accept_ballot(**service_review)
@@ -78,14 +77,19 @@ def test_sec02_commit_failure_rolls_back_all_flushed_rows_and_allows_retry(app, 
         assert_state(service_review, accepted=1, consumed=True)
 
 
-def test_sec02_vote_constraint_maps_to_duplicate_even_without_friendly_check(app, service_review, monkeypatch):
+def test_sec02_participation_constraint_maps_to_duplicate_even_without_friendly_check(app, service_review, monkeypatch):
     with app.app_context():
         accept_ballot(**service_review)
         old_tag = db.session.scalar(db.select(BallotIntegrity.tag))
-        # Deliberately bypass ONLY the Python duplicate lookup and generate a
-        # fresh valid review. The unique Vote pair must still refuse acceptance.
+        # Isolate the database participation guard: bypass its friendly lookup
+        # and deliberately restore the consumed SEC-09 row in this fixture.
+        # Production never restores consumed authorisations; database uniqueness
+        # must still refuse acceptance under this injected multi-control fault.
+        from evp.models import VotingAuthorisation
+        db.session.get(VotingAuthorisation, (service_review['user_id'], 1)).state = 'active'
+        db.session.commit()
         with monkeypatch.context() as patch:
-            patch.setattr('evp.services.ballot_submission.existing_vote', lambda *_: None)
+            patch.setattr('evp.services.ballot_submission.has_participated', lambda *_: False)
             envelope, _ = prepare_ballot(service_review['user_id'], 1, [3, 2, 1],
                                          service_review['session_binding'])
             with pytest.raises(AlreadyVoted):
