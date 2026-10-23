@@ -49,9 +49,12 @@ def _duplicate_vote_constraint(error):
     # SQLite exposes the unique columns in its diagnostic, not the index name.
     # Match only the participation constraint; other integrity errors
     # must remain failures rather than being misreported as an accepted vote.
-    return (isinstance(error.orig, sqlite3.IntegrityError)
+    # SQLCipher's DBAPI reports the base constraint code, while sqlite3 reports
+    # extended codes. The exact columns below remain mandatory in either case.
+    return (isinstance(error.orig, db.engine.dialect.dbapi.IntegrityError)
             and getattr(error.orig, 'sqlite_errorcode', None) in (
-                sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
+                sqlite3.SQLITE_CONSTRAINT, sqlite3.SQLITE_CONSTRAINT_UNIQUE,
+                sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
             and str(error.orig) == (
                 'UNIQUE constraint failed: voter_participation.user_id, voter_participation.election_id'))
 

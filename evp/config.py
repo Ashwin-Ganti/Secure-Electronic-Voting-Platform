@@ -2,6 +2,12 @@ import os
 
 
 class Config:
+    # SEC11 — Plaintext development remains explicit; encrypted mode cannot fall back.
+    STORAGE_ENCRYPTION_MODE = os.environ.get("STORAGE_ENCRYPTION_MODE", "plaintext")
+    STORAGE_APPLICATION_KEY_FILE = os.environ.get("STORAGE_APPLICATION_KEY_FILE") or None
+    STORAGE_REGISTRY_KEY_FILE = os.environ.get("STORAGE_REGISTRY_KEY_FILE") or None
+    # Creation is an explicit first-launch operation, not automatic recovery.
+    STORAGE_ALLOW_CREATE = os.environ.get("STORAGE_ALLOW_CREATE", "false")
     # SEC10: development remains explicit HTTP; secured policy is opt-in until
     # the TLS listener/gateway increments supply encrypted network connections.
     SEC10_TRANSPORT_MODE = os.environ.get("SEC10_TRANSPORT_MODE", "development")
@@ -17,6 +23,15 @@ class Config:
         ),
     }
     SQLALCHEMY_TRACK_MODIFICATIONS = False
+    # SEC-20 — Recovery sets belong outside the live Flask instance directory.
+    # Relative paths resolve from the project root. Only the explicit backup
+    # worker runs scheduling; constructing a Flask/Gunicorn app starts no jobs.
+    BACKUP_DIRECTORY = os.environ.get("BACKUP_DIRECTORY", "backups")
+    BACKUP_TIMEOUT_SECONDS = 30.0
+    # Validate these in the operator/worker path so bad backup-only settings do
+    # not stop existing HTTP serving. Environment overrides arrive as strings.
+    BACKUP_INTERVAL_SECONDS = os.environ.get("BACKUP_INTERVAL_SECONDS", 300)
+    BACKUP_RETENTION_COUNT = os.environ.get("BACKUP_RETENTION_COUNT", 10)
     # SEC-19 — Bound each read-only SQLite readiness probe's lock wait.
     # This does not change application transaction/busy-timeout behavior.
     AVAILABILITY_PROBE_TIMEOUT_SECONDS = 1.0

@@ -13,6 +13,19 @@ from evp.services.result_certification import (
 from evp.services.voting import release_election_results
 
 
+@pytest.mark.parametrize("signature", [
+    None, False, 123, b"f" * 64, ["f" * 64], {"tag": "f" * 64},
+    "", "f" * 63, "f" * 65, "\u2603" * 64, "g" * 64,
+])
+def test_malformed_result_signatures_fail_verification(signature):
+    assert verify_result_package('{"total":1}', signature, key=b"TEST-ONLY-result-key") is False
+
+
+@pytest.mark.parametrize("payload", [None, False, 123, b"{}", {}, "", "\ud800"])
+def test_malformed_result_payloads_fail_verification(payload):
+    assert verify_result_package(payload, "f" * 64, key=b"TEST-ONLY-result-key") is False
+
+
 def test_result_package_generation_and_verification(app):
     """AC1 & AC2: Result package includes verifiable evidence and authenticates cleanly."""
     with app.app_context():
@@ -123,7 +136,8 @@ def test_failed_verification_prevents_release(client, app, login, monkeypatch):
         assert e.results_released is False
 
 
-def test_voter_endpoint_rejects_tampered_certificate(client, app, login):
+@pytest.mark.parametrize("tampering", ["payload", "non_ascii_signature", "binary_signature"])
+def test_voter_endpoint_rejects_tampered_certificate(client, app, login, tampering):
     """AC4: If database certificate is tampered with, voter results access is rejected with 409."""
     with app.app_context():
         admin = db.session.scalar(db.select(User).where(User.role == "admin").limit(1))
@@ -158,9 +172,14 @@ def test_voter_endpoint_rejects_tampered_certificate(client, app, login):
 
         # Now simulate database tampering by an adversary tampering with stored winner
         cert = db.session.get(ElectionResultCertificate, election_id)
-        tampered = json.loads(cert.payload)
-        tampered["winner"] = 999999
-        cert.payload = json.dumps(tampered, sort_keys=True, separators=(",", ":"))
+        if tampering == "payload":
+            tampered = json.loads(cert.payload)
+            tampered["winner"] = 999999
+            cert.payload = json.dumps(tampered, sort_keys=True, separators=(",", ":"))
+        elif tampering == "non_ascii_signature":
+            cert.signature = "\u2603" * 64
+        else:
+            cert.signature = b"f" * 64  # SQLite permits BLOBs in text columns.
         db.session.commit()
 
     # Voter attempts to view the tampered election results

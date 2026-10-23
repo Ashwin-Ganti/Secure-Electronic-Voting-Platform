@@ -95,6 +95,34 @@ Docker data reset, stop the app, run `docker compose run --rm web python -m flas
 --app evp init-db --reset`, confirm the prompt, and restart to seed demo data.
 Keep Docker changes scoped to local development, not production or SEC-XX work.
 
+## SEC-20 backup maintenance
+
+- Default Compose starts one `backup` worker after web readiness; never start
+  background schedulers in Flask/Gunicorn workers or request handlers.
+- Live data stays in instance/docker; the backup worker reads it read-only.
+  Recovery sets use the independent backup_data volume mounted at /app/backups.
+- Normal down preserves recovery sets; down -v deletes the backup volume even
+  though the host live database survives. Never remove developer data in tests.
+- Backup interval defaults to 300 seconds, retention to 10 verified recovery sets.
+  Prune only after a successful backup, keep the newest/current sets and leave
+  invalid, in-progress and unrelated artifacts for operator review.
+- Preserve the SEC-19 disposable overrides' separate backup source mounts.
+- Manual commands: `docker compose exec web python -m flask --app evp backup
+  create`, `backup list`, `backup verify <id>`. Inspect `docker compose logs backup`.
+- Native automation is explicit: `python -m flask --app evp backup watch`.
+  See docs/sec20/README.md for lock, retention, failure and confidentiality limits.
+- Restore: stop the backup worker, then `python -m flask --app evp backup restore
+  <id> --target-dir <new-directory>`. Refuse existing destinations; verify both
+  staged files and the existing audit chain before publishing the directory.
+  Never hot-replace live SQLite files. Offline cutover must select both restored
+  stores and preserve existing audit/ballot verification keys. Recovery CLI audit
+  events are best-effort writes to the current store, not the restored history.
+- Isolated drill: `python -m tools.recovery_drill --scenario all`. It creates and
+  destroys only its own temporary stores/keys; do not add a live source-path
+  argument. Reports must contain aggregate checks/counts/timing, never row data,
+  ballot choices or secrets. Keep real waits and hardware timing assertions out
+  of CI. See tests/test_recovery_drill.py and docs/sec20/README.md.
+
 ## Continuous integration
 
 GitHub Actions workflow .github/workflows/tests.yml runs the entire tests/ folder

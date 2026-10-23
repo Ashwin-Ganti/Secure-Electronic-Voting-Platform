@@ -1,0 +1,82 @@
+{
+  "requirement": "SEC-20",
+  "created_at": "2026-10-23T00:16:17.511465+00:00",
+  "tests": {
+    "full_native": {
+      "passed": 1621,
+      "skipped": 22,
+      "seconds": 395.0
+    },
+    "full_docker": {
+      "passed": 1616,
+      "skipped": 27,
+      "seconds": 474.11
+    },
+    "opt_in_tls_workflows": {
+      "passed": 21,
+      "skipped": 0,
+      "seconds": 13.43
+    },
+    "opt_in_real_proxy": {
+      "passed": 1,
+      "skipped": 0,
+      "seconds": 0.25
+    }
+  },
+  "sec20_test_cases": {
+    "native": 99,
+    "docker_executed": 96,
+    "docker_cli_configuration_skips": 3
+  },
+  "skip_explanation": {
+    "native": "22 opt-in Docker TLS/workflow/proxy cases executed separately above",
+    "docker": "same 22 opt-in cases plus 5 Docker-CLI configuration checks; those 5 passed natively"
+  },
+  "warning": "Pre-existing SQLAlchemy reserved metadata attribute warning; no new test warnings",
+  "backup_defaults": {
+    "interval_seconds": 300,
+    "retention_count": 10,
+    "timeout_seconds": 30,
+    "recovery_format_version": 1,
+    "docker_backup_volume": "backup_data"
+  },
+  "acceptance_criteria": {
+    "AC1": "PASS",
+    "AC2": "PASS",
+    "AC3": "PASS",
+    "AC4": "PASS",
+    "AC5": "PASS",
+    "AC6": "PASS",
+    "AC7": "PASS",
+    "AC8": "PASS",
+    "AC9": "PASS",
+    "AC10": "PASS",
+    "AC11": "PASS",
+    "AC12": "PASS",
+    "AC13": "PASS",
+    "AC14": "PASS",
+    "AC15": "PASS"
+  },
+  "drill_rto_seconds": {
+    "final-native-drill.json": {
+      "loss": 0.017502,
+      "corruption": 0.015125,
+      "tamper": null
+    },
+    "final-docker-drill.json": {
+      "loss": 0.016409,
+      "corruption": 0.013394,
+      "tamper": null
+    }
+  },
+  "offline_docker_cutover_rto_seconds": 12.563231,
+  "startup_evidence": "final-startup-validation.json",
+  "rto_limitations": "Single local prototype observations; in-process drills and full Docker startup have different boundaries. No production SLA.",
+  "separate_persistence": "backup volume survived normal down; source stores were removed only inside a private temporary bind",
+  "validation_projects_cleaned": [
+    "evp-sec20-final-tests",
+    "evp-sec20-final-recovery",
+    "evp-sec20-final-proxy"
+  ],
+  "scope": "Only documentation and aggregate evidence changed in checkpoint 5; no live developer databases/secrets changed; no Git mutations by agent"
+}

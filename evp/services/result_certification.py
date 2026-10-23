@@ -74,9 +74,17 @@ def sign_result_payload(payload_str, key=None):
 
 def verify_result_package(payload_str, signature, key=None):
     """Verify that a result payload string matches its cryptographic signature."""
-    if not payload_str or not signature:
+    # Stored certificate data is untrusted too. SQLite can return a BLOB from
+    # a text column, and compare_digest rejects non-ASCII strings with TypeError.
+    # Reject malformed evidence through the normal integrity-failure path.
+    if (not isinstance(payload_str, str) or not payload_str
+            or not isinstance(signature, str) or len(signature) != 64
+            or any(character not in "0123456789abcdef" for character in signature)):
         return False
-    expected_sig = sign_result_payload(payload_str, key=key)
+    try:
+        expected_sig = sign_result_payload(payload_str, key=key)
+    except UnicodeEncodeError:
+        return False
     return hmac.compare_digest(expected_sig, signature)
 
 
